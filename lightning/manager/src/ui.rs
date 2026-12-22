@@ -109,96 +109,6 @@ fn card() -> gtk::Box {
 }
 
 impl Ui {
-    fn transfers(
-        self: &Rc<Self>,
-        id: Uuid,
-        enabled: bool,
-        connected: bool,
-        received: Vec<PathBuf>,
-        queued: usize,
-    ) {
-        let dialog = gtk::Dialog::with_buttons(
-            Some("Files · Qemu"),
-            Some(&self.window),
-            gtk::DialogFlags::MODAL,
-            &[("Close", gtk::ResponseType::Close)],
-        );
-        dialog.set_default_size(620, 480);
-        let area = dialog.content_area();
-        area.set_border_width(layout::PADDING);
-        area.set_spacing(12);
-        area.add(&label("Files between host and guest", "section-title"));
-        if !enabled {
-            area.add(&label("Shut down the guest, then attach the tools CD. In Windows, open QEMU_TRANSFERS and run QemuGuestSetup.exe to install or update. Close any running helper first. Guest tools start at sign-in; keep Qemu open on the host. Shared internet (NAT) is required.", "subtitle"));
-            let setup = button("Attach guest tools", "list-add-symbolic");
-            let ui = self.clone();
-            let parent = dialog.clone();
-            setup.connect_clicked(move |_| {
-                parent.close();
-                ui.run(Request::SetupTransfers(id));
-            });
-            area.add(&setup);
-        } else {
-            area.add(&label(
-                &format!(
-                    "{} · {queued} queued files",
-                    if connected {
-                        "Guest helper connected"
-                    } else {
-                        "Waiting for the Windows helper"
-                    }
-                ),
-                "subtitle",
-            ));
-            area.add(&label("Received from Windows", "card-title"));
-            let scroll =
-                gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-            scroll.set_vexpand(true);
-            let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
-
-            if received.is_empty() {
-                list.add(&label("No files received yet.", "subtitle"));
-            }
-            let targets = [gtk::TargetEntry::new(
-                "text/uri-list",
-                gtk::TargetFlags::empty(),
-                0,
-            )];
-
-            for path in received {
-                let row = gtk::EventBox::new();
-                row.add(&label(
-                    &path.file_name().unwrap_or_default().to_string_lossy(),
-                    "",
-                ));
-                row.set_tooltip_text(Some(&path.display().to_string()));
-                row.drag_source_set(
-                    gtk::gdk::ModifierType::BUTTON1_MASK,
-                    &targets,
-                    gtk::gdk::DragAction::COPY,
-                );
-                let uri = gtk::gio::File::for_path(path).uri();
-                row.connect_drag_data_get(move |_, _, data, _, _| {
-                    data.set_uris(&[uri.as_str()]);
-                });
-                list.add(&row);
-            }
-            scroll.add(&list);
-            area.add(&scroll);
-            let refresh = button("Refresh received files", "view-refresh-symbolic");
-            let ui = self.clone();
-            let parent = dialog.clone();
-            refresh.connect_clicked(move |_| {
-                parent.close();
-                ui.run(Request::Transfers(id));
-            });
-            area.add(&refresh);
-        }
-        dialog.connect_response(|dialog, _| dialog.close());
-        crate::i18n::localize(&dialog);
-        dialog.show_all();
-    }
-
     fn run(&self, request: Request) {
         if self.closing.get() {
             return;
@@ -422,16 +332,6 @@ impl Ui {
             }
         });
         actions.add(&usb);
-        let files = button("Files", "folder-symbolic");
-        files.set_sensitive(self.remote.borrow().is_none());
-        files.set_tooltip_text(Some("Transfer files with the Windows helper on this host."));
-        let ui = self.clone();
-        files.connect_clicked(move |_| {
-            ui.usb_visible.set(false);
-            ui.render();
-            ui.run(Request::Transfers(id));
-        });
-        actions.add(&files);
         let applications = button("Applications", "view-list-symbolic");
         applications.set_sensitive(self.remote.borrow().is_none());
         let ui = self.clone();
@@ -440,7 +340,7 @@ impl Ui {
             if tools_enabled {
                 ui.applications.open(id);
             } else {
-                ui.transfers(id, false, false, Vec::new(), 0);
+                forms::text_dialog(&ui.window, "Guest tools", "Shut down Windows and choose Settings → Attach / update guest tools.", false);
             }
         });
         actions.add(&applications);
@@ -1898,19 +1798,14 @@ pub fn open(
                 }) => {
                     state.show_usb(machine, devices, running);
                 }
-                Ok(Reply::Transfers {
-                    id,
-                    enabled,
-                    connected,
-                    received,
-                    queued,
-                }) => {
-                    state.transfers(id, enabled, connected, received, queued);
-                }
+                Ok(Reply::Transfers { .. }) => {} // Used by the management protocol.
                 Ok(Reply::Machines(views)) => {
                     state.refresh(views);
                 }
-                Ok(Reply::Done(_)) => {
+                Ok(Reply::Done(message)) => {
+                    if message.starts_with("Guest tools CD attached.") {
+                        forms::text_dialog(&state.window, "Guest tools", &message, false);
+                    }
                     state.shutdown_pending.take();
                     state.clear_shutdown_progress();
                     state.run(Request::List);

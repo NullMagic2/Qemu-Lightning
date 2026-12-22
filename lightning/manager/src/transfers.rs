@@ -7,8 +7,10 @@ pub mod wire;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File},
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
     io::{Read, Write},
+    os::unix::fs::OpenOptionsExt,
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
@@ -30,6 +32,14 @@ const MAX_INBOX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 struct Credentials {
     port: u16,
     token: String,
+}
+
+#[derive(Default)]
+struct ClipboardFiles {
+    epoch: String,
+    revision: u64,
+    entries: Vec<wire::ClipboardFile>,
+    sources: HashMap<String, PathBuf>,
 }
 
 pub struct Bridge {
@@ -84,6 +94,8 @@ impl Bridge {
         let drag_service = drag.clone();
         let clipboard = Arc::new(Mutex::new(None));
         let clipboard_service = clipboard.clone();
+        let clipboard_files = Arc::new(Mutex::new(ClipboardFiles::default()));
+        let clipboard_files_service = clipboard_files.clone();
         let serving = alive.clone();
         let last_seen = seen.clone();
         let directory = root.clone();
@@ -104,6 +116,7 @@ impl Bridge {
                         let applications = application_service.clone();
                         let drag = drag_service.clone();
                         let clipboard = clipboard_service.clone();
+                        let clipboard_files = clipboard_files_service.clone();
                         thread::spawn(move || {
                             let _ = serve(
                                 stream,
@@ -114,6 +127,7 @@ impl Bridge {
                                 &applications,
                                 &drag,
                                 &clipboard,
+                                &clipboard_files,
                             );
                             count.fetch_sub(1, Ordering::AcqRel);
                         });
@@ -146,35 +160,7 @@ impl Bridge {
         self.queue_id(path).map(|_| ())
     }
     pub fn queue_id(&self, path: &Path) -> Result<String> {
-        ensure!(
-            path.is_file(),
-            "Only regular files can be transferred; archive a folder first."
-        );
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("Filename must be UTF-8")?;
-        wire::filename(name)?;
-        ensure!(
-            fs::metadata(path)?.len() <= wire::MAX_FILE_BYTES,
-            "File exceeds the 8 GiB transfer limit"
-        );
-        ensure!(
-            fs::read_dir(self.root.join("pending"))?.count() < wire::MAX_QUEUE_FILES as usize,
-            "Transfer queue is full"
-        );
-        ensure_capacity(&self.root.join("pending"), fs::metadata(path)?.len())?;
-        // Keep publication within one parent for filesystems without directory moves.
-        let staging = tempfile::tempdir_in(self.root.join("pending"))?;
-        let mut source = File::open(path)?;
-        let size = source.metadata()?.len();
-        let mut target = File::create(staging.path().join(name))?;
-        wire::receive_file(&mut source, &mut target, size)?;
-        target.sync_all()?;
-        drop(target);
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        fs::rename(staging.path(), self.root.join("pending").join(&id))?;
-        Ok(id)
+        queue_file(&self.root, path)
     }
 
     pub fn status(&self) -> Result<(bool, Vec<PathBuf>, usize)> {
@@ -212,6 +198,38 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+fn queue_file(root: &Path, path: &Path) -> Result<String> {
+        ensure!(
+            path.is_file(),
+            "Only regular files can be transferred; archive a folder first."
+        );
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("Filename must be UTF-8")?;
+        wire::filename(name)?;
+        ensure!(
+            fs::metadata(path)?.len() <= wire::MAX_FILE_BYTES,
+            "File exceeds the 8 GiB transfer limit"
+        );
+        ensure!(
+            fs::read_dir(root.join("pending"))?.count() < wire::MAX_QUEUE_FILES as usize,
+            "Transfer queue is full"
+        );
+        ensure_capacity(&root.join("pending"), fs::metadata(path)?.len())?;
+        // Keep publication within one parent for filesystems without directory moves.
+        let staging = tempfile::tempdir_in(root.join("pending"))?;
+        let mut source = File::open(path)?;
+        let size = source.metadata()?.len();
+        let mut target = File::create(staging.path().join(name))?;
+        wire::receive_file(&mut source, &mut target, size)?;
+        target.sync_all()?;
+        drop(target);
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        fs::rename(staging.path(), root.join("pending").join(&id))?;
+        Ok(id)
+    }
+
 fn ensure_capacity(directory: &Path, incoming: u64) -> Result<()> {
     let mut bytes = incoming;
     let mut files = 0;
@@ -255,7 +273,301 @@ fn published_directories(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(directories)
 }
 
-fn serve_clipboard(stream: &mut TcpStream, target: &Mutex<Option<PathBuf>>) -> Result<()> {
+fn sync_display_drag(socket: &Path, root: &Path, drag: &crate::drag::State) -> Result<()> {
+    let mut qmp = crate::qmp::Qmp::connect(socket)?;
+    let mut offer = drag.outgoing.lock().unwrap();
+    let paths = offer.as_ref().filter(|(when, _)| when.elapsed() < Duration::from_secs(5))
+        .map(|(_, paths)| paths.as_slice()).unwrap_or_default();
+    let reply = qmp.execute("x-lightning-file-drag", serde_json::json!({"offer": paths}))?;
+    offer.take();
+    drop(offer);
+    drag.armed.store(reply["armed"].as_bool().unwrap_or(false), Ordering::Release);
+    let paths: Vec<PathBuf> = serde_json::from_value(reply["paths"].clone())?;
+    if !paths.is_empty() {
+        let x = reply["x"].as_u64().context("Missing drop x")?;
+        let y = reply["y"].as_u64().context("Missing drop y")?;
+        ensure!(paths.len() <= wire::MAX_QUEUE_FILES as usize && x <= wire::COORDINATE_MAX
+            && y <= wire::COORDINATE_MAX, "Invalid GTK drop");
+        let mut files = Vec::new();
+        for path in paths {
+            let name = path.file_name().and_then(|name| name.to_str()).context("Invalid drop filename")?;
+            files.push((queue_file(root, &path)?, name.to_owned()));
+        }
+        drag.incoming.lock().unwrap().push(crate::drag::Drop { files, x, y });
+    }
+    Ok(())
+}
+
+// The Windows codec may be missing for a copied photo file. The manager's
+// transfer worker can decode it with the same desktop codecs as GTK.
+fn decode_clipboard_photo(bytes: &[u8]) -> Result<Vec<u8>> {
+    use gtk::gdk_pixbuf::{prelude::PixbufLoaderExt, PixbufLoader};
+    use std::{cell::Cell, rc::Rc};
+    let private_heif = std::env::var_os("LIBHEIF_PLUGIN_PATH").is_some()
+        && bytes.get(4..8) == Some(b"ftyp") && matches!(bytes.get(8..12),
+            Some(b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1"));
+    let loader = if private_heif {
+        PixbufLoader::with_type("heif/avif").unwrap_or_default()
+    } else {
+        PixbufLoader::new()
+    };
+    let oversized = Rc::new(Cell::new(false));
+    let flag = oversized.clone();
+    loader.connect_size_prepared(move |loader, w, h| {
+        if !wire::valid_image_dimensions(w as u32, h as u32) {
+            flag.set(true);
+            loader.set_size(1, 1);
+        }
+    });
+    let read = loader.write(bytes);
+    let close = loader.close();
+    read?;
+    close?;
+    ensure!(!oversized.get(), "Photo exceeds the clipboard dimensions");
+    let photo = loader.pixbuf().and_then(|p| p.apply_embedded_orientation())
+        .context("Clipboard photo could not be decoded")?;
+    let icc = photo.option("icc-profile");
+    let mut options = vec![("compression", "1")];
+    if let Some(icc) = icc.as_deref() { options.push(("icc-profile", icc)); }
+    let png = photo.save_to_bufferv("png", &options)?;
+    ensure!(png.len() <= wire::MAX_CLIPBOARD_PNG_BYTES, "Clipboard photo is too large");
+    Ok(png)
+}
+
+fn collect_clipboard_tree(
+    source: &Path,
+    relative: &str,
+    depth: usize,
+    entries: &mut Vec<wire::ClipboardFile>,
+    sources: &mut HashMap<String, PathBuf>,
+    total_bytes: &mut u64,
+) -> Result<()> {
+    if depth > wire::MAX_CLIPBOARD_DEPTH || entries.len() >= wire::MAX_CLIPBOARD_FILES {
+        return Ok(());
+    }
+    let meta = match fs::symlink_metadata(source) {
+        Ok(meta) => meta,
+        Err(_) => return Ok(()),
+    };
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        return Ok(());
+    }
+    if wire::relative_path(relative).is_err() {
+        return Ok(());
+    }
+    if kind.is_file() {
+        let size = meta.len();
+        let next_total = total_bytes.saturating_add(size);
+        if next_total > wire::MAX_CLIPBOARD_TOTAL_BYTES {
+            return Ok(());
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        *total_bytes = next_total;
+        entries.push(wire::ClipboardFile {
+            id: id.clone(),
+            relative_path: relative.to_owned(),
+            is_dir: false,
+            size,
+        });
+        sources.insert(id, source.to_owned());
+    } else if kind.is_dir() {
+        entries.push(wire::ClipboardFile {
+            id: String::new(),
+            relative_path: relative.to_owned(),
+            is_dir: true,
+            size: 0,
+        });
+        let Ok(read_dir) = fs::read_dir(source) else {
+            return Ok(());
+        };
+        let mut children: Vec<PathBuf> = read_dir.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        children.sort();
+        for child in children {
+            if entries.len() >= wire::MAX_CLIPBOARD_FILES {
+                break;
+            }
+            let Some(name) = child.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if wire::filename(name).is_err() {
+                continue;
+            }
+            let child_rel = format!("{relative}/{name}");
+            collect_clipboard_tree(&child, &child_rel, depth + 1, entries, sources, total_bytes)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_clipboard_files(
+    paths: &[PathBuf],
+) -> Result<(Vec<wire::ClipboardFile>, HashMap<String, PathBuf>)> {
+    let mut entries = Vec::new();
+    let mut sources = HashMap::new();
+    let mut total_bytes = 0u64;
+    let mut seen_roots = std::collections::HashSet::new();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if wire::filename(name).is_err() || !seen_roots.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        collect_clipboard_tree(path, name, 1, &mut entries, &mut sources, &mut total_bytes)?;
+    }
+    Ok((entries, sources))
+}
+
+fn serve_clipboard_file(
+    stream: &mut TcpStream,
+    files_state: &Mutex<ClipboardFiles>,
+) -> Result<()> {
+    let id = wire::text_read(stream)?;
+    ensure!(
+        id.len() == wire::TOKEN_BYTES && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid clipboard file identity"
+    );
+    let source = files_state
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Clipboard files unavailable"))?
+        .sources
+        .get(&id)
+        .cloned()
+        .context("Unknown clipboard file identity")?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&source)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= wire::MAX_CLIPBOARD_TOTAL_BYTES,
+        "Clipboard source file is no longer valid"
+    );
+    let size = meta.len();
+    stream.write_all(&[wire::SUCCESS])?;
+    wire::u64_write(stream, size)?;
+    wire::receive_file(&mut file, stream, size)?;
+    Ok(())
+}
+
+/// QMP carries the revision and text formats. A photo uses a private spill
+/// file in the VM's runtime directory, avoiding base64 and QMP line limits.
+fn serve_formats(
+    stream: &mut TcpStream,
+    target: &Mutex<Option<PathBuf>>,
+    files_state: &Mutex<ClipboardFiles>,
+    allow_files: bool,
+) -> Result<()> {
+    let socket = target.lock().map_err(|_| anyhow::anyhow!("Clipboard unavailable"))?
+        .clone().context("Clipboard sharing is disabled")?;
+    let version = wire::ClipboardVersion::read(stream)?;
+    let bundle = wire::clipboard_bundle_read(stream)?;
+    let mut args = serde_json::json!({
+        "epoch": version.epoch, "revision": version.revision, "png": false
+    });
+    let directory = socket.parent().context("Missing VM runtime directory")?;
+    let mut file = None;
+    let mut undecodable = false;
+    if let Some(bundle) = bundle {
+        if let Some(text) = bundle.text { args["text"] = text.into(); }
+        if let Some(html) = bundle.html { args["html"] = html.into(); }
+        let png = match bundle.encoded_photo {
+            Some(bytes) => match decode_clipboard_photo(&bytes) {
+                Ok(png) => Some(png),
+                Err(_) => { undecodable = true; None }
+            },
+            None => bundle.png,
+        };
+        if let Some(png) = png {
+            let mut image = tempfile::NamedTempFile::new_in(directory)?;
+            image.write_all(&png)?;
+            args["file"] = serde_json::to_value(image.path())?;
+            args["png"] = true.into();
+            file = Some(image);
+        }
+    }
+    let mut qmp = crate::qmp::Qmp::connect(&socket)?;
+    let cmd = "x-lightning-clipboard-formats";
+    let mut result = qmp.execute(cmd, args.clone())?;
+    if result["png"] == true && file.is_none() {
+        let image = tempfile::NamedTempFile::new_in(directory)?;
+        args["file"] = serde_json::to_value(image.path())?;
+        result = qmp.execute(cmd, args)?;
+        file = Some(image);
+    }
+    drop(qmp);
+    let reply_epoch = result["epoch"].as_str().context("Missing clipboard session")?.to_owned();
+    let reply_revision = result["revision"].as_u64().context("Missing clipboard revision")?;
+    let waiting = result["waiting"].as_bool().context("Missing clipboard state")?;
+    let png = if result["png"] == true {
+        let path = file.as_ref().context("Missing clipboard photo file")?.path();
+        ensure!(fs::metadata(path)?.len() <= wire::MAX_CLIPBOARD_PNG_BYTES as u64,
+                "Clipboard photo exceeds the transfer limit");
+        Some(fs::read(path)?)
+    } else { None };
+    let files = if allow_files && !waiting {
+        let raw_paths: Vec<PathBuf> = result["files"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(PathBuf::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if raw_paths.is_empty() {
+            Vec::new()
+        } else {
+            let mut cache = files_state
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Clipboard files unavailable"))?;
+            if cache.epoch == reply_epoch && cache.revision == reply_revision && !cache.entries.is_empty() {
+                cache.entries.clone()
+            } else {
+                let (entries, sources) = collect_clipboard_files(&raw_paths)?;
+                cache.epoch = reply_epoch.clone();
+                cache.revision = reply_revision;
+                cache.entries = entries.clone();
+                cache.sources = sources;
+                entries
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let html = result["html"].as_str().map(str::to_owned);
+    // When copying host files/directories from Nautilus, omit the Linux path
+    // string so Windows Explorer pastes CF_HDROP cleanly instead of a POSIX path.
+    let text = if !files.is_empty() && html.is_none() {
+        None
+    } else {
+        result["text"].as_str().map(str::to_owned)
+    };
+    let bundle = if text.is_some() || html.is_some() || png.is_some() || !files.is_empty() {
+        Some(wire::ClipboardBundle { text, html, png, encoded_photo: None, files })
+    } else { None };
+    let reply = wire::ClipboardBundleReply {
+        version: wire::ClipboardVersion {
+            epoch: reply_epoch,
+            revision: reply_revision,
+        },
+        waiting,
+        accepted: result["accepted"].as_bool().context("Missing clipboard acceptance")?
+            || (undecodable && !waiting && result["epoch"] == version.epoch
+                && result["revision"] == version.revision),
+        bundle,
+    };
+    stream.write_all(&[wire::SUCCESS])?;
+    reply.write(stream)?;
+    Ok(())
+}
+
+fn serve_clipboard(
+    stream: &mut TcpStream,
+    target: &Mutex<Option<PathBuf>>,
+    with_clear: bool,
+) -> Result<()> {
     let socket = target
         .lock()
         .map_err(|_| anyhow::anyhow!("Clipboard unavailable"))?
@@ -288,7 +600,10 @@ fn serve_clipboard(stream: &mut TcpStream, target: &Mutex<Option<PathBuf>>) -> R
         accepted: result["accepted"]
             .as_bool()
             .context("Missing clipboard acceptance")?,
-        text: result["text"].as_str().map(str::to_owned),
+        text: result["text"]
+            .as_str()
+            .filter(|text| with_clear || !text.is_empty())
+            .map(str::to_owned),
     };
     let mut staged = vec![wire::SUCCESS];
     reply.write(&mut staged)?;
@@ -305,6 +620,7 @@ fn serve(
     applications: &Arc<Mutex<crate::apps::State>>,
     drag: &crate::drag::State,
     clipboard: &Mutex<Option<PathBuf>>,
+    clipboard_files: &Mutex<ClipboardFiles>,
 ) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(wire::IO_SECONDS)))?;
     stream.set_write_timeout(Some(Duration::from_secs(wire::IO_SECONDS)))?;
@@ -326,9 +642,19 @@ fn serve(
     seen.store(now(), Ordering::Release);
     let result = (|| -> Result<()> {
         match operation[0] {
-            wire::CLIPBOARD_SYNC => serve_clipboard(&mut stream, clipboard)?,
+            wire::CLIPBOARD_SYNC_FILES => serve_formats(&mut stream, clipboard, clipboard_files, true)?,
+            wire::CLIPBOARD_SYNC_FORMATS => serve_formats(&mut stream, clipboard, clipboard_files, false)?,
+            wire::CLIPBOARD_GET_FILE => serve_clipboard_file(&mut stream, clipboard_files)?,
+            wire::CLIPBOARD_SYNC | wire::CLIPBOARD_SYNC_WITH_CLEAR => serve_clipboard(
+                &mut stream,
+                clipboard,
+                operation[0] == wire::CLIPBOARD_SYNC_WITH_CLEAR,
+            )?,
             crate::apps::wire::OPERATION => crate::apps::serve(&mut stream, applications)?,
             wire::DRAG_POLL => {
+                if let Some(socket) = drag.console.lock().unwrap().clone() {
+                    sync_display_drag(&socket, root, drag)?;
+                }
                 stream.write_all(&[wire::SUCCESS])?;
                 wire::u64_write(&mut stream, drag.armed.load(Ordering::Acquire) as u64)?;
                 let mut incoming = drag

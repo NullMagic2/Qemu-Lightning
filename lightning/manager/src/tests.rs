@@ -1091,6 +1091,25 @@ fn local_accelerated_display_pairs_gpu_scanout_with_gl_and_preserves_compatibili
     assert!(native
         .windows(2)
         .any(|pair| pair[0] == "-device" && pair[1] == "VGA"));
+    let mut legacy = serde_json::to_value(&machine).unwrap();
+    legacy.as_object_mut().unwrap().remove("clipboard_sharing");
+    machine = serde_json::from_value(legacy).unwrap();
+    assert!(machine.clipboard_sharing);
+    assert!(!native.iter().any(|arg| arg.contains("clipboard=on")));
+    machine.file_transfers = true;
+    std::fs::create_dir_all(directory.path().join("transfers")).unwrap();
+    std::fs::write(directory.path().join("transfers/helper.iso"), []).unwrap();
+    assert!(runtime
+        .arguments(&machine, directory.path())
+        .unwrap()
+        .iter()
+        .any(|arg| arg.contains("clipboard=on")));
+    machine.clipboard_sharing = false;
+    assert!(!runtime
+        .arguments(&machine, directory.path())
+        .unwrap()
+        .iter()
+        .any(|arg| arg.contains("clipboard=on")));
     machine.single_lightning_display = true;
     let single = runtime.arguments(&machine, directory.path()).unwrap();
     assert!(single
@@ -1236,4 +1255,26 @@ fn uefi_variable_store_uses_writeback_without_disabling_flushes() {
     assert!(variables.contains("cache=writeback,"));
     assert!(!variables.contains("no-flush") && !variables.contains("cache=unsafe"));
     assert!(args.iter().any(|arg| arg.starts_with("if=pflash,") && arg.contains("unit=0,readonly=on,")));
+}
+
+#[test]
+fn guest_agent_channel_attaches_virtio_serial_only_when_enabled() {
+    let root = tempfile::tempdir().unwrap();
+    let binaries = root.path().join("binaries");
+    std::fs::create_dir_all(binaries.join("share/qemu")).unwrap();
+    let library = root.path().join("machines");
+    std::fs::create_dir_all(&library).unwrap();
+    let machine_dir = library.join("vm");
+    std::fs::create_dir_all(&machine_dir).unwrap();
+    let runtime = crate::runtime::Runtime::new(binaries, &library).unwrap();
+    let mut machine = Machine::new("Agent VM".into());
+    machine.firmware = Firmware::Bios;
+    assert!(!machine.guest_agent);
+    let default_args = runtime.arguments(&machine, &machine_dir).unwrap();
+    assert!(!default_args.iter().any(|arg| arg.contains("org.qemu.guest_agent.0")));
+    machine.guest_agent = true;
+    let enabled_args = runtime.arguments(&machine, &machine_dir).unwrap();
+    assert!(enabled_args.iter().any(|arg| arg.starts_with("socket,id=qga0,path=")));
+    assert!(enabled_args.iter().any(|arg| arg == "virtio-serial-pci,id=qga-serial"));
+    assert!(enabled_args.iter().any(|arg| arg == "virtserialport,bus=qga-serial.0,chardev=qga0,name=org.qemu.guest_agent.0"));
 }

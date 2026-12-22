@@ -45,7 +45,7 @@ def main():
     (control / "control").write_text(
         f"Package: qemu-lightning\nVersion: {args.version}\nArchitecture: amd64\nInstalled-Size: {size}\n"
         "Section: otherosfs\nPriority: optional\nMaintainer: Qemu-Lightning contributors <noreply@localhost>\n"
-        f"Depends: {deps}\nRecommends: mesa-vulkan-drivers\n"
+        f"Depends: {deps}\nRecommends: mesa-vulkan-drivers, heif-gdk-pixbuf, libheif-plugin-libde265\n"
         "Homepage: https://github.com/NullMagic2/Qemu-Lightning\n"
         "Description: Desktop virtual machine manager with accelerated Windows guest graphics\n"
         " Includes the emulator, GTK manager, Venus renderer, and Windows guest tools.\n")

@@ -468,7 +468,7 @@ LightningClipboardReply *qmp_x_lightning_clipboard_sync(const char *epoch,
         return NULL;
     }
     if (bytes > LIGHTNING_CLIPBOARD_MAX_BYTES ||
-        (text && (!bytes || !g_utf8_validate(text, bytes, NULL)))) {
+        (text && !g_utf8_validate(text, bytes, NULL))) {
         error_setg(errp, "Invalid Lightning clipboard text");
         return NULL;
     }
@@ -489,8 +489,7 @@ LightningClipboardReply *qmp_x_lightning_clipboard_sync(const char *epoch,
                 &lightning_clipboard_guest, QEMU_CLIPBOARD_SELECTION_CLIPBOARD);
 
             lightning_clipboard_published = false;
-            qemu_clipboard_set_data(&lightning_clipboard_guest, incoming,
-                QEMU_CLIPBOARD_TYPE_TEXT, bytes, text, true);
+            qemu_clipboard_set_text(&lightning_clipboard_guest, incoming, text);
             if (!lightning_clipboard_published) {
                 qemu_clipboard_peer_release(&lightning_clipboard_guest,
                                             incoming->selection);
@@ -520,4 +519,122 @@ LightningClipboardReply *qmp_x_lightning_clipboard_sync(const char *epoch,
         reply->text = g_strndup(content->data, content->size);
     }
     return reply;
+}
+
+static QemuFileDragPoll file_drag_poll;
+
+void qemu_set_file_drag_poll(QemuFileDragPoll poll)
+{
+    file_drag_poll = poll;
+}
+
+LightningFileDrag *qmp_x_lightning_file_drag(strList *offer, Error **errp)
+{
+    if (!file_drag_poll) {
+        error_setg(errp, "No local GTK display for file drag");
+        return NULL;
+    }
+    return file_drag_poll(offer);
+}
+
+LightningClipboardFormats *qmp_x_lightning_clipboard_formats(const char *epoch,
+    uint64_t revision, const char *text, const char *html, bool png,
+    const char *file, Error **errp)
+{
+    g_autoptr(LightningClipboardFormats) reply = g_new0(LightningClipboardFormats, 1);
+    if (!lightning_clipboard_host || !runstate_is_running()) {
+        error_setg(errp, "Lightning clipboard is unavailable");
+        return NULL;
+    }
+    if ((text && strlen(text) > LIGHTNING_CLIPBOARD_MAX_BYTES) ||
+        (html && (!*html || strlen(html) > QL_CLIPBOARD_HTML_LIMIT)) || (png && !file)) {
+        error_setg(errp, "Invalid clipboard formats");
+        return NULL;
+    }
+    QemuClipboardInfo *info = lightning_clipboard_current();
+    reply->epoch = g_strdup(lightning_clipboard_epoch);
+    reply->revision = lightning_clipboard_revision;
+    if (lightning_clipboard_pending) {
+        reply->waiting = true;
+        return g_steal_pointer(&reply);
+    }
+    if (g_str_equal(epoch, reply->epoch) && revision == reply->revision) {
+        if (text || html || png) {
+            g_autoptr(QemuClipboardInfo) incoming = qemu_clipboard_info_new(
+                &lightning_clipboard_guest, QEMU_CLIPBOARD_SELECTION_CLIPBOARD);
+            if (png) {
+                g_autoptr(GMappedFile) image = g_mapped_file_new(file, FALSE, NULL);
+                if (!image || !qemu_clipboard_png_size_ok(g_mapped_file_get_contents(image),
+                                                         g_mapped_file_get_length(image))) {
+                    error_setg(errp, "Invalid clipboard PNG");
+                    return NULL;
+                }
+                qemu_clipboard_set_data(incoming->owner, incoming, QEMU_CLIPBOARD_TYPE_PNG,
+                    g_mapped_file_get_length(image), g_mapped_file_get_contents(image), false);
+            }
+            if (html) {
+                qemu_clipboard_set_data(incoming->owner, incoming, QEMU_CLIPBOARD_TYPE_HTML,
+                                        strlen(html), html, false);
+            }
+            lightning_clipboard_published = false;
+            if (text) {
+                qemu_clipboard_set_text(incoming->owner, incoming, text);
+            } else {
+                qemu_clipboard_update(incoming);
+            }
+            if (!lightning_clipboard_published) {
+                qemu_clipboard_peer_release(incoming->owner, incoming->selection);
+                error_setg(errp, "GTK could not publish the clipboard selection");
+                return NULL;
+            }
+            lightning_clipboard_current();
+            reply->revision = lightning_clipboard_revision;
+            reply->accepted = true;
+        }
+        return g_steal_pointer(&reply);
+    }
+    if (!info || info->owner != lightning_clipboard_host) {
+        return g_steal_pointer(&reply);
+    }
+    for (int type = 0; type < QEMU_CLIPBOARD_TYPE__COUNT; type++) {
+        QemuClipboardContent *item = &info->types[type];
+        if (item->available && !item->data) {
+            qemu_clipboard_request(info, type);
+            reply->waiting |= item->available && !item->data;
+        }
+    }
+    if (!reply->waiting) {
+        QemuClipboardContent *plain = &info->types[QEMU_CLIPBOARD_TYPE_TEXT];
+        QemuClipboardContent *markup = &info->types[QEMU_CLIPBOARD_TYPE_HTML];
+        QemuClipboardContent *image = &info->types[QEMU_CLIPBOARD_TYPE_PNG];
+        QemuClipboardContent *files = &info->types[QEMU_CLIPBOARD_TYPE_FILES];
+        if (plain->data && plain->size <= LIGHTNING_CLIPBOARD_MAX_BYTES) {
+            reply->text = g_strndup(plain->data, plain->size);
+        }
+        if (markup->data) {
+            reply->html = g_strndup(markup->data, markup->size);
+        }
+        reply->png = image->data != NULL;
+        if (reply->png && file && !g_file_set_contents(file, image->data, image->size, NULL)) {
+            error_setg(errp, "Could not stage the clipboard PNG");
+            return NULL;
+        }
+        if (files->data && files->size > 0) {
+            const char *cursor = files->data;
+            const char *end = cursor + files->size;
+            strList **tail = &reply->files;
+            while (cursor < end) {
+                const char *nul = memchr(cursor, 0, end - cursor);
+                if (!nul) {
+                    break;
+                }
+                if (nul > cursor) {
+                    QAPI_LIST_APPEND(tail, g_strndup(cursor, nul - cursor));
+                }
+                cursor = nul + 1;
+            }
+            reply->has_files = reply->files != NULL;
+        }
+    }
+    return g_steal_pointer(&reply);
 }

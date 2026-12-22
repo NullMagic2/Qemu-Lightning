@@ -32,6 +32,7 @@
 #define MAX_VCS 10
 
 typedef struct GtkDisplayState GtkDisplayState;
+typedef struct GtkWaylandPointer GtkWaylandPointer;
 
 typedef struct VirtualGfxConsole {
     GtkWidget *drawing_area;
@@ -162,6 +163,7 @@ struct GtkDisplayState {
     int grab_y_root;
     VirtualConsole *kbd_owner;
     VirtualConsole *ptr_owner;
+    GtkWaylandPointer *wayland_pointer;
 
     gboolean full_screen;
 
@@ -176,6 +178,12 @@ struct GtkDisplayState {
 
     QemuClipboardPeer cbpeer;
     struct GtkClipboardTargets *cbquery[QEMU_CLIPBOARD_SELECTION__COUNT];
+    GArray *photo_targets;
+    guint photo_index;
+    GdkAtom html_target;
+    GdkAtom files_target;
+    QemuClipboardInfo *cb_requested_info;
+    bool cb_requested[QEMU_CLIPBOARD_TYPE__COUNT];
     GtkClipboard *gtkcb[QEMU_CLIPBOARD_SELECTION__COUNT];
     bool cbowner[QEMU_CLIPBOARD_SELECTION__COUNT];
 
@@ -296,5 +304,13 @@ void gd_clipboard_init(GtkDisplayState *gd);
 void gd_clipboard_cleanup(GtkDisplayState *gd);
 
 void gd_update_scale(VirtualConsole *vc, int ww, int wh, int fbw, int fbh);
+
+#ifdef CONFIG_GTK_WAYLAND_POINTER
+GtkWaylandPointer *gd_wayland_pointer_new(GdkDisplay *display);
+bool gd_wayland_pointer_grab(VirtualConsole *vc);
+void gd_wayland_pointer_resize(VirtualConsole *vc);
+void gd_wayland_pointer_ungrab(GtkWaylandPointer *pointer);
+void gd_wayland_pointer_free(GtkWaylandPointer *pointer);
+#endif
 
 #endif /* UI_GTK_H */

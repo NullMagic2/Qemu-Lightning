@@ -33,12 +33,14 @@ pub fn form_page(notebook: &gtk::Notebook, child: &impl IsA<gtk::Widget>, title:
     notebook.append_page(&scroll, Some(&gtk::Label::new(Some(title))));
 }
 
-/// Equal-width management actions share the card row's full available width.
+/// Equal-width management actions centered within the card row.
 pub fn management_actions() -> gtk::FlowBox {
-    const MANAGEMENT_ACTION_COUNT: u32 = 4;
+    const MANAGEMENT_ACTION_COUNT: u32 = 3;
     let row = actions();
     row.set_homogeneous(true);
-    row.set_halign(gtk::Align::Fill);
+    row.set_halign(gtk::Align::Center);
+    row.set_valign(gtk::Align::Center);
+    row.set_min_children_per_line(MANAGEMENT_ACTION_COUNT);
     row.set_max_children_per_line(MANAGEMENT_ACTION_COUNT);
     row
 }

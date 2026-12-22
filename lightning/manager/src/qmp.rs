@@ -13,7 +13,8 @@ use std::{
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const DISK_FLUSH_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_MESSAGE_BYTES: u64 = 4 * 1024 * 1024;
+// A 1 MiB HTML selection and its plain fallback may expand under JSON escaping.
+const MAX_MESSAGE_BYTES: u64 = 8 * 1024 * 1024;
 
 pub struct Qmp {
     stream: BufReader<UnixStream>,

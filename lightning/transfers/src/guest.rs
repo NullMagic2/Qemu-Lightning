@@ -13,9 +13,13 @@ mod capture_worker;
 #[cfg(windows)]
 mod clipboard_guest;
 #[cfg(windows)]
-mod ole_drag;
+mod clipboard_html;
 #[cfg(windows)]
-mod setup;
+mod clipboard_image;
+#[cfg(windows)]
+mod clipboard_photo_file;
+#[cfg(windows)]
+mod ole_drag;
 #[cfg(windows)]
 mod windows_support;
 mod wire;
@@ -206,6 +210,7 @@ mod window {
     const WM_COMMAND: u32 = 0x111;
     const WM_TIMER: u32 = 0x113;
     const WM_DROPFILES: u32 = 0x233;
+    pub(super) const WM_CLIPBOARD_OP: u32 = 0x8001;
     const GWLP_USERDATA: i32 = -21;
     const WS_OVERLAPPEDWINDOW: u32 = 0x00cf0000;
     const WS_CHILD: u32 = 0x40000000;
@@ -334,9 +339,12 @@ mod window {
                 DragFinish(drop);
                 0
             }
+            WM_CLIPBOARD_OP if !pointer.is_null() => {
+                (*pointer).clipboard.handle_message(window);
+                0
+            }
             WM_TIMER if !pointer.is_null() => {
                 (*pointer).drag.tick();
-                (*pointer).clipboard.tick(window);
                 while let Ok(status) = (*pointer).status.try_recv() {
                     SetWindowTextW((*pointer).label, wide(&status).as_ptr());
                 }
@@ -396,7 +404,7 @@ mod window {
         let downloads = client.downloads.clone();
         let sharing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         super::apps_guest::start(client.clone(), sharing.clone());
-        let clipboard = super::clipboard_guest::Sync::start(client.clone());
+        let clipboard_client = client.clone();
         thread::spawn(move || loop {
             while let Ok(path) = files.try_recv() {
                 let message = match client.send(&path) {
@@ -502,7 +510,7 @@ mod window {
             );
             CreateWindowExW(0, wide("STATIC").as_ptr(), wide("Application sharing is off until you enable it here. Choose each app in Qemu on the host.").as_ptr(), WS_CHILD|WS_VISIBLE,24,224,600,48,window,ptr::null_mut(),instance,ptr::null_mut());
             let state = Box::new(State {
-                clipboard,
+                clipboard: super::clipboard_guest::Sync::start(clipboard_client, window),
                 drag,
                 sharing,
                 send,
@@ -551,22 +559,6 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(capture_worker::WORKER_ARGUMENT) {
         if apps_guest::capture_worker().is_err() {
             std::process::exit(1);
-        }
-        return;
-    }
-    #[cfg(windows)]
-    if std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-        .is_some_and(|name| name == "QemuGuestSetup" || name.starts_with("QemuGuestCleanup-"))
-    {
-        match setup::dispatch(std::env::args().nth(1).as_deref()) {
-            Ok(Some(message)) => window::error(&message),
-            Ok(None) => {}
-            Err(error) => {
-                window::error(&error.to_string());
-                std::process::exit(1);
-            }
         }
         return;
     }

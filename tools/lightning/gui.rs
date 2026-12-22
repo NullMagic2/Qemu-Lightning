@@ -6,7 +6,7 @@ use crate::{
     build::{checked, publish},
     layout::Layout,
 };
-use std::{env, fs, io, path::Path, process::Command};
+use std::{env, fs, io, path::{Path, PathBuf}, process::Command};
 
 fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
     for entry in fs::read_dir(source)? {
@@ -100,28 +100,69 @@ fn windows_rustc() -> Command {
     command
 }
 
-pub fn guest(layout: &Layout) -> io::Result<()> {
-    layout.prepare()?;
+fn windows_windres() -> Command {
+    Command::new(
+        env::var_os("WINDOWS_WINDRES").unwrap_or_else(|| "x86_64-w64-mingw32-windres".into()),
+    )
+}
+
+fn compile_resource(layout: &Layout, rc_name: &str, object_name: &str) -> io::Result<PathBuf> {
+    let resources = layout.source.join("lightning/transfers/resources");
+    let output = layout.scratch.join(object_name);
+    checked(
+        windows_windres()
+            .current_dir(&resources)
+            .args(["-i", rc_name, "-O", "coff", "-o"])
+            .arg(&output),
+    )?;
+    Ok(output)
+}
+
+fn build_windows_exe(
+    layout: &Layout,
+    source: &str,
+    rc_name: &str,
+    object_name: &str,
+    exe_name: &str,
+) -> io::Result<()> {
+    let resource = compile_resource(layout, rc_name, object_name)?;
+    let output = layout.scratch.join(exe_name);
     let mut command = windows_rustc();
-    let output = layout.scratch.join("QemuTransfers.exe");
     checked(
         command
-            .arg(layout.source.join("lightning/transfers/src/guest.rs"))
+            .arg("-C")
+            .arg(format!("link-arg={}", resource.display()))
+            .arg("-C")
+            .arg("link-arg=-Wl,--nxcompat,--dynamicbase,--high-entropy-va,--tsaware")
+            .arg(layout.source.join(source))
             .arg("-o")
             .arg(&output),
     )?;
     publish(
         &output,
         &layout.binaries.join("share/qemu-lightning"),
+        exe_name,
+    )
+}
+
+pub fn guest(layout: &Layout) -> io::Result<()> {
+    layout.prepare()?;
+    build_windows_exe(
+        layout,
+        "lightning/transfers/src/guest.rs",
+        "transfers.rc",
+        "qemu_transfers_res.o",
         "QemuTransfers.exe",
     )?;
-    publish(
-        &output,
-        &layout.binaries.join("share/qemu-lightning"),
+    build_windows_exe(
+        layout,
+        "lightning/transfers/src/setup_main.rs",
+        "setup.rc",
+        "qemu_guest_setup_res.o",
         "QemuGuestSetup.exe",
     )?;
     println!(
-        "Windows helper built. Execution in a real Windows guest must be verified separately."
+        "Windows helpers built. Execution in a real Windows guest must be verified separately."
     );
     Ok(())
 }

@@ -7,10 +7,11 @@ use std::{
     ffi::c_void,
     fs, io,
     path::{Path, PathBuf},
-    process::Command,
     ptr,
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(not(test))]
+use std::process::Command;
 type Key = *mut c_void;
 const CURRENT_USER: Key = 0x80000001u32 as i32 as isize as Key;
 const KEY_READ_WRITE: u32 = 0x2001f;
@@ -278,7 +279,14 @@ fn install_from(source: &Path) -> io::Result<String> {
     }
     Ok("Guest tools installed for your Windows account. They start now and at your next sign-in. Application sharing remains off until you enable it.".into())
 }
-fn remove_files() -> io::Result<String> {
+fn remove_file_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+fn remove_files_keeping(running_setup: Option<&Path>) -> io::Result<String> {
     let _instance = super::windows_support::instance()?;
     let root = root()?;
     plain_directory(root.parent().unwrap())?;
@@ -293,15 +301,15 @@ fn remove_files() -> io::Result<String> {
         if owned_directory(&path).is_err() {
             continue;
         }
-        for name in FILES.into_iter().chain(["package.owner"]) {
-            match fs::remove_file(path.join(name)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+        let keep_running = running_setup.and_then(Path::parent) == Some(path.as_path());
+        remove_file_if_present(&path.join("QemuTransfers.exe"))?;
+        remove_file_if_present(&path.join("transfer.conf"))?;
+        if !keep_running {
+            remove_file_if_present(&path.join("QemuGuestSetup.exe"))?;
+            remove_file_if_present(&path.join("package.owner"))?;
+            // Unknown files are preserved, as are all downloads outside the package.
+            let _ = fs::remove_dir(path);
         }
-        // Unknown files are preserved, as are all downloads outside the package.
-        let _ = fs::remove_dir(path);
     }
     for name in UNINSTALL_VALUES {
         uninstall.restore(name, &None)?;
@@ -309,7 +317,11 @@ fn remove_files() -> io::Result<String> {
     let _ = fs::remove_dir(root);
     Ok("Guest tools and startup registration removed. Received files have been kept.".into())
 }
-/// Run removal from Temp so Windows can delete the installed executable itself.
+#[cfg(test)]
+fn remove_files() -> io::Result<String> {
+    remove_files_keeping(None)
+}
+/// Remove guest tools and registration in place without copying an executable into Temp.
 fn uninstall() -> io::Result<Option<String>> {
     let root = root()?;
     let exe = std::env::current_exe()?;
@@ -319,31 +331,11 @@ fn uninstall() -> io::Result<Option<String>> {
             "Run the installed guest-tools uninstaller",
         ));
     }
-    // Check before launching cleanup so an open helper is reported immediately.
-    drop(super::windows_support::instance()?);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_nanos();
-    let cleanup = std::env::temp_dir().join(format!("QemuGuestCleanup-{stamp}.exe"));
-    fs::copy(exe, &cleanup)?;
-    Command::new(&cleanup)
-        .arg("--finish-uninstall")
-        .arg(std::process::id().to_string())
-        .spawn()?;
-    Ok(None)
+    remove_files_keeping(Some(&exe)).map(Some)
 }
 pub fn dispatch(argument: Option<&str>) -> io::Result<Option<String>> {
     match argument {
         Some("--uninstall") => uninstall(),
-        Some("--finish-uninstall") => {
-            let parent = std::env::args()
-                .nth(2)
-                .and_then(|id| id.parse().ok())
-                .ok_or_else(|| io::Error::other("Missing setup process ID"))?;
-            super::windows_support::wait_process(parent)?;
-            remove_files().map(Some)
-        }
         None | Some("--install") => install().map(Some),
         _ => Err(io::Error::other("Unknown setup option")),
     }

@@ -1,4 +1,5 @@
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "system/runstate.h"
 #include "ui/clipboard.h"
 #include "trace.h"
@@ -33,7 +34,8 @@ const VMStateDescription vmstate_cbinfo = {
         VMSTATE_INT32(selection, QemuClipboardInfo),
         VMSTATE_BOOL(has_serial, QemuClipboardInfo),
         VMSTATE_UINT32(serial, QemuClipboardInfo),
-        VMSTATE_STRUCT_ARRAY(types, QemuClipboardInfo, QEMU_CLIPBOARD_TYPE__COUNT, 0, vmstate_cbcontent, QemuClipboardContent),
+        /* The migration wire format carries the original text slot. */
+        VMSTATE_STRUCT_SUB_ARRAY(types, QemuClipboardInfo, 0, 1, 0, vmstate_cbcontent, QemuClipboardContent),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -229,12 +231,9 @@ void qemu_clipboard_reset_serial(void)
     }
 }
 
-void qemu_clipboard_set_data(QemuClipboardPeer *peer,
-                             QemuClipboardInfo *info,
-                             QemuClipboardType type,
-                             uint32_t size,
-                             const void *data,
-                             bool update)
+static void clipboard_set_data(QemuClipboardPeer *peer, QemuClipboardInfo *info,
+                               QemuClipboardType type, uint32_t size,
+                               const void *data, bool available, bool update)
 {
     if (!info ||
         info->owner != peer) {
@@ -242,8 +241,10 @@ void qemu_clipboard_set_data(QemuClipboardPeer *peer,
     }
 
     g_free(info->types[type].data);
-    if (size) {
-        info->types[type].data = g_memdup2(data, size);
+    if (available) {
+        /* A non-NULL buffer distinguishes delivered empty text from a
+         * request whose data is still pending. */
+        info->types[type].data = size ? g_memdup2(data, size) : g_malloc0(1);
         info->types[type].size = size;
         info->types[type].available = true;
     } else {
@@ -255,4 +256,30 @@ void qemu_clipboard_set_data(QemuClipboardPeer *peer,
     if (update) {
         qemu_clipboard_update(info);
     }
+}
+
+void qemu_clipboard_set_data(QemuClipboardPeer *peer, QemuClipboardInfo *info,
+                             QemuClipboardType type, uint32_t size,
+                             const void *data, bool update)
+{
+    clipboard_set_data(peer, info, type, size, data, size != 0, update);
+}
+
+void qemu_clipboard_set_text(QemuClipboardPeer *peer, QemuClipboardInfo *info,
+                             const char *text)
+{
+    clipboard_set_data(peer, info, QEMU_CLIPBOARD_TYPE_TEXT,
+                       text ? strlen(text) : 0, text, text != NULL, true);
+}
+
+bool qemu_clipboard_png_size_ok(const void *data, size_t size)
+{
+    const uint8_t *p = data;
+    if (size < 33 || size > QL_CLIPBOARD_PNG_LIMIT ||
+        memcmp(p, "\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16)) {
+        return false;
+    }
+    uint32_t w = ldl_be_p(p + 16), h = ldl_be_p(p + 20);
+    return w && h && w <= QL_CLIPBOARD_MAX_DIMENSION &&
+           h <= QL_CLIPBOARD_MAX_DIMENSION && (uint64_t)w * h <= QL_CLIPBOARD_MAX_PIXELS;
 }

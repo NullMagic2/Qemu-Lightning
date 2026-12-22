@@ -670,8 +670,14 @@ fn edit_page(
     let clipboard = toggle(machine.clipboard_sharing);
     field(&acceleration, 4, "Share text clipboard", &clipboard);
     acceleration.attach(
-        &label("Share copied text between this VM and the host. Requires the local accelerated window, shared NAT, and current Windows guest tools. Applies at the next start.", "subtitle"),
+        &label("Share copied text, formatting, and photos between this VM and the host. Requires the local accelerated window, shared NAT, and current Windows guest tools. Applies at the next start.", "subtitle"),
         0, 5, 2, 1,
+    );
+    let guest_agent = toggle(machine.guest_agent);
+    field(&acceleration, 6, "QEMU Guest Agent", &guest_agent);
+    acceleration.attach(
+        &label("Attach a local virtio-serial channel (org.qemu.guest_agent.0) for host-to-guest commands. Requires the VirtIO serial driver and QEMU Guest Agent service inside the guest. Applies at the next start.", "subtitle"),
+        0, 7, 2, 1,
     );
     layout::form_page(&notebook, &acceleration, "Acceleration");
     let audio = grid();
@@ -754,6 +760,7 @@ fn edit_page(
             updated.paravirtualized = pv.is_active();
             updated.single_lightning_display = single_display.is_active();
             updated.clipboard_sharing = clipboard.is_active();
+            updated.guest_agent = guest_agent.is_active();
             updated.microphone_passthrough = microphone.is_active();
             updated.microphone_source = microphone_source.text().trim().into();
             let disk_gib = storage.apply(&mut updated)?;

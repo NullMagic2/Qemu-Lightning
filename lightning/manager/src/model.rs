@@ -115,9 +115,12 @@ pub struct Machine {
     pub shared_folder: Option<PathBuf>,
     #[serde(default)]
     pub file_transfers: bool,
-    /// Opt-in exchange with the local accelerated GTK clipboard.
-    #[serde(default)]
+    /// Share copied text, formatting, and photos when the GTK console and guest tools are available.
+    #[serde(default = "enabled_by_default")]
     pub clipboard_sharing: bool,
+    /// Attach a local virtio-serial QEMU Guest Agent channel (org.qemu.guest_agent.0).
+    #[serde(default)]
+    pub guest_agent: bool,
     /// Selected generic package roots; dependencies resolve from the host catalog.
     #[serde(default)]
     pub guest_packages: Vec<String>,
@@ -157,7 +160,8 @@ impl Machine {
             usb_devices: Vec::new(),
             shared_folder: None,
             file_transfers: false,
-            clipboard_sharing: false,
+            clipboard_sharing: true,
+            guest_agent: false,
             guest_packages: Vec::new(),
             internet_only: false,
         }

@@ -4,7 +4,7 @@ The Linux packages target x86-64. Build on the oldest target userspace you inten
 
 ## Linux host
 
-Install the QEMU build dependencies plus GTK 3, GTK-VNC 2, libepoxy, libgbm, PulseAudio, libslirp, libusb, Vulkan headers, Rust with the 2024 edition, Cargo, Meson, Ninja and Python Mako. From a clean checkout:
+Install the QEMU build dependencies plus GTK 3, GTK-VNC 2, libepoxy, libgbm, PulseAudio, libslirp, libusb, Vulkan headers, Rust with the 2024 edition, Cargo, Meson, Ninja and Python Mako. On Ubuntu, install `libwayland-dev`, `libwayland-bin` and `wayland-protocols` to build native Wayland pointer capture. From a clean checkout:
 
 ```sh
 mkdir build-host

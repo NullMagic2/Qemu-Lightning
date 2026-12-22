@@ -70,6 +70,8 @@ impl Backend {
             self.bridges.insert(machine.id, bridge);
         }
         let bridge = self.bridges.get(&machine.id).unwrap();
+        *bridge.drag.console.lock().unwrap() = (machine.file_transfers && self.runtime.accelerated_display())
+            .then(|| self.runtime.socket(machine, "qmp"));
         bridge.clipboard_console(
             (machine.clipboard_sharing && machine.file_transfers)
                 .then(|| self.runtime.socket(machine, "qmp")),
@@ -95,6 +97,77 @@ impl Backend {
             &setup,
             &self.directory(machine).join("guest-packages/setup.iso"),
         )
+    }
+
+    fn prepare_transfer_cd(&mut self, machine: &Machine, force: bool) -> Result<()> {
+        self.runtime.stopped(machine)?;
+        ensure!(
+            matches!(machine.network, Network::Nat { .. }),
+            "Guest tools require shared NAT networking."
+        );
+        let tools = self.runtime.binaries.join("share/qemu-lightning");
+        let root = self.directory(machine).join("transfers");
+        let files = [
+            (
+                "QemuTransfers.exe",
+                fs::read(tools.join("QemuTransfers.exe"))
+                    .context("Build the Windows transfer helper first")?,
+            ),
+            (
+                "QemuGuestSetup.exe",
+                fs::read(tools.join("QemuGuestSetup.exe"))
+                    .context("Rebuild guest tools to include the installer")?,
+            ),
+            (
+                "transfer.conf",
+                self.bridge(machine)?.configuration().into_bytes(),
+            ),
+        ];
+        let mut digest = gtk::glib::Checksum::new(gtk::glib::ChecksumType::Sha256)
+            .context("SHA-256 unavailable")?;
+        for (_, contents) in &files {
+            digest.update(&(contents.len() as u64).to_le_bytes());
+            digest.update(contents);
+        }
+        let signature = digest
+            .string()
+            .context("Could not fingerprint guest tools")?;
+        let iso = root.join("helper.iso");
+        let stamp = root.join("helper.sha256");
+        if !force && iso.is_file() && fs::read_to_string(&stamp).ok().as_ref() == Some(&signature) {
+            return Ok(());
+        }
+        let staging = tempfile::tempdir_in(&root)?;
+        let media = staging.path().join("media");
+        fs::create_dir(&media)?;
+        for (name, contents) in files {
+            fs::write(media.join(name), contents)?;
+        }
+        let output = staging.path().join("helper.iso");
+        let result = Command::new("xorriso")
+            .args([
+                "-as",
+                "mkisofs",
+                "-quiet",
+                "-J",
+                "-R",
+                "-V",
+                "QEMU_TRANSFERS",
+                "-o",
+            ])
+            .arg(&output)
+            .arg(&media)
+            .output()
+            .context("Creating the guest tools CD requires xorriso")?;
+        ensure!(
+            result.status.success(),
+            "Could not create helper ISO: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        fs::rename(output, iso)?;
+        fs::write(staging.path().join("helper.sha256"), signature)?;
+        fs::rename(staging.path().join("helper.sha256"), stamp)?;
+        Ok(())
     }
 
     pub fn handle(&mut self, request: Request) -> Result<Reply> {
@@ -212,48 +285,7 @@ impl Backend {
             }
             Request::SetupTransfers(id) => {
                 let mut machine = self.machine(id)?;
-                self.runtime.stopped(&machine)?;
-                ensure!(
-                    matches!(machine.network, Network::Nat { .. }),
-                    "File transfers currently require the shared NAT network."
-                );
-                let helper = self
-                    .runtime
-                    .binaries
-                    .join("share/qemu-lightning/QemuTransfers.exe");
-                ensure!(helper.is_file(), "Build the Windows transfer helper first.");
-                let root = self.directory(&machine).join("transfers");
-                let config = self.bridge(&machine)?.configuration();
-                let staging = tempfile::tempdir_in(&root)?;
-                fs::copy(helper, staging.path().join("QemuTransfers.exe"))?;
-                fs::copy(
-                    self.runtime
-                        .binaries
-                        .join("share/qemu-lightning/QemuGuestSetup.exe"),
-                    staging.path().join("QemuGuestSetup.exe"),
-                )
-                .context("Rebuild guest tools to include the installer")?;
-                fs::write(staging.path().join("transfer.conf"), config)?;
-                let result = Command::new("xorriso")
-                    .args([
-                        "-as",
-                        "mkisofs",
-                        "-quiet",
-                        "-J",
-                        "-R",
-                        "-V",
-                        "QEMU_TRANSFERS",
-                        "-o",
-                    ])
-                    .arg(root.join("helper.iso"))
-                    .arg(staging.path())
-                    .output()
-                    .context("Creating the guest tools CD requires xorriso")?;
-                ensure!(
-                    result.status.success(),
-                    "Could not create helper ISO: {}",
-                    String::from_utf8_lossy(&result.stderr)
-                );
+                self.prepare_transfer_cd(&machine, true)?;
                 machine.file_transfers = true;
                 self.store.save(machine)?;
                 Ok(Reply::Done("Guest tools CD attached. Start Windows, open QEMU_TRANSFERS in Explorer, and run QemuGuestSetup.exe to install or update. Close any running guest helper first. Setup starts the helper and enables startup at sign-in.".into()))
@@ -469,8 +501,7 @@ impl Backend {
 
                 if matches!(action, Action::Start) {
                     // Bundle the tools on a private, per-VM CD for NAT guests.
-                    if !machine.file_transfers
-                        && machine.guest_packages.is_empty()
+                    if (machine.file_transfers || machine.guest_packages.is_empty())
                         && matches!(machine.network, Network::Nat { .. })
                         && self
                             .runtime
@@ -478,8 +509,11 @@ impl Backend {
                             .join("share/qemu-lightning/QemuGuestSetup.exe")
                             .is_file()
                     {
-                        self.handle(Request::SetupTransfers(id))?;
-                        machine = self.machine(id)?;
+                        self.prepare_transfer_cd(&machine, false)?;
+                        if !machine.file_transfers {
+                            machine.file_transfers = true;
+                            self.store.save(machine.clone())?;
+                        }
                     }
                     if !machine.guest_packages.is_empty() {
                         self.prepare_guest_packages(&machine, &machine.guest_packages)?;
@@ -550,7 +584,6 @@ impl Backend {
                 cloned.id = Uuid::new_v4();
                 cloned.name = name;
                 cloned.file_transfers = false;
-                cloned.clipboard_sharing = false;
                 cloned.usb_devices.clear();
                 cloned.validate()?;
                 let directory = self.directory(&cloned);

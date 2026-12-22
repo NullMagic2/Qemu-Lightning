@@ -10,6 +10,7 @@ use std::{
 };
 #[derive(Default)]
 pub struct State {
+    pub console: Mutex<Option<PathBuf>>,
     pub armed: AtomicBool,
     pub incoming: Mutex<Vec<Drop>>,
     pub outgoing: Mutex<Option<(Instant, Vec<PathBuf>)>>,

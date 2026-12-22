@@ -182,6 +182,32 @@ if gtk.found()
   gtk_ss.add(when: x11, if_true: files('x_keymap.c'))
   gtk_ss.add(when: opengl, if_true: files('gtk-gl-area.c', 'gtk-gl-damage.c'))
   gtk_ss.add(when: [x11, opengl], if_true: files('gtk-egl.c'))
+  gtkwayland = dependency('gtk+-wayland-3.0', method: 'pkg-config',
+                          required: false)
+  wayland_client = dependency('wayland-client', method: 'pkg-config',
+                              required: false)
+  wayland_protocols = dependency('wayland-protocols', method: 'pkg-config',
+                                 required: false)
+  wayland_scanner = find_program('wayland-scanner', required: false)
+  if gtkwayland.found() and wayland_client.found() and \
+     wayland_protocols.found() and wayland_scanner.found()
+    protocol_dir = wayland_protocols.get_variable(pkgconfig: 'pkgdatadir')
+    pointer_sources = []
+    foreach protocol : ['pointer-constraints', 'relative-pointer']
+      name = protocol + '-unstable-v1'
+      xml = protocol_dir / 'unstable' / protocol / (name + '.xml')
+      pointer_sources += custom_target(name + '-header',
+        input: xml, output: name + '-client.h',
+        command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+      pointer_sources += custom_target(name + '-code',
+        input: xml, output: name + '-protocol.c',
+        command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+    endforeach
+    gtk_ss.add(declare_dependency(dependencies: [gtkwayland, wayland_client],
+                                 compile_args: ['-DCONFIG_GTK_WAYLAND_POINTER'],
+                                 sources: pointer_sources),
+               files('gtk-wayland-pointer.c'))
+  endif
   ui_modules += {'gtk' : gtk_ss}
 endif
 

@@ -1769,3 +1769,70 @@
 { 'command': 'x-lightning-clipboard-sync',
   'data': { 'epoch': 'str', 'revision': 'uint64', '*text': 'str' },
   'returns': 'LightningClipboardReply' }
+
+##
+# @LightningFileDrag:
+#
+# File drag state from the active local GTK console.
+#
+# @armed: A left-button press began in the guest and is still held.
+# @paths: Local files from the oldest pending drop.
+# @x: Horizontal drop position normalized to 0 through 65535.
+# @y: Vertical drop position normalized to 0 through 65535.
+#
+# Since: 11.1
+##
+{ 'struct': 'LightningFileDrag',
+  'data': { 'armed': 'bool', 'paths': ['str'], 'x': 'uint32', 'y': 'uint32' } }
+
+##
+# @x-lightning-file-drag:
+#
+# Exchange file drag gestures with the local VM manager.
+#
+# @offer: Host staging files received from the guest for a held drag.
+#
+# Since: 11.1
+##
+{ 'command': 'x-lightning-file-drag', 'data': { 'offer': ['str'] },
+  'returns': 'LightningFileDrag' }
+
+##
+# @LightningClipboardFormats:
+#
+# A clipboard revision with simultaneous target representations.
+#
+# @epoch: Session identity.
+# @revision: Clipboard generation.
+# @waiting: The current selection is still being loaded.
+# @accepted: The guest selection was published.
+# @text: UTF-8 plain text.
+# @html: UTF-8 HTML fragment.
+# @png: A PNG is available for this revision.
+# @files: Local host file or directory paths copied to the clipboard.
+#
+# Since: 11.1
+##
+{ 'struct': 'LightningClipboardFormats',
+  'data': { 'epoch': 'str', 'revision': 'uint64', 'waiting': 'bool',
+            'accepted': 'bool', '*text': 'str', '*html': 'str',
+            'png': 'bool', '*files': ['str'] } }
+
+##
+# @x-lightning-clipboard-formats:
+#
+# Exchange a clipboard selection with the local VM manager.
+#
+# @epoch: Last observed session.
+# @revision: Last observed generation.
+# @text: Guest plain text to publish.
+# @html: Guest HTML fragment to publish.
+# @png: Read the guest PNG from @file when publishing the selection.
+# @file: Private transfer file created by the manager for PNG data.
+#
+# Since: 11.1
+##
+{ 'command': 'x-lightning-clipboard-formats',
+  'data': { 'epoch': 'str', 'revision': 'uint64', '*text': 'str',
+            '*html': 'str', 'png': 'bool', '*file': 'str' },
+  'returns': 'LightningClipboardFormats' }

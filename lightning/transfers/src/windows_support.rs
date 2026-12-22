@@ -96,7 +96,8 @@ pub fn capture_job(child: &std::process::Child) -> io::Result<Owned> {
     }
 }
 
-/// Wait for the setup parent to release its installed executable before removal.
+/// Wait for a child or test process to exit before asserting cleanup.
+#[cfg(test)]
 pub fn wait_process(id: u32) -> io::Result<()> {
     const SYNCHRONIZE: u32 = 0x00100000;
     const WAIT_MS: u32 = 30000;

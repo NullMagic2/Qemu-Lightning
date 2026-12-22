@@ -9,6 +9,9 @@
 #include "ui/surface.h"
 #include "ui/dmabuf.h"
 
+typedef LightningFileDrag *(*QemuFileDragPoll)(strList *offer);
+void qemu_set_file_drag_poll(QemuFileDragPoll poll);
+
 #define TYPE_QEMU_CONSOLE "qemu-console"
 OBJECT_DECLARE_TYPE(QemuConsole, QemuConsoleClass, QEMU_CONSOLE)
 

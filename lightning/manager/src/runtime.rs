@@ -138,7 +138,7 @@ impl Runtime {
         self.prefer_accelerated_display = enabled;
     }
 
-    fn accelerated_display(&self) -> bool {
+    pub(crate) fn accelerated_display(&self) -> bool {
         self.prefer_accelerated_display && self.has_venus_worker()
     }
 
@@ -162,6 +162,9 @@ impl Runtime {
     }
     pub fn qmp(&self, machine: &Machine) -> Result<Qmp> {
         Qmp::connect(&self.socket(machine, "qmp"))
+    }
+    pub fn qga(&self, machine: &Machine) -> Result<crate::qga::Qga> {
+        crate::qga::Qga::connect(&self.socket(machine, "qga"))
     }
 
     /// After all workspace guests have exited, wait for owned children and helpers to be reaped.
@@ -223,7 +226,7 @@ impl Runtime {
             &directory,
             fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
         )?;
-        for name in ["qmp", "vnc", "venus", "net", "net-control"] {
+        for name in ["qmp", "qga", "vnc", "venus", "net", "net-control"] {
             let socket = directory.join(name);
 
             if socket.exists() {
@@ -572,15 +575,11 @@ impl Runtime {
         } else {
             "none".to_owned()
         };
-        if machine.clipboard_sharing {
-            ensure!(
-                accelerated,
-                "Clipboard sharing requires the local accelerated window."
-            );
-            ensure!(
-                machine.file_transfers && matches!(machine.network, Network::Nat { .. }),
-                "Clipboard sharing requires the Windows guest tools and shared NAT."
-            );
+        if accelerated
+            && machine.clipboard_sharing
+            && machine.file_transfers
+            && matches!(machine.network, Network::Nat { .. })
+        {
             display.push_str(",clipboard=on");
         }
         let mut args: Vec<String> = [
@@ -676,6 +675,20 @@ impl Runtime {
             "-serial",
             format!("file:{}", option_path(&machine_dir.join("serial.log"))?),
         );
+        if machine.guest_agent {
+            pair(
+                "-chardev",
+                format!(
+                    "socket,id=qga0,path={},server=on,wait=off",
+                    option_path(&self.socket(machine, "qga"))?
+                ),
+            );
+            pair("-device", "virtio-serial-pci,id=qga-serial".into());
+            pair(
+                "-device",
+                "virtserialport,bus=qga-serial.0,chardev=qga0,name=org.qemu.guest_agent.0".into(),
+            );
+        }
         if machine.firmware != Firmware::Bios {
             let (code, template) = if machine.firmware == Firmware::WindowsSecure {
                 (

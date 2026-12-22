@@ -151,6 +151,15 @@ bool gtk_use_gl_area;
 
 static void gd_grab_pointer(VirtualConsole *vc, const char *reason);
 static void gd_ungrab_pointer(GtkDisplayState *s);
+
+static bool gd_display_is_wayland(GdkDisplay *display)
+{
+#ifdef GDK_WINDOWING_WAYLAND
+    return GDK_IS_WAYLAND_DISPLAY(display);
+#else
+    return false;
+#endif
+}
 static void gd_grab_keyboard(VirtualConsole *vc, const char *reason);
 static void gd_ungrab_keyboard(GtkDisplayState *s);
 static void gd_rebuild_vc_menu(GtkDisplayState *s);
@@ -571,6 +580,9 @@ static void gd_mouse_set(DisplayChangeListener *dcl,
     }
 
     dpy = gtk_widget_get_display(vc->gfx.drawing_area);
+    if (gd_display_is_wayland(dpy)) {
+        return;
+    }
     gdk_window_get_root_coords(gtk_widget_get_window(vc->gfx.drawing_area),
                                x, y, &x_root, &y_root);
     gdk_device_warp(gd_get_pointer(dpy),
@@ -1185,6 +1197,16 @@ static void gd_change_runstate(void *opaque, bool running, RunState state)
     gd_update_caption(s);
 }
 
+static void gd_release_pointer(GtkDisplayState *s)
+{
+    if (!s->ptr_owner->window && gd_is_grab_active(s)) {
+        gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(s->grab_item),
+                                       FALSE);
+    } else {
+        gd_ungrab_pointer(s);
+    }
+}
+
 static void gd_mouse_mode_change(Notifier *notify, void *data)
 {
     GtkDisplayState *s;
@@ -1192,14 +1214,12 @@ static void gd_mouse_mode_change(Notifier *notify, void *data)
 
     s = container_of(notify, GtkDisplayState, mouse_mode_notifier);
     s->last_set = FALSE;
-    /* release the grab at switching to absolute mode */
-    if (s->ptr_owner && qemu_input_is_absolute(s->ptr_owner->gfx.dcl.con)) {
-        if (!s->ptr_owner->window) {
-            gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(s->grab_item),
-                                           FALSE);
-        } else {
-            gd_ungrab_pointer(s);
-        }
+    /* A Wayland capture is specific to the pointer mode. */
+    if (s->ptr_owner &&
+        (qemu_input_is_absolute(s->ptr_owner->gfx.dcl.con) ||
+         gd_display_is_wayland(
+             gtk_widget_get_display(s->ptr_owner->gfx.drawing_area)))) {
+        gd_release_pointer(s);
     }
     for (i = 0; i < s->vcs->len; i++) {
         VirtualConsole *vc = g_ptr_array_index(s->vcs, i);
@@ -1497,8 +1517,11 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
     int ww_widget, wh_widget;
     int canvas_width = gd_guest_width(vc);
     int canvas_height = gd_guest_height(vc);
+    bool absolute = qemu_input_is_absolute(vc->gfx.dcl.con);
+    bool wayland = gd_display_is_wayland(gtk_widget_get_display(widget));
 
-    if (canvas_width <= 0 || canvas_height <= 0) {
+    /* Captured relative motion arrives directly from the Wayland seat. */
+    if ((!absolute && wayland) || canvas_width <= 0 || canvas_height <= 0) {
         return TRUE;
     }
 
@@ -1541,10 +1564,13 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
     trace_gd_motion_event(ww_widget, wh_widget,
                           gtk_widget_get_scale_factor(widget), fbx, fby);
 
-    if (qemu_input_is_absolute(vc->gfx.dcl.con)) {
-        if (fbx < 0 || fby < 0 ||
-            fbx >= canvas_width ||
-            fby >= canvas_height) {
+    if (absolute) {
+        if (wayland && s->ptr_owner == vc) {
+            /* The captured pointer can reach the letterbox around the guest. */
+            fbx = CLAMP(fbx, 0, canvas_width - 1);
+            fby = CLAMP(fby, 0, canvas_height - 1);
+        } else if (fbx < 0 || fby < 0 ||
+                   fbx >= canvas_width || fby >= canvas_height) {
             return TRUE;
         }
         qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_X, fbx,
@@ -1561,7 +1587,7 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
     s->last_y = fby;
     s->last_set = TRUE;
 
-    if (!qemu_input_is_absolute(vc->gfx.dcl.con) && s->ptr_owner == vc) {
+    if (!absolute && s->ptr_owner == vc) {
         GdkScreen *screen = gtk_widget_get_screen(vc->gfx.drawing_area);
         GdkDisplay *dpy = gtk_widget_get_display(widget);
         GdkWindow *win = gtk_widget_get_window(widget);
@@ -1594,12 +1620,168 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
     return TRUE;
 }
 
+static GtkDisplayState *gtk_display_state;
+
+/* The guest helper polls this state over the manager's local QMP connection.
+ * Paths originate only from a GTK file drop or from the manager's received files. */
+typedef struct GtkFileDrag {
+    VirtualConsole *vc;
+    GdkEvent *press;
+    char **export_uris;
+    GQueue drops;
+    gint64 last_poll;
+} GtkFileDrag;
+
+static const GtkTargetEntry file_target = { (gchar *)"text/uri-list", 0, 0 };
+
+static void gd_file_drag_free(gpointer data)
+{
+    GtkFileDrag *d = data;
+    g_clear_pointer(&d->press, gdk_event_free);
+    g_strfreev(d->export_uris);
+    g_queue_clear_full(&d->drops, (GDestroyNotify)qapi_free_LightningFileDrag);
+    g_free(d);
+}
+
+static gboolean gd_file_drop(GtkWidget *w, GdkDragContext *ctx, gint x, gint y,
+                             guint time, gpointer opaque)
+{
+    GtkFileDrag *d = opaque;
+    GdkAtom type = gtk_drag_dest_find_target(w, ctx, NULL);
+    if (type == GDK_NONE || g_get_monotonic_time() - d->last_poll > 5 * G_USEC_PER_SEC) {
+        gtk_drag_finish(ctx, FALSE, FALSE, time);
+    } else {
+        gtk_drag_get_data(w, ctx, type, time);
+    }
+    return TRUE;
+}
+
+static void gd_file_received(GtkWidget *w, GdkDragContext *ctx, gint x, gint y,
+                             GtkSelectionData *sel, guint info, guint time, gpointer opaque)
+{
+    GtkFileDrag *d = opaque;
+    VirtualConsole *vc = d->vc;
+    int width = gd_guest_width(vc), height = gd_guest_height(vc);
+    double sx = vc->gfx.scale_x, sy = vc->gfx.scale_y;
+    double px = x - MAX(0.0, (gtk_widget_get_allocated_width(w) - width * sx) / 2);
+    double py = y - MAX(0.0, (gtk_widget_get_allocated_height(w) - height * sy) / 2);
+    g_auto(GStrv) uris = gtk_selection_data_get_uris(sel);
+    g_autoptr(LightningFileDrag) drop = g_new0(LightningFileDrag, 1);
+    strList **tail = &drop->paths;
+    bool ok = uris && uris[0] && g_strv_length(uris) <= 128 && d->drops.length < 128 &&
+              g_get_monotonic_time() - d->last_poll <= 5 * G_USEC_PER_SEC &&
+              px >= 0 && py >= 0 && px < width * sx && py < height * sy;
+    for (int i = 0; ok && uris[i]; i++) {
+        g_autoptr(GFile) file = g_file_new_for_uri(uris[i]);
+        g_autofree char *path = g_file_get_path(file);
+        ok = path && g_utf8_validate(path, -1, NULL) && g_file_test(path, G_FILE_TEST_IS_REGULAR);
+        if (ok) {
+            QAPI_LIST_APPEND(tail, g_steal_pointer(&path));
+        }
+    }
+    if (ok) {
+        drop->x = MIN(65535.0, px / sx * 65535 / MAX(1, width - 1));
+        drop->y = MIN(65535.0, py / sy * 65535 / MAX(1, height - 1));
+        g_queue_push_tail(&d->drops, g_steal_pointer(&drop));
+    }
+    gtk_drag_finish(ctx, ok, FALSE, time);
+}
+
+static void gd_file_export(GtkWidget *w, GdkDragContext *ctx, GtkSelectionData *sel,
+                           guint info, guint time, gpointer opaque)
+{
+    GtkFileDrag *d = opaque;
+    if (d->export_uris) {
+        gtk_selection_data_set_uris(sel, d->export_uris);
+    }
+}
+
+static void gd_file_export_end(GtkWidget *w, GdkDragContext *ctx, gpointer opaque)
+{
+    GtkFileDrag *d = opaque;
+    g_clear_pointer(&d->export_uris, g_strfreev);
+}
+
+static LightningFileDrag *gd_file_drag_poll(strList *offer)
+{
+    VirtualConsole *vc = gd_vc_find_current(gtk_display_state);
+    if (!vc || vc->type != GD_VC_GFX) {
+        return g_new0(LightningFileDrag, 1);
+    }
+    GtkWidget *w = vc->gfx.drawing_area;
+    GtkFileDrag *d = g_object_get_data(G_OBJECT(w), "lightning-file-drag");
+    if (!d) {
+        d = g_new0(GtkFileDrag, 1);
+        d->vc = vc;
+        g_object_set_data_full(G_OBJECT(w), "lightning-file-drag", d, gd_file_drag_free);
+        gtk_drag_dest_set(w, GTK_DEST_DEFAULT_MOTION | GTK_DEST_DEFAULT_HIGHLIGHT,
+                          &file_target, 1, GDK_ACTION_COPY);
+        g_signal_connect(w, "drag-drop", G_CALLBACK(gd_file_drop), d);
+        g_signal_connect(w, "drag-data-received", G_CALLBACK(gd_file_received), d);
+        g_signal_connect(w, "drag-data-get", G_CALLBACK(gd_file_export), d);
+        g_signal_connect(w, "drag-end", G_CALLBACK(gd_file_export_end), d);
+    }
+    d->last_poll = g_get_monotonic_time();
+    LightningFileDrag *reply = g_queue_pop_head(&d->drops);
+    if (!reply) {
+        reply = g_new0(LightningFileDrag, 1);
+    }
+    if (d->press && gtk_widget_get_window(w)) {
+        GdkModifierType buttons = 0;
+        GdkDevice *pointer = gdk_event_get_device(d->press);
+        if (pointer) {
+            gdk_window_get_device_position(gtk_widget_get_window(w), pointer, NULL, NULL, &buttons);
+        }
+        if (!(buttons & GDK_BUTTON1_MASK)) {
+            g_clear_pointer(&d->press, gdk_event_free);
+        }
+    }
+    reply->armed = d->press != NULL;
+    if (reply->armed && offer && !d->export_uris) {
+        g_autoptr(GPtrArray) uris = g_ptr_array_new_with_free_func(g_free);
+        for (; offer; offer = offer->next) {
+            char *uri = g_filename_to_uri(offer->value, NULL, NULL);
+            if (!uri || uris->len == 128) {
+                g_free(uri);
+                return reply;
+            }
+            g_ptr_array_add(uris, uri);
+        }
+        g_ptr_array_add(uris, NULL);
+        d->export_uris = (char **)g_ptr_array_free(g_steal_pointer(&uris), FALSE);
+        GtkTargetList *targets = gtk_target_list_new(&file_target, 1);
+        qemu_input_queue_btn(vc->gfx.dcl.con, INPUT_BUTTON_LEFT, false);
+        qemu_input_event_sync();
+        if (vc->s->ptr_owner == vc) {
+            gd_ungrab_pointer(vc->s);
+        }
+        if (vc->s->kbd_owner == vc) {
+            gd_ungrab_keyboard(vc->s);
+        }
+        if (!gtk_drag_begin_with_coordinates(w, targets, GDK_ACTION_COPY, 1, d->press, -1, -1)) {
+            g_clear_pointer(&d->export_uris, g_strfreev);
+        }
+        gtk_target_list_unref(targets);
+        g_clear_pointer(&d->press, gdk_event_free);
+        reply->armed = false;
+    }
+    return reply;
+}
+
 static gboolean gd_button_event(GtkWidget *widget, GdkEventButton *button,
                                 void *opaque)
 {
     VirtualConsole *vc = opaque;
     GtkDisplayState *s = vc->s;
     InputButton btn;
+
+    GtkFileDrag *drag = g_object_get_data(G_OBJECT(widget), "lightning-file-drag");
+    if (drag && button->button == 1) {
+        g_clear_pointer(&drag->press, gdk_event_free);
+        if (button->type == GDK_BUTTON_PRESS) {
+            drag->press = gdk_event_copy((GdkEvent *)button);
+        }
+    }
 
     if (button->button == 1 && button->type == GDK_BUTTON_PRESS &&
         gd_grab_on_focus(s)) {
@@ -2303,7 +2485,9 @@ static bool gd_grab_update(VirtualConsole *vc, bool kbd, bool ptr)
     if (kbd) {
         caps |= GDK_SEAT_CAPABILITY_KEYBOARD;
     }
-    if (ptr) {
+    /* GtkGLArea uses a separate event window on Wayland. Let GTK keep
+     * routing pointer events normally inside the compositor constraint. */
+    if (ptr && !gd_display_is_wayland(display)) {
         caps |= GDK_SEAT_CAPABILITY_ALL_POINTING;
         cursor = vc->s->null_cursor;
     }
@@ -2369,10 +2553,26 @@ static void gd_grab_pointer(VirtualConsole *vc, const char *reason)
     if (!gd_grab_update(vc, vc->s->kbd_owner == vc, true)) {
         return;
     }
-    gdk_device_get_position(gd_get_pointer(display),
-                            NULL, &vc->s->grab_x_root, &vc->s->grab_y_root);
+    if (gd_display_is_wayland(display)) {
+        bool grabbed = false;
+
+#ifdef CONFIG_GTK_WAYLAND_POINTER
+        grabbed = gd_wayland_pointer_grab(vc);
+#endif
+        if (!grabbed) {
+            gd_grab_update(vc, vc->s->kbd_owner == vc, false);
+            warn_report("Wayland pointer capture is unavailable");
+            return;
+        }
+    } else {
+        gdk_device_get_position(gd_get_pointer(display), NULL,
+                                &vc->s->grab_x_root, &vc->s->grab_y_root);
+    }
     vc->s->ptr_owner = vc;
     vc->s->last_set = FALSE;
+    if (gd_display_is_wayland(display)) {
+        gd_update_cursor(vc);
+    }
     gd_update_caption(vc->s);
     trace_gd_grab(vc->label, "ptr", reason);
 }
@@ -2390,9 +2590,16 @@ static void gd_ungrab_pointer(GtkDisplayState *s)
 
     display = gtk_widget_get_display(vc->gfx.drawing_area);
     gd_grab_update(vc, vc->s->kbd_owner == vc, false);
-    gdk_device_warp(gd_get_pointer(display),
-                    gtk_widget_get_screen(vc->gfx.drawing_area),
-                    vc->s->grab_x_root, vc->s->grab_y_root);
+    if (gd_display_is_wayland(display)) {
+#ifdef CONFIG_GTK_WAYLAND_POINTER
+        gd_wayland_pointer_ungrab(s->wayland_pointer);
+#endif
+        gd_update_cursor(vc);
+    } else {
+        gdk_device_warp(gd_get_pointer(display),
+                        gtk_widget_get_screen(vc->gfx.drawing_area),
+                        s->grab_x_root, s->grab_y_root);
+    }
     gd_update_caption(s);
     trace_gd_ungrab(vc->label, "ptr");
 }
@@ -2403,7 +2610,8 @@ static void gd_menu_grab_input(GtkMenuItem *item, void *opaque)
     VirtualConsole *vc = gd_vc_find_current(s);
 
     if (gd_grab_on_focus(s) && gd_is_grab_active(s) &&
-        s->kbd_owner == vc && s->ptr_owner != vc) {
+        s->kbd_owner == vc && s->ptr_owner != vc &&
+        qemu_input_is_absolute(vc->gfx.dcl.con)) {
         /* Keep manual release until a real refocus or guest click. */
         vc->focus_grab_suspended = true;
         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(s->grab_item), FALSE);
@@ -2595,12 +2803,33 @@ static gboolean gd_focus_out_event(GtkWidget *widget,
     GtkDisplayState *s = vc->s;
 
     win32_kbd_set_window(NULL);
+    if (s->ptr_owner == vc &&
+        gd_display_is_wayland(gtk_widget_get_display(widget))) {
+        gd_release_pointer(s);
+    }
     if (gd_grab_on_focus(s) && s->kbd_owner == vc) {
         gd_ungrab_keyboard(s);
     }
     gtk_release_modifiers(s);
     return TRUE;
 }
+
+#ifdef CONFIG_GTK_WAYLAND_POINTER
+static void gd_pointer_unmap(GtkWidget *widget, gpointer opaque)
+{
+    VirtualConsole *vc = opaque;
+
+    if (vc->s->wayland_pointer && vc->s->ptr_owner == vc) {
+        gd_release_pointer(vc->s);
+    }
+}
+
+static void gd_pointer_size_allocate(GtkWidget *widget,
+                                    GtkAllocation *allocation, gpointer opaque)
+{
+    gd_wayland_pointer_resize(opaque);
+}
+#endif
 
 static gboolean gd_configure(GtkWidget *widget,
                              GdkEventConfigure *cfg, gpointer opaque)
@@ -2949,6 +3178,12 @@ static void gd_connect_vc_gfx_signals(VirtualConsole *vc)
                          G_CALLBACK(gd_configure), vc);
         g_signal_connect(vc->gfx.drawing_area, "grab-broken-event",
                          G_CALLBACK(gd_grab_broken_event), vc);
+#ifdef CONFIG_GTK_WAYLAND_POINTER
+        g_signal_connect(vc->gfx.drawing_area, "unmap",
+                         G_CALLBACK(gd_pointer_unmap), vc);
+        g_signal_connect(vc->gfx.drawing_area, "size-allocate",
+                         G_CALLBACK(gd_pointer_size_allocate), vc);
+#endif
     } else {
         g_signal_connect(vc->gfx.drawing_area, "key-press-event",
                          G_CALLBACK(gd_text_key_down), vc);
@@ -3473,7 +3708,7 @@ static void gd_vc_free(void *p)
     g_free(vc);
 }
 
-static GtkDisplayState *gtk_display_state;
+
 static gboolean gtkinit;
 
 static void gtk_display_init(DisplayState *ds, DisplayOptions *opts)
@@ -3493,6 +3728,7 @@ static void gtk_display_init(DisplayState *ds, DisplayOptions *opts)
     assert(opts->type == DISPLAY_TYPE_GTK);
     s = g_malloc0(sizeof(*s));
     gtk_display_state = s;
+    qemu_set_file_drag_poll(gd_file_drag_poll);
     s->vcs = g_ptr_array_new_with_free_func(gd_vc_free);
     s->opts = opts;
 #ifdef CONFIG_X11
@@ -3528,6 +3764,9 @@ static void gtk_display_init(DisplayState *ds, DisplayOptions *opts)
     textdomain("qemu");
 
     window_display = gtk_widget_get_display(s->window);
+#ifdef CONFIG_GTK_WAYLAND_POINTER
+    s->wayland_pointer = gd_wayland_pointer_new(window_display);
+#endif
     if (s->opts->has_show_cursor && s->opts->show_cursor) {
         s->null_cursor = NULL; /* default pointer */
     } else {
@@ -3673,7 +3912,12 @@ static void gtk_display_cleanup(void)
     qemu_del_vm_change_state_handler(s->vmse);
     qemu_console_remove_notifier(&s->console_notifier);
     qemu_remove_mouse_mode_change_notifier(&s->mouse_mode_notifier);
+    qemu_set_file_drag_poll(NULL);
     gd_clipboard_cleanup(s);
+#ifdef CONFIG_GTK_WAYLAND_POINTER
+    g_clear_pointer(&s->wayland_pointer, gd_wayland_pointer_free);
+    s->ptr_owner = NULL;
+#endif
     g_signal_handlers_disconnect_by_func(s->notebook,
                                          G_CALLBACK(gd_change_page), s);
     g_clear_pointer(&s->vcs, g_ptr_array_unref);
