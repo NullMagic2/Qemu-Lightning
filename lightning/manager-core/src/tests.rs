@@ -1434,3 +1434,30 @@ fn audio_changes_merge_persist_and_reject_invalid_gain() {
     drop(backend);
     assert_eq!(Store::open(dir.path()).unwrap().catalog.machines, vec![vm]);
 }
+
+#[test]
+fn concurrent_audio_and_hardware_edits_merge_on_one_vm() {
+    let dir = tempfile::tempdir().unwrap();
+    let vm = nat_machine();
+    let id = vm.id;
+    let mut first = Store::open(dir.path()).unwrap();
+    first.save(vm).unwrap();
+    let mut second = Store::open(dir.path()).unwrap();
+    // Both sessions do their preflight before either starts writing.
+    first.reload_for_update().unwrap();
+    second.reload_for_update().unwrap();
+    first.edit_machine(id, |m| {
+        m.cpus = 3;
+        Ok(())
+    }).unwrap();
+    second.edit_machine(id, |m| {
+        AudioChange::Volume(38).apply(m);
+        Ok(())
+    }).unwrap();
+    first.reload().unwrap();
+    let saved = &first.catalog.machines[0];
+    assert_eq!((saved.cpus, saved.audio.volume), (3, 38));
+    first.remove(id).unwrap();
+    assert!(second.edit_machine(id, |_| Ok(())).is_err());
+    assert!(Store::open(dir.path()).unwrap().catalog.machines.is_empty());
+}

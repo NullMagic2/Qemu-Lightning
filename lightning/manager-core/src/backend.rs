@@ -237,18 +237,22 @@ impl Backend {
                 self.handle(Request::List)
             }
             Request::SetHardware { id, setting } => {
-                // Merge quick edits with the latest stored definition, even if
-                // two controls changed before the first refresh was displayed.
-                let mut machine = self.machine(id)?;
-                match setting {
-                    HardwareChange::Audio(change) => change.apply(&mut machine),
-                    HardwareChange::SingleDisplay(on) => machine.single_lightning_display = on,
-                    HardwareChange::Cpus(n) => machine.cpus = n,
-                    HardwareChange::Memory(mib) => machine.memory_mib = mib,
-                    HardwareChange::Virtio(on) => machine.paravirtualized = on,
-                    HardwareChange::HyperV(on) => machine.hyperv = on,
-                }
-                self.handle(Request::Save(machine))
+                let runtime = &self.runtime;
+                self.store.edit_machine(id, |machine| {
+                    runtime.stopped(machine)?;
+                    match setting {
+                        HardwareChange::Audio(change) => change.apply(machine),
+                        HardwareChange::SingleDisplay(on) => machine.single_lightning_display = on,
+                        HardwareChange::Cpus(n) => machine.cpus = n,
+                        HardwareChange::Memory(mib) => machine.memory_mib = mib,
+                        HardwareChange::Virtio(on) => machine.paravirtualized = on,
+                        HardwareChange::HyperV(on) => machine.hyperv = on,
+                    }
+                    Ok(())
+                })?;
+                Ok(Reply::Done(
+                    "Settings saved. They apply at the next start.".into(),
+                ))
             }
             Request::ListGuestPackages(id) => {
                 let machine = self.machine(id)?;

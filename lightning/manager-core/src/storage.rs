@@ -152,6 +152,26 @@ impl Store {
         Ok(())
     }
 
+    /// A field edit must read and change the same snapshot under the writer lock.
+    /// A second manager may have updated or removed this VM since preflight.
+    pub(crate) fn edit_machine(
+        &mut self,
+        id: uuid::Uuid,
+        edit: impl FnOnce(&mut Machine) -> Result<()>,
+    ) -> Result<()> {
+        let _lock = CatalogLock::exclusive(&Self::lock_path(&self.root))?;
+        let mut next = Self::read_catalog(&self.root)?.machines;
+        let machine = next
+            .iter_mut()
+            .find(|machine| machine.id == id)
+            .context("VM no longer exists in this library")?;
+        edit(machine)?;
+        machine.validate()?;
+        self.persist(next.clone())?;
+        self.catalog.machines = next;
+        Ok(())
+    }
+
     pub fn save(&mut self, machine: Machine) -> Result<()> {
         machine.validate()?;
         let _lock = CatalogLock::exclusive(&Self::lock_path(&self.root))?;
