@@ -5,7 +5,7 @@
 
 use lightning_opengl::gl_acceptance::bind_proc;
 use lightning_opengl::runtime::{
-    configure_runtime, sibling_file, verify_loaded_module, wide_slice_to_string, ScopedHandle,
+    configure_runtime, sibling_file, verify_loaded_module, ScopedHandle,
 };
 use lightning_opengl::win_ffi::{sys, to_wide, *};
 use std::ffi::c_void;
@@ -160,7 +160,7 @@ fn inspect(report: &mut Report) -> bool {
     ) else {
         return false;
     };
-    report.line("MANIFEST", &wide_slice_to_string(&manifest));
+    report.line("MANIFEST", &from_wide_slice(&manifest));
     report.line("VULKAN_STAGE", "load_packaged_loader");
 
     let loader = unsafe { sys::LoadLibraryExW(loader_path.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
@@ -175,7 +175,7 @@ fn inspect(report: &mut Report) -> bool {
             return false;
         }
     };
-    report.line("LOADER_MODULE", &wide_slice_to_string(&actual));
+    report.line("LOADER_MODULE", &from_wide_slice(&actual));
     let mut retained: HMODULE = null_mut();
     if unsafe { sys::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, actual.as_ptr(), &mut retained) } == FALSE
         || retained != loader
@@ -242,7 +242,7 @@ fn inspect(report: &mut Report) -> bool {
             return false;
         }
     };
-    report.line("ICD_MODULE", &wide_slice_to_string(&icd_actual));
+    report.line("ICD_MODULE", &from_wide_slice(&icd_actual));
     if unsafe { sys::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, icd_actual.as_ptr(), &mut retained) } == FALSE
         || retained != icd
     {

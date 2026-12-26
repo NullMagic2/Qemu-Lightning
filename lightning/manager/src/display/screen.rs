@@ -328,7 +328,7 @@ impl Screen {
         if self.0.covered.get() {
             return Ok(());
         }
-        match part.map(|part| self.logical(part)) {
+        match part.map(|part| self.0.logical(part)) {
             Some(part) if part.width > 0 && part.height > 0 => {
                 widget.queue_draw_area(part.x, part.y, part.width, part.height)?;
             }
@@ -432,15 +432,11 @@ impl Screen {
 
         for (top, strip) in strips {
             damage = damage.union(strip.area);
-            let place = self.logical(strip.area);
+            let place = self.0.logical(strip.area);
             tiles.insert(top, Tile::new(strip, place)?);
         }
         self.0.unseen.set(true);
         self.redraw((!full).then_some(damage))
-    }
-
-    fn logical(&self, area: Area) -> GdkRectangle {
-        self.0.logical(area)
     }
 
     pub fn focus(&self) {
@@ -565,7 +561,7 @@ impl Screen {
 
     /// Position inside the guest picture. Outside it, the nearest edge.
     pub fn guest_position(&self, point: GdkEventPoint) -> Option<(u32, u32)> {
-        let placed = self.logical(self.0.placed.get());
+        let placed = self.0.logical(self.0.placed.get());
 
         if placed.width <= 1 || placed.height <= 1 {
             return None;

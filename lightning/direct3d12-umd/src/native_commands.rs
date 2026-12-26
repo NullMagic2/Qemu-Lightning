@@ -1321,7 +1321,7 @@ fn release_graphics_recording(command: GraphicsRecording) {
     release_vertex_bindings(command.vertices);
     release_cbv_bindings(command.cbvs);
     if let Some(index) = command.index {
-        native_resources::release_index_range(index.range);
+        native_resources::release_buffer_range(index.range);
     }
     if let Some(depth) = command.depth {
         native_descriptors::release_rtv(depth);
@@ -2699,16 +2699,13 @@ fn buffer_transactions_ready(list: &List) -> bool {
     }
     true
 }
-fn buffer_state_for(list: &List, resource: usize, cookie: u64) -> Option<u32> {
-    recorded_buffer_state(list.buffer_states.tail, resource, cookie)
-}
 // A public list can be recorded before its predecessor is submitted (including
 // on another recording thread). Creation/submitted state cannot validate its
 // first use. The runtime/application owns inter-list state ordering; explicit
 // states within this list remain authoritative. Private ABI1 keeps its original
 // creation-state transaction policy.
 fn buffer_use_state_for(list: &List, resource: usize, cookie: u64, required: u32) -> Option<u32> {
-    buffer_state_for(list, resource, cookie).or_else(|| {
+    recorded_buffer_state(list.buffer_states.tail, resource, cookie).or_else(|| {
         (list.runtime_error != 0
             && unsafe {
                 native_resources::buffer_has_default_state_locked(
@@ -2952,7 +2949,7 @@ fn release_owners(owners: RecordingOwners) {
     release_vertex_bindings(owners.vertex_bindings);
     release_graphics_stream(owners.graphics_stream);
     if let Some(binding) = owners.index_binding {
-        native_resources::release_index_range(binding.range);
+        native_resources::release_buffer_range(binding.range);
     }
     if let Some(peer) = owners.image_copy_peer {
         assert!(peer.upload.is_none() && peer.readback.is_none());
@@ -7272,7 +7269,7 @@ fn record_graphics_command(
                 arguments,
             });
             if let Some((address,bytes,format))=index_snapshot {
-                let range=native_resources::retain_index_range(device,device_cookie,address,bytes)?;
+                let range=native_resources::retain_buffer_range(device,device_cookie,address,bytes)?;
                 candidate.work.indexed=IndexedWork{buffer_token:range.token,offset:range.offset,bytes:range.bytes,format,..IndexedWork::default()};
                 candidate.index=Some(IndexBinding{range,format});
             }
@@ -7308,7 +7305,7 @@ fn record_graphics_command(
         }
         if let Some((address, bytes, format)) = index {
             candidate.index = Some(IndexBinding {
-                range: native_resources::retain_index_range(device, device_cookie, address, bytes)?,
+                range: native_resources::retain_buffer_range(device, device_cookie, address, bytes)?,
                 format,
             });
         }
@@ -9637,7 +9634,7 @@ pub extern "C" fn ql_dx12_native_direct_set_index_buffer(
     let mut candidate = if unbind == 1 {
         None
     } else {
-        let range = match native_resources::retain_index_range(
+        let range = match native_resources::retain_buffer_range(
             device,
             device_cookie,
             address,
@@ -9650,7 +9647,7 @@ pub extern "C" fn ql_dx12_native_direct_set_index_buffer(
             }
         };
         if range.offset % index_stride(format).unwrap() != 0 {
-            native_resources::release_index_range(range);
+            native_resources::release_buffer_range(range);
             binding_failed(index);
             return INVALID;
         }
@@ -9666,13 +9663,13 @@ pub extern "C" fn ql_dx12_native_direct_set_index_buffer(
     match committed {
         Ok(previous) => {
             if let Some(binding) = previous {
-                native_resources::release_index_range(binding.range);
+                native_resources::release_buffer_range(binding.range);
             }
             0
         }
         Err(status) => {
             if let Some(binding) = candidate {
-                native_resources::release_index_range(binding.range);
+                native_resources::release_buffer_range(binding.range);
             }
             binding_failed(index);
             status
@@ -10748,8 +10745,8 @@ unsafe fn clear_buffer_uav(storage:usize,cookie:u64,gpu:u64,cpu:usize,resource:u
         );
         let shape=view.shape;
         native_descriptors::release_shader_slot(view);
-        let texel=native_descriptors::typed_buffer_bytes(shape.format).unwrap_or(4);
-        let pattern=if float_clear!=0{native_descriptors::typed_buffer_clear_floats(shape.format,values).expect("admitted FLOAT clear layout")}else{native_descriptors::typed_buffer_clear_bits(shape.format,values).unwrap_or([values[0],0,0,0])};
+        let texel=native_images::formats::buffer_texel_bytes(shape.format).unwrap_or(4);
+        let pattern=if float_clear!=0{native_images::formats::buffer_clear_float_pattern(shape.format,values).expect("admitted FLOAT clear layout")}else{native_images::formats::buffer_clear_uint_pattern(shape.format,values).unwrap_or([values[0],0,0,0])};
         writer.map(|writer|(writer,shape.offset,shape.stride.max(texel),if texel!=4{texel}else{0},pattern))
     })();
     let (writer,logical_offset,stride,pattern_bytes,pattern) = match writer {Ok(v)=>v,Err(e)=>{binding_failed(slot);return e;}};

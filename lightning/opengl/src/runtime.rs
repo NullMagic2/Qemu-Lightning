@@ -3,7 +3,7 @@
 // Created: 2026-12-25
 // Architecture: Unifies runtime.{hpp,cpp}, child_process.{hpp,cpp}, child_process_nt5.cpp, and owned_report.hpp.
 
-use crate::win_ffi::{self, sys, *};
+use crate::win_ffi::{sys, *};
 use std::ffi::c_void;
 use std::io::Write;
 use std::mem::size_of;
@@ -520,10 +520,6 @@ pub fn flush_stdout_report() {
         }
         sys::SetLastError(prev);
     }
-}
-
-pub fn wide_slice_to_string(w: &[u16]) -> String {
-    win_ffi::from_wide_slice(w)
 }
 
 #[cfg(test)]

@@ -120,23 +120,6 @@ fn word(code: &[u8], index: usize) -> u32 {
             .unwrap(),
     )
 }
-fn valid_spirv(code: &[u8], stage: u32) -> bool {
-    valid_spirv_constants(code, stage, false)
-}
-fn valid_spirv_constants(code: &[u8], stage: u32, allow_push_constants: bool) -> bool {
-    valid_spirv_bindings(code, stage, allow_push_constants, false, 0, false, false)
-}
-fn valid_spirv_bindings(
-    code: &[u8],
-    stage: u32,
-    allow_push_constants: bool,
-    allow_physical_buffers: bool,
-    uniform_binding_mask: u64,
-    allow_pixel_derivatives: bool,
-    allow_sampled: bool,
-) -> bool {
-    valid_spirv_binding_policy(code,stage,allow_push_constants,allow_physical_buffers,uniform_binding_mask,allow_pixel_derivatives,allow_sampled,0,0,0,0,0)
-}
 // Different image scalar/dimension types can share one finite sampled-image
 // descriptor binding. They still describe the same physical descriptor array.
     fn definition(code:&[u8],op:u32,id:u32,result:usize)->Option<usize>{
@@ -447,59 +430,13 @@ pub unsafe extern "C" fn QemuLightningShaderCompile(
     if status < 0 {
         return FAIL;
     }
-    unsafe { publish_compiled(compiled, stage, bytes, output) }
-}
-
-/// Both compiler entry points share ownership, SPIR-V validation and quotas.
-unsafe fn publish_compiled(
-    compiled: OwnedCompilerOutput,
-    stage: u32,
-    bytes: u32,
-    output: *mut ShaderResult,
-) -> i32 {
-    unsafe { publish_compiled_constants(compiled, stage, bytes, output, false) }
-}
-unsafe fn publish_compiled_constants(
-    compiled: OwnedCompilerOutput,
-    stage: u32,
-    bytes: u32,
-    output: *mut ShaderResult,
-    allow_push_constants: bool,
-) -> i32 {
     unsafe {
-        publish_compiled_resource_policy(
-            compiled,
-            stage,
-            bytes,
-            output,
-            allow_push_constants,
-            false,
-            0,
-            false,
+        publish_compiled_resource_transformed(
+            compiled, stage, bytes, output, false, false, 0, false, false, false,
         )
     }
 }
-unsafe fn publish_compiled_bindings(
-    compiled: OwnedCompilerOutput,
-    stage: u32,
-    bytes: u32,
-    output: *mut ShaderResult,
-) -> i32 {
-    unsafe {
-        publish_compiled_resource_policy(compiled, stage, bytes, output, true, true, 0, false)
-    }
-}
-unsafe fn publish_compiled_tables(
-    compiled: OwnedCompilerOutput,
-    stage: u32,
-    bytes: u32,
-    output: *mut ShaderResult,
-    mask: u64,
-) -> i32 {
-    unsafe {
-        publish_compiled_resource_policy(compiled, stage, bytes, output, true, true, mask, false)
-    }
-}
+
 unsafe fn publish_compiled_pixel_derivatives(
     compiled: OwnedCompilerOutput,
     stage: u32,
@@ -511,7 +448,9 @@ unsafe fn publish_compiled_pixel_derivatives(
         return UNSUPPORTED;
     }
     unsafe {
-        publish_compiled_resource_policy(compiled, stage, bytes, output, true, true, mask, true)
+        publish_compiled_resource_transformed(
+            compiled, stage, bytes, output, true, true, mask, true, false, false,
+        )
     }
 }
 unsafe fn publish_compiled_pixel_coverage(
@@ -525,32 +464,8 @@ unsafe fn publish_compiled_pixel_coverage(
         return UNSUPPORTED;
     }
     unsafe {
-        publish_compiled_resource_coverage(
-            compiled, stage, bytes, output, true, true, mask, true, true,
-        )
-    }
-}
-unsafe fn publish_compiled_resource_policy(
-    compiled: OwnedCompilerOutput,
-    stage: u32,
-    bytes: u32,
-    output: *mut ShaderResult,
-    allow_push_constants: bool,
-    allow_physical_buffers: bool,
-    uniform_binding_mask: u64,
-    allow_pixel_derivatives: bool,
-) -> i32 {
-    unsafe {
-        publish_compiled_resource_coverage(
-            compiled,
-            stage,
-            bytes,
-            output,
-            allow_push_constants,
-            allow_physical_buffers,
-            uniform_binding_mask,
-            allow_pixel_derivatives,
-            false,
+        publish_compiled_resource_transformed(
+            compiled, stage, bytes, output, true, true, mask, true, true, false,
         )
     }
 }
@@ -737,32 +652,6 @@ unsafe fn publish_compiled_vertex_point_size(
         )
     }
 }
-unsafe fn publish_compiled_resource_coverage(
-    compiled: OwnedCompilerOutput,
-    stage: u32,
-    bytes: u32,
-    output: *mut ShaderResult,
-    allow_push_constants: bool,
-    allow_physical_buffers: bool,
-    uniform_binding_mask: u64,
-    allow_pixel_derivatives: bool,
-    pixel_coverage: bool,
-) -> i32 {
-    unsafe {
-        publish_compiled_resource_transformed(
-            compiled,
-            stage,
-            bytes,
-            output,
-            allow_push_constants,
-            allow_physical_buffers,
-            uniform_binding_mask,
-            allow_pixel_derivatives,
-            pixel_coverage,
-            false,
-        )
-    }
-}
 unsafe fn publish_compiled_resource_transformed(
     compiled: OwnedCompilerOutput,
     stage: u32,
@@ -792,10 +681,8 @@ unsafe fn publish_compiled_resource_transformed(
 
     if !(if allow_physical_buffers {
         valid_spirv_binding_policy(data,stage,true,true,uniform_binding_mask,allow_pixel_derivatives,compiled.sampled,0,compiled.mixed_arrays,compiled.counter_slots,compiled.texel_bindings,compiled.uav_texel_bindings)
-    } else if allow_push_constants {
-        valid_spirv_constants(data, stage, true)
     } else {
-        valid_spirv(data, stage)
+        valid_spirv_binding_policy(data,stage,allow_push_constants,false,0,false,false,0,0,0,0,0)
     }) {
         return UNSUPPORTED;
     }

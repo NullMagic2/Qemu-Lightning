@@ -854,13 +854,6 @@ fn shader_scalar32(words: &[u32], id: u32) -> bool {
 /// Pack actual declared output component count and location extent. Built-ins
 /// contribute components while user variables additionally consume locations.
 /// Unknown composite output classes fail closed, never inventing a limit.
-#[allow(dead_code)]
-pub fn shader_output_budget(words: &[u32], point: bool) -> Option<(u32, u32)> {
-    shader_interface_budget(words,point,false)
-}
-fn shader_interface_budget(words:&[u32],point:bool,input:bool)->Option<(u32,u32)>{
-    shader_interface_budget_kind(words,point,input,false)
-}
 fn shader_interface_budget_kind(words:&[u32],point:bool,input:bool,patch:bool)->Option<(u32,u32)>{
     if !point_module_header(words) {
         return None;
@@ -1008,9 +1001,11 @@ pub unsafe extern "C" fn ql_dx12_native_shader_output_budget(
     {
         return u64::MAX;
     }
-    match shader_output_budget(
+    match shader_interface_budget_kind(
         unsafe { core::slice::from_raw_parts(words, bytes / 4) },
         point != 0,
+        false,
+        false,
     ) {
         Some((count, extent)) => u64::from(count) | (u64::from(extent) << 32),
         None => u64::MAX,
@@ -1021,7 +1016,7 @@ pub unsafe extern "C" fn ql_dx12_native_shader_output_budget(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ql_dx12_native_shader_input_budget(words:*const u32,bytes:usize)->u64 {
     if words.is_null() || bytes<20 || bytes>MAX_OUTPUT || bytes%4!=0 || (words as usize)%4!=0{return u64::MAX;}
-    match shader_interface_budget(unsafe{core::slice::from_raw_parts(words,bytes/4)},false,true){
+    match shader_interface_budget_kind(unsafe{core::slice::from_raw_parts(words,bytes/4)},false,true,false){
         Some((count,extent))=>u64::from(count)|(u64::from(extent)<<32),None=>u64::MAX,
     }
 }

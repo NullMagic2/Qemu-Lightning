@@ -4,8 +4,8 @@
 // Architecture: Pure-Rust replacement for gears_acceptance.cpp.
 
 use lightning_opengl::runtime::{
-    configure_runtime, flush_stdout_report, quote_argument, sibling_file, wide_slice_to_string,
-    ScopedHandle, ScopedProcess,
+    configure_runtime, flush_stdout_report, quote_argument, sibling_file, ScopedHandle,
+    ScopedProcess,
 };
 use lightning_opengl::win_ffi::{sys, to_wide, *};
 use std::ffi::c_void;
@@ -33,7 +33,7 @@ fn inspect_processes(report_path: &str, capture_threads: bool) -> ExitCode {
     let mut entry = PROCESSENTRY32W::default();
     let mut found = unsafe { sys::Process32FirstW(processes.0, &mut entry) };
     while found != FALSE {
-        let exe = wide_slice_to_string(&entry.szExeFile);
+        let exe = from_wide_slice(&entry.szExeFile);
         let interesting = exe.eq_ignore_ascii_case("wglgears.exe")
             || exe.eq_ignore_ascii_case("glfinal.exe")
             || exe.eq_ignore_ascii_case("gearcheck.exe");
@@ -56,7 +56,7 @@ fn inspect_processes(report_path: &str, capture_threads: bool) -> ExitCode {
                         "MODULE {:p} {} {}",
                         m.modBaseAddr,
                         m.modBaseSize,
-                        wide_slice_to_string(&m.szExePath)
+                        from_wide_slice(&m.szExePath)
                     );
                     mf = unsafe { sys::Module32NextW(mods.0, &mut m) };
                 }
@@ -184,7 +184,7 @@ unsafe extern "system" fn find_gears_window(hwnd: HWND, param: LPARAM) -> BOOL {
     }
     let mut title = [0u16; 128];
     sys::GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as INT);
-    let text = wide_slice_to_string(&title);
+    let text = from_wide_slice(&title);
     if !text.eq_ignore_ascii_case("glxgears") && !text.eq_ignore_ascii_case("wglgears") {
         return TRUE;
     }
@@ -201,12 +201,12 @@ fn log_gears_modules(pid: DWORD) {
     let mut entry = MODULEENTRY32W::default();
     let mut found = unsafe { sys::Module32FirstW(snap.0, &mut entry) };
     while found != FALSE {
-        let name = wide_slice_to_string(&entry.szModule);
+        let name = from_wide_slice(&entry.szModule);
         if name.eq_ignore_ascii_case("opengl32.dll")
             || name.eq_ignore_ascii_case("QemuLightningOpenGL.dll")
             || name.eq_ignore_ascii_case("QemuLightningVulkan.dll")
         {
-            println!("GEARS_MODULE={}", wide_slice_to_string(&entry.szExePath));
+            println!("GEARS_MODULE={}", from_wide_slice(&entry.szExePath));
         }
         found = unsafe { sys::Module32NextW(snap.0, &mut entry) };
     }
@@ -219,7 +219,7 @@ fn run_iteration(prefix: &str, iteration: u32) -> bool {
     if configure_runtime().is_err() {
         return false;
     }
-    let app_str = wide_slice_to_string(&app_w);
+    let app_str = from_wide_slice(&app_w);
     let log_name = format!("{prefix}-{iteration}.txt");
     let log_w = to_wide(&log_name);
     let nul_w = to_wide("NUL");

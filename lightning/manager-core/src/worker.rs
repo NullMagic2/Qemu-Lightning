@@ -5,7 +5,7 @@
 use crate::{
     backend::{self, Backend},
     model::{Reply, Request},
-    transfers::{NullPhotoDecoder, PhotoDecoder},
+    transfers::PhotoDecoder,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -79,47 +79,6 @@ impl Session {
             }
         }
     }
-}
-
-#[allow(dead_code)]
-pub fn spawn(
-    directory: PathBuf,
-    binaries: PathBuf,
-    drag_registry: crate::drag::Registry,
-    accelerated_display: bool,
-) -> (
-    mpsc::Sender<Command>,
-    mpsc::Receiver<Response>,
-    thread::JoinHandle<()>,
-) {
-    spawn_with_decoder(
-        directory,
-        binaries,
-        drag_registry,
-        accelerated_display,
-        Arc::new(NullPhotoDecoder),
-    )
-}
-
-pub fn spawn_with_decoder(
-    directory: PathBuf,
-    binaries: PathBuf,
-    drag_registry: crate::drag::Registry,
-    accelerated_display: bool,
-    photo_decoder: Arc<dyn PhotoDecoder>,
-) -> (
-    mpsc::Sender<Command>,
-    mpsc::Receiver<Response>,
-    thread::JoinHandle<()>,
-) {
-    spawn_with_backends(
-        directory,
-        binaries,
-        drag_registry,
-        accelerated_display,
-        photo_decoder,
-        None,
-    )
 }
 
 pub fn spawn_with_backends(

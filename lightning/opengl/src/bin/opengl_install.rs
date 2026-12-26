@@ -6,8 +6,8 @@
 use lightning_opengl::deployment::{equal_files, matches_architecture, target_directory};
 use lightning_opengl::icd_registration::{register_icd, unregister_icd};
 use lightning_opengl::icd_validation::Architecture;
-use lightning_opengl::runtime::{sibling_file, wide_slice_to_string};
-use lightning_opengl::win_ffi::{sys, to_wide, FALSE, INVALID_FILE_ATTRIBUTES, TRUE};
+use lightning_opengl::runtime::sibling_file;
+use lightning_opengl::win_ffi::{from_wide_slice, sys, to_wide, FALSE, INVALID_FILE_ATTRIBUTES, TRUE};
 use std::process::ExitCode;
 
 const OWNED_FILES: [&str; 8] = [
@@ -93,7 +93,7 @@ fn uninstall_app_local(directory: &str) -> ExitCode {
         if !equal_files(&src_w, &dst_w) {
             eprintln!(
                 "Refusing to remove altered or foreign file: {dst} (package {})",
-                wide_slice_to_string(&src_w)
+                from_wide_slice(&src_w)
             );
             return ExitCode::from(1);
         }

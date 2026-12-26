@@ -4,7 +4,10 @@
 //! Architecture: This explicit staging tool requires the pinned private Mesa
 //! checkout and already compiled WDK shim/Rust policy. It installs no driver.
 
-use lightning_guest_vulkan::{forced_samples_protocol, windows_gpu_wsi};
+use lightning_guest_vulkan::{
+    forced_samples_protocol,
+    windows_gpu_wsi::{self, git_text, original},
+};
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -13,12 +16,6 @@ const MESA_COMMIT: &str = windows_gpu_wsi::MESA_COMMIT;
 const DRIVER_RELATIVE: &str = "src/virtio/vulkan";
 const ARGUMENT_COUNT: usize = 7;
 
-fn git_text(mesa: &Path, arguments: &[&str]) -> io::Result<String> {
-    windows_gpu_wsi::git_text(mesa, arguments)
-}
-fn original(mesa: &Path, relative: &str) -> io::Result<String> {
-    windows_gpu_wsi::original(mesa, relative)
-}
 fn replace_once(text: String, old: &str, new: &str) -> io::Result<String> {
     if text.matches(old).count() != 1 {
         return Err(io::Error::other(

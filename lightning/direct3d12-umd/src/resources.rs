@@ -306,9 +306,6 @@ pub fn valid_requirements_with_limits(
         && (r.memory_type_count == MAX_MEMORY_TYPES
             || r.memory_type_bits >> r.memory_type_count == 0)
 }
-pub fn memory_score(kind: u32, c: MemoryCandidate, r: &BufferRequirements) -> Option<u32> {
-    memory_score_required(kind, c, r, 0)
-}
 /// Internal selection requirement, not a Vulkan memory property. The paired
 /// Venus service verifies the actual exported cache mode before kernel mapping.
 pub const REQUIRE_WRITE_COMBINED: u32 = 1 << 31;

@@ -499,10 +499,6 @@ mod tests {
         out
     }
 
-    fn str_to_u16_nul(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
     fn amd64_icd_fixture() -> Vec<u8> {
         let mut bytes = vec![0u8; 0x3400];
         set16(&mut bytes, 0, 0x5a4d);
@@ -627,7 +623,7 @@ mod tests {
 
         let path_str = "C:\\Program Files\\Lightning\\QemuLightningOpenGL.dll";
         let path_u16: Vec<u16> = path_str.encode_utf16().collect();
-        let text = utf16_bytes(&str_to_u16_nul(path_str));
+        let text = utf16_bytes(&crate::win_ffi::to_wide(path_str));
         assert_eq!(decode_string(&text), Some(path_u16.clone()));
         assert!(decode_string(&text[..text.len() - 1]).is_none());
         assert!(decode_string(&text[..text.len() - 2]).is_none());

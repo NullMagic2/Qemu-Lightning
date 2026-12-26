@@ -1402,14 +1402,10 @@ impl BufferCounterShape {
     }
 }
 /// Typed clear layout and conversions share the generated format catalog.
-pub fn typed_buffer_bytes(format:u32)->Option<u32>{native_images::formats::buffer_texel_bytes(format)}
-pub fn typed_buffer_clear_bits(format:u32,values:[u32;4])->Option<[u32;4]>{native_images::formats::buffer_clear_uint_pattern(format,values)}
-pub fn typed_buffer_clear_floats(format:u32,values:[u32;4])->Option<[u32;4]>{native_images::formats::buffer_clear_float_pattern(format,values)}
 #[unsafe(no_mangle)]
-pub extern "C" fn ql_dx12_native_buffer_uav_texel_bytes(format:u32)->u32{typed_buffer_bytes(format).unwrap_or(0)}
-pub fn typed_srv_bytes(format:u32)->Option<u32>{native_images::formats::buffer_srv_bytes(format)}
+pub extern "C" fn ql_dx12_native_buffer_uav_texel_bytes(format:u32)->u32{native_images::formats::buffer_texel_bytes(format).unwrap_or(0)}
 #[unsafe(no_mangle)]
-pub extern "C" fn ql_dx12_native_buffer_srv_texel_bytes(format:u32)->u32{typed_srv_bytes(format).unwrap_or(0)}
+pub extern "C" fn ql_dx12_native_buffer_srv_texel_bytes(format:u32)->u32{native_images::formats::buffer_srv_bytes(format).unwrap_or(0)}
 impl BufferViewShape {
     fn valid(&self) -> bool {
         if (self.resource == 0) != (self.resource_cookie == 0)
@@ -1436,7 +1432,7 @@ impl BufferViewShape {
                             && self.stride == 0
                             && self.offset % 16 == 0
                             && self.bytes % 4 == 0
-                    } else if let Some(bytes)=if self.kind==3{typed_srv_bytes(self.format)}else{typed_buffer_bytes(self.format)} {
+                    } else if let Some(bytes)=if self.kind==3{native_images::formats::buffer_srv_bytes(self.format)}else{native_images::formats::buffer_texel_bytes(self.format)} {
                         self.flags == 0 && self.stride == 0 && self.offset % u64::from(bytes) == 0 && self.bytes % u64::from(bytes) == 0
                     } else {
                         self.flags == 0
@@ -1585,16 +1581,13 @@ fn release_buffer_view(view: BufferView) {
         native_resources::release_descriptor_buffer(counter.range);
     }
 }
-fn prepare_buffer_view(shape:BufferViewShape,device:usize,cookie:u64)->Result<BufferView,i32>{
-    prepare_buffer_view_options(shape,0,device,cookie)
-}
 fn prepare_buffer_view_options(
     mut shape: BufferViewShape,mapping:u32,
     device: usize,
     cookie: u64,
 ) -> Result<BufferView, i32> {
     let mapping=if mapping==0{DEFAULT_COMPONENT_MAPPING}else{mapping};
-    let typed=shape.kind==3 && typed_srv_bytes(shape.format).is_some();
+    let typed=shape.kind==3 && native_images::formats::buffer_srv_bytes(shape.format).is_some();
     if !valid_component_mapping(mapping) || (!typed && mapping!=DEFAULT_COMPONENT_MAPPING){return Err(INVALID);}
     let mapping=if typed{mapping}else{0};
     if !shape.valid() {
@@ -1658,7 +1651,7 @@ fn prepare_buffer_view_options(
 }
 fn prepare_counter_buffer_view(shape: BufferViewShape, counter: BufferCounterShape, device: usize, cookie: u64) -> Result<BufferView, i32> {
     if !counter.valid_for(&shape) { return Err(INVALID); }
-    let mut view = prepare_buffer_view(shape, device, cookie)?;
+    let mut view = prepare_buffer_view_options(shape, 0, device, cookie)?;
     if counter.resource == 0 { return Ok(view); }
     // Counter storage is legal in every heap type; its execution state is
     // checked when a command consumes it, rather than at descriptor creation.
@@ -2222,10 +2215,7 @@ impl SampledDescriptorLease{
     }
 }
 pub fn retain_sampled_slot(lease: &ShaderHeapLease, handle: u64, offset: u32, sampler: bool,shader_shape:u16,comparison:bool,storage:bool,shader_format:u16) -> Result<SampledDescriptorLease, i32> {
-    retain_sampled_slot_with_mode(lease,handle,offset,sampler,shader_shape,Some(comparison),storage,shader_format)
-}
-pub fn retain_sampled_slot_with_mode(lease: &ShaderHeapLease, handle: u64, offset: u32, sampler: bool,shader_shape:u16,comparison:Option<bool>,storage:bool,shader_format:u16) -> Result<SampledDescriptorLease, i32> {
-    retain_sampled_slot_with_access_mode(lease,handle,offset,sampler,shader_shape,comparison,storage,shader_format,0)
+    retain_sampled_slot_with_access_mode(lease,handle,offset,sampler,shader_shape,Some(comparison),storage,shader_format,0)
 }
 pub fn retain_sampled_slot_with_access_mode(lease:&ShaderHeapLease,handle:u64,offset:u32,sampler:bool,shader_shape:u16,comparison:Option<bool>,storage:bool,shader_format:u16,access:u16)->Result<SampledDescriptorLease,i32>{
     if access!=0 && (!storage || access&0x00ff!=5 || access&!0x0705!=0){return Err(INVALID);}
@@ -3069,7 +3059,7 @@ mod typed_uav_vector_tests {
    let mut v=BufferViewShape{kind:4,resource:32,resource_cookie:17,format,offset:3*bytes,bytes:5*bytes,..BufferViewShape::default()};
    assert!(v.valid());v.offset+=4;assert!(!v.valid());v.offset-=4;v.bytes-=4;assert!(!v.valid());v.bytes+=4;v.kind=3;assert!(v.valid());v.kind=2;assert!(!v.valid());
   }
-  assert!(typed_buffer_bytes(6).is_none());assert!(typed_buffer_bytes(39).is_none());
+  assert!(native_images::formats::buffer_texel_bytes(6).is_none());assert!(native_images::formats::buffer_texel_bytes(39).is_none());
  }
 }
 
@@ -3104,20 +3094,20 @@ mod packed_uav_clear_tests {
  use super::*;
  #[test]fn uint_patterns_preserve_channel_low_bits_in_physical_order(){
   let values=[0x11223344,0x55667788,0x99aabbcc,0xddeeff00];
-  assert_eq!(typed_buffer_clear_bits(30,values),Some([0x00cc8844,0,0,0]));
-  assert_eq!(typed_buffer_clear_bits(12,values),Some([0x77883344,0xff00bbcc,0,0]));
-  assert_eq!(typed_buffer_clear_bits(62,values),Some([0x44,0,0,0]));
-  assert_eq!(typed_buffer_clear_bits(57,values),Some([0x3344,0,0,0]));
-  assert_eq!(typed_buffer_clear_bits(25,[0x401,0x802,0xc03,0x47]),Some([0xc0300801,0,0,0]));
-  assert_eq!(typed_buffer_clear_bits(26,[0x801,0x1002,0x403,0xffffffff]),Some([0x00c01001,0,0,0]));
-  assert_eq!(typed_buffer_clear_bits(2,values),Some(values));
-  assert!(typed_buffer_clear_bits(29,values).is_none());assert!(typed_buffer_clear_bits(87,values).is_none());assert!(typed_buffer_clear_bits(67,values).is_none());
+  assert_eq!(native_images::formats::buffer_clear_uint_pattern(30,values),Some([0x00cc8844,0,0,0]));
+  assert_eq!(native_images::formats::buffer_clear_uint_pattern(12,values),Some([0x77883344,0xff00bbcc,0,0]));
+  assert_eq!(native_images::formats::buffer_clear_uint_pattern(62,values),Some([0x44,0,0,0]));
+  assert_eq!(native_images::formats::buffer_clear_uint_pattern(57,values),Some([0x3344,0,0,0]));
+  assert_eq!(native_images::formats::buffer_clear_uint_pattern(25,[0x401,0x802,0xc03,0x47]),Some([0xc0300801,0,0,0]));
+  assert_eq!(native_images::formats::buffer_clear_uint_pattern(26,[0x801,0x1002,0x403,0xffffffff]),Some([0x00c01001,0,0,0]));
+  assert_eq!(native_images::formats::buffer_clear_uint_pattern(2,values),Some(values));
+  assert!(native_images::formats::buffer_clear_uint_pattern(29,values).is_none());assert!(native_images::formats::buffer_clear_uint_pattern(87,values).is_none());assert!(native_images::formats::buffer_clear_uint_pattern(67,values).is_none());
  }
  #[test]fn narrow_typed_views_own_texel_aligned_byte_spans(){
   for (format,bytes) in [(62,1),(57,2),(30,4),(12,8),(3,16)] {
    let v=BufferViewShape{kind:4,resource:32,resource_cookie:17,format,offset:3*bytes,bytes:17*bytes,..BufferViewShape::default()};assert!(v.valid());
   }
-  let allowed=native_images::formats::COLOR_FORMATS.iter().filter(|f|typed_buffer_bytes(f.dxgi).is_some()).count();assert_eq!(allowed,39);
+  let allowed=native_images::formats::COLOR_FORMATS.iter().filter(|f|native_images::formats::buffer_texel_bytes(f.dxgi).is_some()).count();assert_eq!(allowed,39);
  }
 }
 

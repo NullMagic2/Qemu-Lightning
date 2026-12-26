@@ -131,10 +131,6 @@ pub fn copy_color_format_compatible(source: u32, destination: u32) -> bool {
         },
     }
 }
-fn color_storage_format(format: u32) -> bool {
-    formats::image_storage_format(format)
-}
-
 pub fn supported_sampled_shader_shape(shape:u16)->bool {
     matches!(shape>>8,1..=3) && matches!(shape&191,1|2|3|4|0x11|0x12|0x14|0x22|0x32)
 }
@@ -321,7 +317,7 @@ impl ImageShape {
         let roles=self.resource_flags & !0x18;
         if self.resource_flags & !0x1b!=0 || (self.resource_flags&IMAGE_RESOURCE_SIMULTANEOUS_ACCESS!=0 && (self.is_depth() || self.sample_count!=1)) || if self.is_depth(){roles!=IMAGE_RESOURCE_DEPTH_STENCIL}else{!matches!(roles,0|IMAGE_RESOURCE_RENDER_TARGET)}{return false;}
         let read=read_state_supported(self.is_depth(),self.resource_flags,self.initial_state);
-        matches!(self.initial_state,0|0x400|0x800) || (!self.is_depth() && ((self.initial_state==0x2000 && self.sample_count>1)||(self.initial_state==0x1000 && self.sample_count==1))) || read || (self.initial_state==IMAGE_STATE_UNORDERED_ACCESS && !self.is_depth() && color_storage_format(self.format) && self.sample_count==1) || (self.initial_state==(if self.is_depth(){IMAGE_STATE_DEPTH_WRITE}else{IMAGE_STATE_RENDER_TARGET}) && roles!=0)
+        matches!(self.initial_state,0|0x400|0x800) || (!self.is_depth() && ((self.initial_state==0x2000 && self.sample_count>1)||(self.initial_state==0x1000 && self.sample_count==1))) || read || (self.initial_state==IMAGE_STATE_UNORDERED_ACCESS && !self.is_depth() && formats::image_storage_format(self.format) && self.sample_count==1) || (self.initial_state==(if self.is_depth(){IMAGE_STATE_DEPTH_WRITE}else{IMAGE_STATE_RENDER_TARGET}) && roles!=0)
     }
     pub(crate) fn supported(&self, layout: u32) -> bool {
         self.linear_layout <= 1
@@ -402,9 +398,6 @@ impl HeapShape {
 /// A fixed extent makes the queried real requirements deterministic without
 /// claiming a cross-dimension Vulkan memory-size monotonicity guarantee. Only
 /// an actual compatible image requirement may determine this native heap size.
-fn native_requirements(raw: ImageRequirements,alignment:u64) -> Result<NativeRequirements, i32> {
-    native_requirements_in_pool(raw,alignment,IMAGE_MEMORY_L1)
-}
 fn memory_properties_for_pool(pool:u32)->u32{
     if pool==IMAGE_MEMORY_L0{resources::HOST_VISIBLE|resources::HOST_COHERENT}else{resources::DEVICE_LOCAL}
 }
@@ -493,14 +486,6 @@ unsafe extern "C" {
     fn ql_dx12_native_image_destroy(adapter: usize, token: u64) -> i32;
 }
 
-fn query_backend(
-    adapter: usize,
-    request: &ImageRequest,
-    mip_levels:u32,
-    alignment_restriction:u64,
-) -> Result<(ImageRequirements, NativeRequirements), i32> {
-    query_backend_in_pool(adapter,request,mip_levels,alignment_restriction,IMAGE_MEMORY_L1)
-}
 fn query_backend_in_pool(adapter:usize,request:&ImageRequest,mip_levels:u32,
     alignment_restriction:u64,pool:u32)->Result<(ImageRequirements,NativeRequirements),i32>{
     let alignment=allocation_alignment(request.sample_count,alignment_restriction).ok_or(INVALID)?;
@@ -510,7 +495,7 @@ fn query_backend_in_pool(adapter:usize,request:&ImageRequest,mip_levels:u32,
     if status < 0 {
         return Err(status);
     }
-    Ok((raw,if pool==IMAGE_MEMORY_L1{native_requirements(raw,alignment)?}else{native_requirements_in_pool(raw,alignment,pool)?}))
+    Ok((raw,native_requirements_in_pool(raw,alignment,pool)?))
 }
 
 fn query_device(
@@ -522,7 +507,7 @@ fn query_device(
     alignment_restriction:u64,
 ) -> Result<NativeRequirements, i32> {
     let lease = native_objects::retain_device_query(device, cookie)?;
-    let queried = if selected_sample_quality(lease.adapter(),request.sample_count,sample_quality){query_backend(lease.adapter(), request,mip_levels,alignment_restriction)}else{Err(0x8000_4002u32 as i32)};
+    let queried = if selected_sample_quality(lease.adapter(),request.sample_count,sample_quality){query_backend_in_pool(lease.adapter(), request,mip_levels,alignment_restriction,IMAGE_MEMORY_L1)}else{Err(0x8000_4002u32 as i32)};
     let status = unsafe { ql_dx12_native_parent_status(lease.adapter()) };
     let admitted = if status < 0 {
         Err(status)
@@ -637,7 +622,7 @@ pub unsafe extern "C" fn ql_dx12_native_images_reserve(device:usize,cookie:u64,r
             let bytes=unsafe{sparse_images::bytes(mapping)};
             with_registry(|r|{let p=&mut r[index];p.token=image.token;p.sparse=mapping;p.heap_bytes=bytes;p.resource_alignment=IMAGE_HEAP_ALIGNMENT;});bytes
         }else{
-            let(raw,requirements)=query_backend(claim.adapter,&shape.request(),shape.mip_levels,0)?;
+            let(raw,requirements)=query_backend_in_pool(claim.adapter,&shape.request(),shape.mip_levels,0,IMAGE_MEMORY_L1)?;
             with_registry(|r|{let p=&mut r[index];p.heap_bytes=requirements.resource_data_size;p.resource_alignment=requirements.resource_data_alignment;p.linear_offset=raw.linear_offset;p.row_pitch=raw.row_pitch;p.depth_pitch=raw.depth_pitch;p.array_pitch=raw.array_pitch;});requirements.resource_data_size
         };
         let mut owner=0;let status=unsafe{ql_dx12_wddm_reserve_resource(&callbacks,runtime,bytes,&mut owner)};
@@ -1279,7 +1264,7 @@ impl ImageLease {
         image_subresource_parts(self.format,self.mip_levels,self.array_layers(),subresource)
             .is_some_and(|(_,_,plane)|plane_footprint_format(self.format,plane,footprint))
     }
-    pub fn storage_allowed(&self)->bool{self.resource_flags&IMAGE_RESOURCE_DEPTH_STENCIL==0 && color_storage_format(self.format) && self.sample_count==1}
+    pub fn storage_allowed(&self)->bool{self.resource_flags&IMAGE_RESOURCE_DEPTH_STENCIL==0 && formats::image_storage_format(self.format) && self.sample_count==1}
     pub fn adapter(&self) -> usize {
         self.adapter
     }

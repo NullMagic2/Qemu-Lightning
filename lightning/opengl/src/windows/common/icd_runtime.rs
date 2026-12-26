@@ -3,7 +3,7 @@
 // Created: 2026-12-25
 // Architecture: Reuses runtime::configure_manifest_environment; exports exact C ABI for Mesa WGL/Zink.
 
-use crate::runtime::{configure_manifest_environment, validate_trusted_basename, wide_slice_to_string};
+use crate::runtime::{configure_manifest_environment, validate_trusted_basename};
 use crate::win_ffi::{sys, *};
 use std::ffi::c_void;
 use std::ptr::null_mut;
@@ -99,7 +99,7 @@ pub unsafe extern "C" fn ql_windows_open_vulkan_loader() -> *mut c_void {
     let len = sys::GetModuleFileNameW(module, actual.as_mut_ptr(), actual.len() as DWORD) as usize;
     if len == 0
         || len >= actual.len()
-        || !wide_slice_to_string(&actual[..len]).eq_ignore_ascii_case(&wide_slice_to_string(&expected))
+        || !from_wide_slice(&actual[..len]).eq_ignore_ascii_case(&from_wide_slice(&expected))
     {
         sys::FreeLibrary(module);
         sys::SetLastError(ERROR_INVALID_DLL);

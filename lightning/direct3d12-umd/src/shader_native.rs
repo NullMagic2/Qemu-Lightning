@@ -9,8 +9,8 @@ use super::shader_native_contract::*;
 use super::shader_native_fingerprint::UPSTREAM_PATCH_SHA256;
 use super::shader_opcodes::*;
 use super::{
-    COMPILER, Metadata, OwnedCompilerOutput, Raw, ShaderResult, publish_compiled,
-    publish_compiled_constants,
+    COMPILER, Metadata, OwnedCompilerOutput, Raw, ShaderResult,
+    publish_compiled_resource_transformed,
 };
 
 unsafe extern "C" {
@@ -1821,7 +1821,7 @@ pub unsafe extern "C" fn QemuLightningShaderNativeCompilePixelCoverage(
     }
     let mut resources = NativeBindingRequirements::default();
     unsafe {
-        compile_native_coverage(
+        compile_native_transformed(
             request,
             None,
             Some(plan.bindings),
@@ -1840,6 +1840,9 @@ pub unsafe extern "C" fn QemuLightningShaderNativeCompilePixelCoverage(
             true,
             true,
             true,
+            false,
+            false,
+            false,
         )
     }
 }
@@ -1864,49 +1867,6 @@ unsafe fn compile_native(
     pixel_control_flow: bool,
 ) -> i32 {
     unsafe {
-        compile_native_coverage(
-            request,
-            constant_plan,
-            binding_plan,
-            requirements,
-            result_bytes,
-            output,
-            structured,
-            descriptor_tables,
-            pixel_arithmetic,
-            pixel_math,
-            pixel_saturation,
-            io_requirements,
-            pixel_dot_products,
-            pixel_source_modifiers,
-            pixel_derivatives,
-            pixel_multi_output,
-            pixel_control_flow,
-            false,
-        )
-    }
-}
-unsafe fn compile_native_coverage(
-    request: *const NativeRequest,
-    constant_plan: Option<NativeConstantPlan>,
-    binding_plan: Option<NativeBindingPlan>,
-    requirements: *mut NativeBindingRequirements,
-    result_bytes: u32,
-    output: *mut ShaderResult,
-    structured: bool,
-    descriptor_tables: bool,
-    pixel_arithmetic: bool,
-    pixel_math: bool,
-    pixel_saturation: bool,
-    io_requirements: *mut NativeIoRequirements,
-    pixel_dot_products: bool,
-    pixel_source_modifiers: bool,
-    pixel_derivatives: bool,
-    pixel_multi_output: bool,
-    pixel_control_flow: bool,
-    pixel_coverage: bool,
-) -> i32 {
-    unsafe {
         compile_native_transformed(
             request,
             constant_plan,
@@ -1925,7 +1885,7 @@ unsafe fn compile_native_coverage(
             pixel_derivatives,
             pixel_multi_output,
             pixel_control_flow,
-            pixel_coverage,
+            false,
             false,
             false,
             false,
@@ -1955,7 +1915,7 @@ unsafe fn compile_native_transformed(
     vertex_operations: bool,
     vertex_control_flow: bool,
 ) -> i32 {
-    unsafe { compile_native_with_sampling(
+    unsafe { compile_native_mapped_with_sampling(
         request,
         constant_plan,
         binding_plan,
@@ -1977,39 +1937,8 @@ unsafe fn compile_native_transformed(
         vertex_point_size,
         vertex_operations,
         vertex_control_flow,
-        false, false, false, false, false, None,
+        false, false, false, false, false, None, None,
     ) }
-}
-unsafe fn compile_native_with_sampling(
-    request: *const NativeRequest,
-    constant_plan: Option<NativeConstantPlan>,
-    binding_plan: Option<NativeBindingPlan>,
-    requirements: *mut NativeBindingRequirements,
-    result_bytes: u32,
-    output: *mut ShaderResult,
-    structured: bool,
-    descriptor_tables: bool,
-    pixel_arithmetic: bool,
-    pixel_math: bool,
-    pixel_saturation: bool,
-    io_requirements: *mut NativeIoRequirements,
-    pixel_dot_products: bool,
-    pixel_source_modifiers: bool,
-    pixel_derivatives: bool,
-    pixel_multi_output: bool,
-    pixel_control_flow: bool,
-    pixel_coverage: bool,
-    vertex_point_size: bool,
-    vertex_operations: bool,
-    vertex_control_flow: bool,
-    sampled: bool,
-    indexed_uniforms: bool,
-    compute_resources: bool,
-    typed_buffers: bool,
-    general_graphics: bool,
-    stream_output:Option<NativeStreamOutputPlan>,
-) -> i32 {
-    unsafe{compile_native_mapped_with_sampling(request,constant_plan,binding_plan,requirements,result_bytes,output,structured,descriptor_tables,pixel_arithmetic,pixel_math,pixel_saturation,io_requirements,pixel_dot_products,pixel_source_modifiers,pixel_derivatives,pixel_multi_output,pixel_control_flow,pixel_coverage,vertex_point_size,vertex_operations,vertex_control_flow,sampled,indexed_uniforms,compute_resources,typed_buffers,general_graphics,stream_output,None)}
 }
 unsafe fn compile_native_mapped_with_sampling(
     request: *const NativeRequest,
@@ -2453,16 +2382,32 @@ unsafe fn compile_native_mapped_with_sampling(
                         mask,
                     )
                 } else {
-                    super::publish_compiled_tables(
+                    publish_compiled_resource_transformed(
                         compiled,
                         request.stage,
                         result_bytes,
                         output,
+                        true,
+                        true,
                         mask,
+                        false,
+                        false,
+                        false,
                     )
                 }
             } else {
-                super::publish_compiled_bindings(compiled, request.stage, result_bytes, output)
+                publish_compiled_resource_transformed(
+                    compiled,
+                    request.stage,
+                    result_bytes,
+                    output,
+                    true,
+                    true,
+                    0,
+                    false,
+                    false,
+                    false,
+                )
             };
             if status >= 0 {
                 requirements.write(proof.requirements);
@@ -2497,10 +2442,19 @@ unsafe fn compile_native_mapped_with_sampling(
                 }
             }
             status
-        } else if constant_plan.is_some() {
-            publish_compiled_constants(compiled, request.stage, result_bytes, output, true)
         } else {
-            publish_compiled(compiled, request.stage, result_bytes, output)
+            publish_compiled_resource_transformed(
+                compiled,
+                request.stage,
+                result_bytes,
+                output,
+                constant_plan.is_some(),
+                false,
+                0,
+                false,
+                false,
+                false,
+            )
         }
     }
 }
@@ -3491,11 +3445,11 @@ unsafe fn compile_driver_resources(
         || plan.reserved != 0 || !(if indexed_uniforms { plan.bindings.valid_driver_resources(sampled) } else { plan.bindings.valid_sampled() }) { return INVALID; }
     let mut resources = NativeBindingRequirements::default();
     unsafe {
-        compile_native_with_sampling(
+        compile_native_mapped_with_sampling(
             request, None, Some(plan.bindings), &mut resources, result_bytes, output,
             true, true, true, true, true, requirements,
             true, true, true, true, true, indexed_uniforms, false,
-            request_stage == STAGE_VERTEX, request_stage == STAGE_VERTEX, sampled, indexed_uniforms, false, false, false, None,
+            request_stage == STAGE_VERTEX, request_stage == STAGE_VERTEX, sampled, indexed_uniforms, false, false, false, None, None,
         )
     }
 }
@@ -3652,8 +3606,8 @@ pub unsafe extern "C" fn QemuLightningShaderNativeCompileComputeResources(
     let plan = unsafe { plan.read_unaligned() };
     if plan.version != TABLE_VERSION || plan.bytes as usize != core::mem::size_of::<NativeTablePlan>()
         || !matches!(plan.flags,4|5|6) || plan.reserved != 0 || !(if plan.flags==6 {plan.bindings.valid_graphics_resources()}else{plan.bindings.valid_compute_resources()}) { return INVALID; }
-    unsafe { compile_native_with_sampling(request,None,Some(plan.bindings),requirements,result_bytes,output,
-        true,true,false,false,false,core::ptr::null_mut(),false,false,false,false,false,false,false,false,false,plan.flags==6,true,true,plan.flags>=5,false,None) }
+    unsafe { compile_native_mapped_with_sampling(request,None,Some(plan.bindings),requirements,result_bytes,output,
+        true,true,false,false,false,core::ptr::null_mut(),false,false,false,false,false,false,false,false,false,plan.flags==6,true,true,plan.flags>=5,false,None,None) }
 }
 
 #[unsafe(no_mangle)]
@@ -3719,8 +3673,8 @@ pub unsafe extern "C" fn QemuLightningShaderNativeCompileGraphicsResources(
  if !matches!(unsafe{(*request).stage},STAGE_VERTEX|STAGE_PIXEL|STAGE_GEOMETRY|STAGE_HULL|STAGE_DOMAIN){return UNSUPPORTED;}
  let plan=unsafe{plan.read_unaligned()};if plan.version!=TABLE_VERSION || plan.bytes as usize!=core::mem::size_of::<NativeTablePlan>() || plan.flags!=6 || plan.reserved!=0 || !plan.bindings.valid_graphics_resources(){return INVALID;}
  let mut resources=NativeBindingRequirements::default();
- unsafe{compile_native_with_sampling(request,None,Some(plan.bindings),&mut resources,result_bytes,output,
- true,true,false,false,false,requirements,false,false,true,true,false,false,false,false,false,true,true,false,true,true,None)}
+ unsafe{compile_native_mapped_with_sampling(request,None,Some(plan.bindings),&mut resources,result_bytes,output,
+ true,true,false,false,false,requirements,false,false,true,true,false,false,false,false,false,true,true,false,true,true,None,None)}
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn QemuLightningShaderNativeCompileMappedResources(
@@ -3812,8 +3766,8 @@ pub unsafe extern "C" fn QemuLightningShaderNativeCompileGeometryStreamOutput(
  let plan=unsafe{plan.read_unaligned()};let so=unsafe{so.read_unaligned()};
  if plan.version!=TABLE_VERSION || plan.bytes as usize!=core::mem::size_of::<NativeTablePlan>() || plan.flags!=6 || plan.reserved!=0 || !plan.bindings.valid_graphics_resources(){return INVALID;}
  let mut resources=NativeBindingRequirements::default();
- unsafe{compile_native_with_sampling(request,None,Some(plan.bindings),&mut resources,result_bytes,output,
- true,true,false,false,false,requirements,false,false,true,true,false,false,false,false,false,true,true,false,true,true,Some(so))}
+ unsafe{compile_native_mapped_with_sampling(request,None,Some(plan.bindings),&mut resources,result_bytes,output,
+ true,true,false,false,false,requirements,false,false,true,true,false,false,false,false,false,true,true,false,true,true,Some(so),None)}
 }
 
 // Component capture is a compiler lowering, independent of shader arithmetic.

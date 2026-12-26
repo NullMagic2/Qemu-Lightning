@@ -101,7 +101,7 @@ impl Shell {
         widgets::grow(&body, main.clone())?;
         let body = OwnedWidget::new(body);
         body.show_all()?;
-        replace_content(app, &body)?;
+        app.set_main_content(&body)?;
 
         let shell = Self {
             head: head.widget(),
@@ -233,11 +233,6 @@ fn page_key(app: &App, state: &State, tab: Tab) -> String {
             (crate::shortcut::current(), crate::shortcut::release())
         ),
     }
-}
-
-/// The page is the overlay's main child; dialogs are its other children and stay on top.
-fn replace_content(app: &App, body: &OwnedWidget) -> UiResult {
-    app.set_main_content(body)
 }
 
 impl Drop for Shell {

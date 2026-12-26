@@ -4,7 +4,7 @@
 // Architecture: Eliminates duplicated WGL bootstrap, GL function binding, and window readback across
 // all five OpenGL acceptance binaries.
 
-use crate::runtime::{flush_stdout_report, sibling_file, verify_loaded_module, wide_slice_to_string};
+use crate::runtime::{flush_stdout_report, sibling_file, verify_loaded_module};
 use crate::win_ffi::{sys, *};
 use std::ffi::{c_void, CStr};
 use std::ptr::{null, null_mut};
@@ -329,7 +329,7 @@ impl Scene {
         let Ok(filename) = sibling_file("opengl32.dll") else {
             return false;
         };
-        println!("GL_REQUESTED_MODULE={}", wide_slice_to_string(&filename));
+        println!("GL_REQUESTED_MODULE={}", from_wide_slice(&filename));
         stage("load_module_begin");
         self.library = unsafe { sys::LoadLibraryExW(filename.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
         stage("load_module_returned");
@@ -344,7 +344,7 @@ impl Scene {
             eprintln!("OpenGL module path does not match the package.");
             return false;
         };
-        println!("GL_MODULE={}", wide_slice_to_string(&loaded_path));
+        println!("GL_MODULE={}", from_wide_slice(&loaded_path));
         if api.shutdown.is_none() {
             let mut retained: HMODULE = null_mut();
             stage("pin_legacy_module_for_process_lifetime_begin");
@@ -728,7 +728,7 @@ pub fn observe_published_window_pixels(
             unsafe { sys::IsIconic(window) },
             window,
             covering,
-            wide_slice_to_string(&class_buf),
+            from_wide_slice(&class_buf),
             unsafe { sys::GetWindowLongW(window, GWL_EXSTYLE) } as u32
         );
     }

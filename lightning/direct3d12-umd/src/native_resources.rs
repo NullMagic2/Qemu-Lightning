@@ -2488,7 +2488,7 @@ pub fn retain_buffer_range(
         }
         let (index, offset) = matched.ok_or(E_INVALIDARG)?;
         let pair = &mut registry.pairs[index];
-        retain_pair_range(pair, index, address, offset, bytes)
+        retain_pair_range_access(pair, index, address, offset, bytes, false)
     })
 }
 
@@ -2534,11 +2534,6 @@ fn retain_buffer_view_access(device:usize,cookie:u64,resource:usize,generation:u
     })
 }
 
-fn retain_pair_range(
-    pair: &mut Pair, index: usize, address: u64, offset: u64, bytes: u64,
-) -> Result<BufferRangeLease, i32> {
-    retain_pair_range_access(pair,index,address,offset,bytes,false)
-}
 fn retain_pair_range_access(pair:&mut Pair,index:usize,address:u64,offset:u64,bytes:u64,counter:bool)->Result<BufferRangeLease,i32>{
     let counter_readback_write=counter && pair.kind==resources::READBACK;
     if !matches!(pair.kind, resources::UPLOAD | resources::DEFAULT) && !counter_readback_write {
@@ -2637,18 +2632,7 @@ pub fn retain_buffer_tail(
     }
 }
 
-pub fn retain_index_range(
-    device: usize,
-    cookie: u64,
-    address: u64,
-    bytes: u64,
-) -> Result<BufferRangeLease, i32> {
-    retain_buffer_range(device, cookie, address, bytes)
-}
 pub fn release_buffer_range(lease: BufferRangeLease) {
-    release_index_range(lease);
-}
-pub fn release_index_range(lease: BufferRangeLease) {
     with_registry(|registry| {
         let pair = &mut registry.pairs[lease.index];
         assert!(

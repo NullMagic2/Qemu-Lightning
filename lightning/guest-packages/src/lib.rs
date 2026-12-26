@@ -93,12 +93,6 @@ fn identifier(text: &str) -> bool {
 pub fn valid_package_id(text: &str) -> bool {
     identifier(text) && !wire::is_reserved_windows_name(text)
 }
-fn relative(text: &str) -> bool {
-    protocol_bundle::is_safe_package_relative_path(text)
-}
-fn hash(text: &str) -> bool {
-    sha256::is_valid_hex(text)
-}
 
 impl Catalog {
     pub fn load(root: &Path) -> Result<Self> {
@@ -146,12 +140,16 @@ impl Catalog {
             let mut destinations = BTreeSet::new();
             for payload in std::iter::once(&package.license).chain(package.files.iter()) {
                 ensure!(
-                    relative(&payload.source) && hash(&payload.sha256),
+                    protocol_bundle::is_safe_package_relative_path(&payload.source)
+                        && sha256::is_valid_hex(&payload.sha256),
                     "Invalid payload path/hash"
                 );
                 ensure!(
                     payload.previous_sha256.len() <= MAX_PACKAGES
-                        && payload.previous_sha256.iter().all(|h| hash(h)),
+                        && payload
+                            .previous_sha256
+                            .iter()
+                            .all(|h| sha256::is_valid_hex(h)),
                     "Invalid approved previous hash"
                 );
                 ensure!(
@@ -163,7 +161,7 @@ impl Catalog {
                 );
                 if !payload.destination.is_empty() {
                     ensure!(
-                        relative(&payload.destination)
+                        protocol_bundle::is_safe_package_relative_path(&payload.destination)
                             && destinations.insert(payload.destination.to_ascii_lowercase()),
                         "Unsafe or duplicate guest destination"
                     );
@@ -175,7 +173,8 @@ impl Catalog {
             }
             for driver in &package.drivers {
                 ensure!(
-                    relative(&driver.inf) && package.files.iter().any(|p| p.source == driver.inf),
+                    protocol_bundle::is_safe_package_relative_path(&driver.inf)
+                        && package.files.iter().any(|p| p.source == driver.inf),
                     "Driver INF is not a pinned payload"
                 );
                 ensure!(
@@ -339,7 +338,10 @@ impl Package {
 }
 
 fn verified_source_path(root: &Path, source: &str) -> Result<std::path::PathBuf> {
-    ensure!(relative(source), "Unsafe package source path");
+    ensure!(
+        protocol_bundle::is_safe_package_relative_path(source),
+        "Unsafe package source path"
+    );
     let mut path = root.to_path_buf();
     for component in Path::new(source).components() {
         path.push(component);
@@ -608,7 +610,7 @@ mod tests {
             "x?y",
             "x\u{0001}y",
         ] {
-            assert!(!relative(path), "{path}");
+            assert!(!protocol_bundle::is_safe_package_relative_path(path), "{path}");
         }
         let mut p = package("a", &[]);
         p.files[0].reboot = true;

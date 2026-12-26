@@ -3,7 +3,7 @@
 // Created: 2026-12-25
 // Architecture: Pure-Rust replacement for shortcut.cpp using direct IShellLinkW/IPersistFile COM vtables.
 
-use lightning_opengl::runtime::{quote_argument, sibling_file, wide_slice_to_string};
+use lightning_opengl::runtime::{quote_argument, sibling_file};
 use lightning_opengl::win_ffi::{sys, to_wide, *};
 use std::ffi::c_void;
 use std::process::ExitCode;
@@ -25,7 +25,7 @@ fn create_shortcut(smoke: bool, shortcut_path: &str) -> Result<(), String> {
     };
     let launcher_w = sibling_file(launcher_name)
         .map_err(|e| format!("failed to locate {launcher_name}: error {e}"))?;
-    let launcher_str = wide_slice_to_string(&launcher_w);
+    let launcher_str = from_wide_slice(&launcher_w);
     let working_dir = launcher_str
         .rfind('\\')
         .map(|pos| &launcher_str[..pos])
@@ -37,7 +37,7 @@ fn create_shortcut(smoke: bool, shortcut_path: &str) -> Result<(), String> {
         let gears_w = sibling_file("wglgears.exe")
             .or_else(|_| sibling_file("wglgears64.exe"))
             .map_err(|e| format!("failed to locate wglgears executable: error {e}"))?;
-        format!("--maximize {} -info", quote_argument(&wide_slice_to_string(&gears_w)))
+        format!("--maximize {} -info", quote_argument(&from_wide_slice(&gears_w)))
     };
 
     let hr_init = unsafe { sys::CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) };

@@ -2,10 +2,10 @@
 //! Purpose: Produce a standalone executable from the same verified package snapshot.
 //! Created: 2026-10-25
 //! Architecture: The unchanged native backend reads a bounded, hashed executable overlay.
-use crate::{relative, snapshot, SETUP_NAME};
+use crate::{snapshot, SETUP_NAME};
 use anyhow::{ensure, Context, Result};
 use lightning_protocol::{
-    bundle::{BundleTrailer, MAX_BUNDLE_BYTES, MAX_ENTRIES},
+    bundle::{is_safe_package_relative_path, BundleTrailer, MAX_BUNDLE_BYTES, MAX_ENTRIES},
     sha256,
 };
 use std::{
@@ -57,7 +57,7 @@ pub fn prepare_executable(
     for path in paths {
         let name = path.to_str().context("Bundle path is not UTF-8")?;
         ensure!(
-            relative(name) && seen.insert(name.to_ascii_lowercase()),
+            is_safe_package_relative_path(name) && seen.insert(name.to_ascii_lowercase()),
             "Unsafe or duplicate bundle path"
         );
         let source = staging.path().join(&path);
