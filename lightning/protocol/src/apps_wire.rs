@@ -8,8 +8,13 @@ use std::io::{self, Read, Write};
 pub const OPERATION: u8 = 5;
 pub const MAX_WINDOWS: usize = 32;
 pub const MAX_SHARED: usize = 4;
-pub const MAX_WIDTH: u32 = 1280;
-pub const MAX_HEIGHT: u32 = 720;
+pub const MAX_WIDTH: u32 = 4096;
+pub const MAX_HEIGHT: u32 = 2160;
+
+/// WinUI popup surfaces can carry a title just like a normal top-level window.
+pub fn popup_title(title: &str) -> bool {
+    title.eq_ignore_ascii_case("PopupHost")
+}
 pub const MAX_INPUT: usize = 128;
 pub const MAX_TEXT: usize = 2048;
 pub const TICK_MS: u64 = 100;
@@ -139,7 +144,7 @@ pub fn pixel_bytes(width: u32, height: u32) -> io::Result<usize> {
     Ok(width as usize * height as usize * 3)
 }
 
-/// Run lengths cannot exceed the declared pixel count; expansion is at most 720p.
+/// Run lengths cannot exceed the declared pixel count; expansion is bounded to one 4096 x 2160 RGB frame.
 pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
     let id = identity(reader)?;
     let width = number(reader)?;
@@ -197,7 +202,7 @@ pub fn valid_input(input: &Input) -> bool {
         TEXT => char::from_u32(input.a).is_some(),
         RELEASE => true,
         WHEEL => input.a <= 1 && (1..=10).contains(&input.b),
-        RESIZE => (100..=4096).contains(&input.a) && (100..=2160).contains(&input.b),
+        RESIZE => (100..=MAX_WIDTH).contains(&input.a) && (100..=MAX_HEIGHT).contains(&input.b),
         _ => false,
     }
 }

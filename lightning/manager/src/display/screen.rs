@@ -20,7 +20,7 @@ use hextk::{
     gdk_event::{GdkEventMask, GdkEventPayload, GdkEventPoint, GdkEventType, GdkScrollDirection},
     geometry::PixelRect,
     surface::RgbaPixel,
-    widget::WidgetDrawContext,
+    widget::{WidgetDrawContext, WidgetState},
     widget_box::WidgetBox,
     DmabufFrame, DmabufSurface, GdkRectangle,
 };
@@ -133,23 +133,61 @@ impl Screen {
         self.0.slot.clone()
     }
 
-    pub fn fit_panel(&self, panel: &widgets::Panel) -> UiResult {
+    pub fn fit_panel(&self, panel: &widgets::Panel, footer: &WidgetBox) -> UiResult {
         let frame = panel.widget();
+        let row = footer.widget();
         let weak = Rc::downgrade(&self.0);
         self.0.slot.widget().connect_size_allocate(move |area| {
             if let Some(inner) = weak.upgrade() {
-                report(
-                    frame
-                        .size_allocate(Screen(inner).frame(*area))
-                        .map_err(Into::into),
-                );
+                report(Screen(inner).allocate(*area, &frame, &row));
             }
         })?;
         Ok(())
     }
 
+    pub fn available(&self, mut slot: GdkRectangle) -> GdkRectangle {
+        if !self.0.fullscreen.get() {
+            slot.height = (slot.height - super::footer::HEIGHT - super::footer::GAP).max(0);
+        }
+        slot
+    }
+
     pub fn frame(&self, slot: GdkRectangle) -> GdkRectangle {
-        frame_bounds(slot, self.0.placed.get(), self.scale())
+        let mut frame = frame_bounds(self.available(slot), self.0.placed.get(), self.scale());
+        // Pin the live image to the toolbar. Center only in fullscreen.
+        if !self.0.fullscreen.get() {
+            frame.y = slot.y;
+        }
+        frame
+    }
+
+    pub fn allocate(&self, slot: GdkRectangle, panel: &WidgetState, row: &WidgetState) -> UiResult {
+        let frame = self.frame(slot);
+        if frame.width <= 0 || frame.height <= 0 {
+            return Ok(());
+        }
+        let mut changed = false;
+        if panel.allocation() != frame {
+            panel.size_allocate(frame)?;
+            changed = true;
+        }
+        if !self.0.fullscreen.get() {
+            let width = frame.width.max(150).min(slot.width);
+            let footer = GdkRectangle {
+                x: (frame.x + frame.width - width).max(slot.x),
+                y: frame.y + frame.height + super::footer::GAP,
+                width,
+                height: super::footer::HEIGHT,
+            };
+            if row.allocation() != footer {
+                row.size_allocate(footer)?;
+                changed = true;
+            }
+        }
+        if changed {
+            self.0.slot.widget().queue_draw()?;
+        }
+        Ok(())
     }
 
     pub fn area(&self) -> DmabufSurface {
@@ -189,7 +227,7 @@ impl Screen {
     /// Always measure the available space, never feed a fitted size back to QEMU.
     fn measure(&self) -> Target {
         let widget = self.0.slot.widget();
-        let area = widget.allocation();
+        let area = self.available(widget.allocation());
         let (above, below) = self.scale();
         let physical = |value: i32| value.max(0) as u32 * above / below;
         // The window rounds edges, not sizes. Matching it keeps a guest of this size sharp.
@@ -852,6 +890,39 @@ mod release_tests {
     }
 
     #[test]
+    fn windowed_frame_and_footer_stay_inside_the_slot() -> UiResult {
+        let s = Screen::new()?;
+        let pane = widgets::column(0);
+        let panel = pane.widget();
+        let row = widgets::row(8);
+        let footer = row.widget();
+        panel.show()?;
+        footer.show()?;
+        for (width, height) in [(1590, 1250), (1590, 887), (640, 490), (720, 818)] {
+            let slot = GdkRectangle {x: 443, y: 201, width, height};
+            let area = s.available(slot);
+            for (w,h) in [(1920,1080), (640,480), (2560,720), (720,400)] {
+                s.0.placed.set(picture::place(w, h, Target {
+                    width: area.width as u32, height: area.height as u32,
+                    step: 1, ..Target::default()
+                }));
+                s.allocate(slot, &panel, &footer)?;
+                let frame = panel.allocation();
+                let row = footer.allocation();
+                assert_eq!(frame.y, slot.y);
+                assert_eq!(row.x + row.width, frame.x + frame.width);
+                assert_eq!(row.y, frame.y + frame.height + 12);
+                assert!(row.y + row.height <= slot.y + slot.height);
+                assert!((frame.width * h as i32 - frame.height * w as i32).abs() <= w as i32);
+            }
+        }
+        s.0.fullscreen.set(true);
+        let slot = GdkRectangle { x: 0, y: 0, width: 1920, height: 1080 };
+        assert_eq!(s.available(slot), slot);
+        Ok(())
+    }
+
+    #[test]
     fn fitted_frame_tracks_resolution_and_scale_without_moving_its_input_origin() {
         let slot = GdkRectangle {
             x: 205,
@@ -860,7 +931,7 @@ mod release_tests {
             height: 556,
         };
         let s = Screen::new().unwrap();
-        assert_eq!(s.frame(slot), slot);
+        assert_eq!(s.frame(slot), s.available(slot));
         for (width, height) in [
             (1920, 1080),
             (720, 400),

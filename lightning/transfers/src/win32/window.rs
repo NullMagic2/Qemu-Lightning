@@ -378,6 +378,34 @@ pub fn find_window_ex(parent: Hwnd, class: &str) -> Option<Hwnd> {
     (!raw.is_null()).then(|| Hwnd::from_raw(raw))
 }
 
+pub fn window_style(window: Hwnd) -> u32 {
+    unsafe { ffi::GetWindowLongPtrW(window.as_raw(), -16) as u32 }
+}
+
+pub fn thread_id(window: Hwnd) -> u32 {
+    unsafe { ffi::GetWindowThreadProcessId(window.as_raw(), ptr::null_mut()) }
+}
+
+/// DWM reports the caption buttons in window-relative coordinates. A WinUI
+/// client can extend under these even when PW_CLIENTONLY was requested.
+pub fn caption_bounds(window: Hwnd) -> Option<Rect> {
+    const DWMWA_CAPTION_BUTTON_BOUNDS: u32 = 5;
+    let mut bounds = Rect::default();
+    let hr = unsafe { ffi::DwmGetWindowAttribute(window.as_raw(), DWMWA_CAPTION_BUTTON_BOUNDS,
+        ptr::addr_of_mut!(bounds).cast(), mem::size_of::<Rect>() as u32) };
+    (hr >= 0 && bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
+}
+
+/// An extended client can cover the caption even when DWM has no bounds.
+pub fn caption_metrics(window: Hwnd) -> (i32, i32) {
+    const SM_CYCAPTION: i32 = 4;
+    const SM_CYSIZEFRAME: i32 = 33;
+    const SM_CXPADDEDBORDER: i32 = 92;
+    let dpi = unsafe { ffi::GetDpiForWindow(window.as_raw()) };
+    let metric = |index| unsafe { ffi::GetSystemMetricsForDpi(index, dpi) };
+    (metric(SM_CYSIZEFRAME) + metric(SM_CXPADDEDBORDER), metric(SM_CYCAPTION))
+}
+
 pub fn window_thread_process_id(window: Hwnd) -> Option<u32> {
     let mut pid = 0u32;
     if unsafe { ffi::GetWindowThreadProcessId(window.as_raw(), &mut pid) } == 0 {

@@ -536,6 +536,7 @@ impl App {
             state.views.len() == views.len()
                 && state.views.iter().zip(&views).all(|(old, new)| {
                     old.machine == new.machine
+                        && old.muted == new.muted
                         && old.state == new.state
                         && old.details == new.details
                         && old.owned == new.owned

@@ -3,7 +3,6 @@
 use super::{widgets, App, Instant, Shell, Tab, UiResult};
 use std::time::Duration;
 use crate::{
-    i18n::tr,
     start::{work_area, SMALLEST},
 };
 use hextk::GdkRectangle;
@@ -94,16 +93,10 @@ impl Geometry {
 
 impl Shell {
     pub fn tick(&self, app: &App) -> UiResult {
-        let progress = lightning_protocol::progress::current()
-            .map(|value| format!("{}  ·  {value}", tr("Copying files")))
-            .unwrap_or_default();
-        if progress != *self.progress_text.borrow() {
-            self.progress.set_text(&progress)?;
-            self.progress_text.replace(progress);
-        }
+        app.display().update_progress()?;
         let window = app.window();
         let outer = window.widget().allocation();
-        let slot = self.shown[0].allocation();
+        let slot = app.display().available(self.shown[0].allocation());
         let live = app
             .read(|s| s.tab == Tab::Display && !s.expanded)
             .then(|| app.display().geometry())
@@ -167,12 +160,23 @@ impl Shell {
                     && !window.is_maximized()
                     && !window.is_fullscreen()
                 {
-                    widgets::report(
-                        native
-                            .resize(width.into(), height.into())
-                            .await
-                            .map_err(Into::into),
-                    );
+                    if let Err(error) = native.resize(width.into(), height.into()).await {
+                        widgets::report(Err(error.into()));
+                        return;
+                    }
+                    // Wayland can resize the surface without sending a configure
+                    // back to the client. Never paint a stale, larger widget tree
+                    // into the new buffer, or override a competing compositor resize.
+                    if let Ok((w, h)) = native.get_size().await {
+                        if (w.round() as i32, h.round() as i32) == (width, height)
+                            && window.widget().allocation() == outer
+                            && !window.is_fullscreen() && !window.is_maximized()
+                        {
+                            let next = GdkRectangle { width, height, ..outer };
+                            widgets::report(window.widget().size_allocate(next).map_err(Into::into));
+                            widgets::report(window.widget().queue_draw().map_err(Into::into));
+                        }
+                    }
                 }
             });
         }

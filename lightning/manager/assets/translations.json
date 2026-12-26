@@ -1,4 +1,9 @@
 {
+  "Preparing files": ["Preparando arquivos", "Προετοιμασία αρχείων", "Preparando archivos"],
+  "Finishing in Windows": ["Concluindo no Windows", "Ολοκλήρωση στα Windows", "Finalizando en Windows"],
+  "Waiting for Windows": ["Aguardando o Windows", "Αναμονή για Windows", "Esperando a Windows"],
+  "Transfer interrupted": ["Transferência interrompida", "Η μεταφορά διακόπηκε", "Transferencia interrumpida"],
+  "Windows could not place the files": ["O Windows não conseguiu salvar os arquivos", "Αδυναμία αποθήκευσης στα Windows", "Windows no pudo guardar los archivos"],
   "Copying files": ["Copiando arquivos", "Αντιγραφή αρχείων", "Copiando archivos"],
   "Output device": [
     "Saída de áudio",

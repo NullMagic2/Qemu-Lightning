@@ -11,6 +11,7 @@ pub mod engine;
 mod files;
 pub mod picture;
 mod screen;
+mod footer;
 pub mod sound;
 pub mod viewer;
 pub mod vnc;
@@ -55,6 +56,7 @@ pub struct Display(Rc<Inner>);
 
 struct Inner {
     panel: Panel,
+    footer: footer::Footer,
     screen: Screen,
     notice: Panel,
     message: WidgetBox,
@@ -107,9 +109,12 @@ impl Display {
         let panel = widgets::panel(layers, "ql-screen")?;
         let slot = screen.slot();
         widgets::grow(&slot, panel.clone())?;
-        screen.fit_panel(&panel)?;
+        let footer = footer::Footer::new()?;
+        widgets::add(&slot, footer.row.clone())?;
+        screen.fit_panel(&panel, &footer.row)?;
         Ok(Self(Rc::new(Inner {
             panel,
+            footer,
             screen,
             notice,
             message,
@@ -134,6 +139,7 @@ impl Display {
 
     /// Connect the widgets once the application exists.
     pub fn attach(&self, app: &App) -> UiResult {
+        self.0.footer.attach(app)?;
         *self.0.app.borrow_mut() = Some(app.clone());
         let handle = app.clone();
         self.0.expand.connect_clicked(move |_| {
@@ -240,12 +246,15 @@ impl Display {
     // panel, its overlays and the drop surface together and erase old edges.
     fn fit_frame(&self) {
         let slot = self.0.screen.slot().widget();
-        let panel = self.0.panel.widget();
-        let frame = self.0.screen.frame(slot.allocation());
-        if frame.width > 0 && frame.height > 0 && frame != panel.allocation() {
-            report(panel.size_allocate(frame).map_err(Into::into));
-            report(slot.queue_draw().map_err(Into::into));
-        }
+        report(self.0.screen.allocate(slot.allocation(), &self.0.panel.widget(), &self.0.footer.row.widget()));
+    }
+
+    pub fn available(&self, slot: hextk::GdkRectangle) -> hextk::GdkRectangle {
+        self.0.screen.available(slot)
+    }
+
+    pub fn update_progress(&self) -> UiResult {
+        self.0.footer.update_progress()
     }
 
     pub fn failed(&self, id: Uuid, message: &str) {
@@ -336,10 +345,10 @@ impl Display {
         }
     }
 
-    /// The windowed button stays visible. Leaving fullscreen also invalidates
+    /// The overlay is fullscreen-only. Leaving fullscreen also invalidates
     /// any pending timeout for the restore button.
     fn reveal_expand(&self) {
-        report(widgets::set_shown(&self.0.expand.widget(), true));
+        report(widgets::set_shown(&self.0.expand.widget(), self.0.expanded.get()));
         let epoch = self.0.expand_epoch.get().wrapping_add(1);
         self.0.expand_epoch.set(epoch);
         if !self.0.expanded.get() {
@@ -396,8 +405,8 @@ impl Display {
         if let Some(paths) = outbox.files {
             files::offer(self, paths);
         }
-        if outbox.sound {
-            self.0.sound.set(true);
+        if outbox.sound && !self.0.sound.replace(true) {
+            self.render_later();
         }
         if let Some(reason) = outbox.ended {
             self.release_input();
@@ -437,6 +446,7 @@ impl Display {
 
     pub fn set_muted(&self, muted: bool) {
         self.0.muted.set(muted);
+        self.render_later();
 
         if let Some(engine) = self.0.engine.borrow().as_ref() {
             engine.set_muted(muted);
@@ -476,6 +486,10 @@ impl Display {
         let problem = self.0.problem.borrow().clone();
         let machine = app.read(|state| state.current().map(|view| view.machine.name.clone()));
         let shortcut = crate::shortcut::current().label();
+        self.0.footer.render(app, expanded, &shortcut)?;
+        if !expanded {
+            widgets::set_shown(&self.0.expand.widget(), false)?;
+        }
         let key = format!("{power:?}{expanded}{live}{detached}{problem:?}{machine:?}{shortcut}");
 
         if self.0.expanded.replace(expanded) != expanded {
@@ -486,6 +500,7 @@ impl Display {
             };
             widgets::set_icon(&self.0.expand, glyph, EXPAND_ICON, Ink::Accent)?;
             self.expand(app, expanded)?;
+            self.fit_frame();
             self.reveal_expand();
         }
         if self.0.key.replace(key.clone()) == key {
@@ -602,12 +617,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_idle_fullscreen_restore_button_can_hide() -> UiResult {
+    fn overlay_only_appears_in_fullscreen() -> UiResult {
         let display = Display::new(drag::Registry::default())?;
         let button = display.0.expand.widget();
         display.reveal_expand();
         display.hide_idle_restore(display.0.expand_epoch.get());
-        assert!(button.is_visible());
+        assert!(!button.is_visible());
 
         display.0.expanded.set(true);
         display.reveal_expand();
@@ -622,7 +637,7 @@ mod tests {
         display.0.expanded.set(false);
         display.reveal_expand();
         display.hide_idle_restore(fullscreen);
-        assert!(button.is_visible());
+        assert!(!button.is_visible());
         Ok(())
     }
 }

@@ -253,6 +253,11 @@ extern "system" {
     pub fn GlobalFree(memory: Handle) -> Handle;
 }
 
+#[link(name = "dwmapi")]
+extern "system" {
+    pub fn DwmGetWindowAttribute(window: Handle, attr: u32, value: Handle, size: u32) -> Hr;
+}
+
 #[link(name = "user32")]
 extern "system" {
     pub fn RegisterClassW(class: *const WindowClassW) -> u16;
@@ -332,6 +337,8 @@ extern "system" {
     pub fn GetCursorPos(point: *mut Point) -> i32;
     pub fn SetCursorPos(x: i32, y: i32) -> i32;
     pub fn GetSystemMetrics(index: i32) -> i32;
+    pub fn GetDpiForWindow(window: Handle) -> u32;
+    pub fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
     pub fn GetAsyncKeyState(key: i32) -> i16;
     pub fn SendInput(count: u32, input: *const InputEvent, size: i32) -> u32;
     pub fn SetThreadDpiAwarenessContext(context: Handle) -> Handle;

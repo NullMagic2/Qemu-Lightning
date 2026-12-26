@@ -363,3 +363,66 @@ fn windows_folder_batch() {
     assert!(result.success());
     assert_eq!(fs::read_dir(root.path().join("guest/Clipboard")).unwrap().count(),1);
 }
+
+#[test]
+#[ignore = "Requires Wine, QL_WINDOWS_TEST, and 8 GiB of temporary space"]
+fn windows_folder_resume() {
+    use std::io::{Seek, SeekFrom};
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("selection");
+    fs::create_dir_all(folder.join("empty")).unwrap();
+    let source = folder.join("large");
+    let mut file = fs::File::create(&source).unwrap();
+    for i in 0..3720u64 {
+        file.seek(SeekFrom::Start(i * 1024 * 1024)).unwrap();
+        file.write_all(&i.to_le_bytes()).unwrap();
+    }
+    file.set_len(3720 * 1024 * 1024).unwrap();
+    drop(file);
+    let bridge = Bridge::open_with_backends(root.path().join("bridge"), Arc::new(NullPhotoDecoder),
+        Arc::new(InMemoryClipboard::with_epoch(TEST_EPOCH))).unwrap();
+    let inbox = super::inbox::Inbox::queue_only(bridge.root().to_owned()).unwrap();
+    let (id, _) = inbox.queue_tree_item(&folder).unwrap();
+    fs::write(root.path().join("fixture.id"), &id).unwrap();
+    // Proxy cuts the actual TCP stream, including once inside the first
+    // header, once in the data and again at 2291.7 MiB (61%).
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let host = bridge.port();
+    fs::write(root.path().join("fixture.conf"),format!("127.0.0.1:{port}\n{}\n",bridge.token())).unwrap();
+    let relay = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let mut cursor = 0;
+        for end in [13u64, 2097169, 2403021620, u64::MAX] {
+            let mut guest = proxy.accept().unwrap().0;
+            let mut server = TcpStream::connect(("127.0.0.1", host)).unwrap();
+            let mut from = guest.try_clone().unwrap();
+            let mut to = server.try_clone().unwrap();
+            let reverse = std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut to);
+                let _ = to.shutdown(std::net::Shutdown::Write);
+            });
+            if end == u64::MAX {
+                std::io::copy(&mut server, &mut guest).unwrap();
+            } else {
+                // Operation acceptance, snapshot acceptance, payload size.
+                let n = 10 + end - cursor;
+                assert_eq!(std::io::copy(&mut server.take(n), &mut guest).unwrap(), n);
+                guest.flush().unwrap();
+                guest.shutdown(std::net::Shutdown::Both).unwrap();
+                eprintln!("Interrupted at {end} bytes");
+                cursor = end;
+            }
+            reverse.join().unwrap();
+        }
+    });
+    let result = std::process::Command::new("wine")
+        .arg(std::env::var_os("QL_WINDOWS_TEST").unwrap())
+        .args(["--ignored","--exact","range::tests::resume_fixture","--nocapture"])
+        .current_dir(root.path()).status().unwrap();
+    assert!(result.success());
+    relay.join().unwrap();
+    assert!(root.path().join("guest/selection/empty").is_dir());
+    assert!(std::process::Command::new("cmp").arg(&source)
+        .arg(root.path().join("guest/selection/large")).status().unwrap().success());
+}

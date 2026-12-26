@@ -12,8 +12,8 @@ use std::{
     time::Duration,
 };
 
-const FIXTURE_WIDTH: i32 = 160;
-const FIXTURE_HEIGHT: i32 = 100;
+const FIXTURE_WIDTH: i32 = 1480;
+const FIXTURE_HEIGHT: i32 = 860;
 const CAPTURE_DEADLINE: Duration = Duration::from_secs(2);
 
 #[test]
@@ -56,20 +56,59 @@ fn native_capture_roundtrip_and_worker_restart() {
         w32::update_window(hwnd);
         w32::update_window(child);
 
-        send.send(hwnd.as_u64()).unwrap();
+        let at = w32::client_to_screen(hwnd, w32::Point::default()).unwrap();
+        const SS_GRAYRECT: u32 = 5;
+        let popup = w32::create_window(
+            w32::WS_EX_NOACTIVATE,
+            "STATIC",
+            "PopupHost",
+            w32::WS_POPUP | w32::WS_VISIBLE | SS_GRAYRECT,
+            at.x + 32,
+            at.y + 80,
+            100,
+            60,
+            hwnd,
+            0,
+        )
+        .unwrap();
+        w32::update_window(popup);
+        send.send((hwnd.as_u64(), popup.as_u64())).unwrap();
         w32::run_message_loop();
     });
-    let id = recv.recv_timeout(CAPTURE_DEADLINE).unwrap();
+    let (id, popup) = recv.recv_timeout(CAPTURE_DEADLINE).unwrap();
     let enabled = AtomicBool::new(true);
     let mut capture = capture_worker::Capture::default();
     let first = capture.frame(id, &enabled).unwrap().unwrap();
-    assert!(first.width > 0 && first.height > 0);
+    eprintln!("Captured {} x {} client", first.width, first.height);
+    assert!(first.width > 1280 && first.height > 720);
+    let rect = w32::client_rect(Hwnd::from_u64(id)).unwrap();
+    assert_eq!(
+        (first.width, first.height),
+        (rect.right as u32, rect.bottom as u32)
+    );
+    assert!(capture.frame(popup, &enabled).unwrap().is_none());
+    let norm = |v: u32, size: u32| (v * 65535).div_ceil(size - 1);
+    apps_guest::point_at(id, norm(58, first.width), norm(100, first.height));
+    let cursor = w32::cursor_pos().unwrap();
+    let menu_origin = w32::client_to_screen(Hwnd::from_u64(popup), w32::Point::default()).unwrap();
+    assert_eq!(
+        (cursor.x - menu_origin.x, cursor.y - menu_origin.y),
+        (26, 20)
+    );
+    w32::show_window(Hwnd::from_u64(popup), w32::SW_HIDE);
     assert_eq!(
         first.rgb.len(),
         first.width as usize * first.height as usize * 3
     );
     let next = capture.frame(id, &enabled).unwrap().unwrap();
     assert_eq!((next.width, next.height), (first.width, first.height));
+    let i = (100 * first.width as usize + 58) * 3;
+    assert_ne!(
+        &first.rgb[i..i + 3],
+        &next.rgb[i..i + 3],
+        "owned popup was not composited"
+    );
+    assert_eq!(&first.rgb[i + 600..i + 603], &next.rgb[i + 600..i + 603]);
     enabled.store(false, std::sync::atomic::Ordering::Release);
     assert!(capture.frame(id, &enabled).unwrap().is_none());
     enabled.store(true, std::sync::atomic::Ordering::Release);

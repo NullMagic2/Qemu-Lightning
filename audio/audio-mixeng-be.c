@@ -21,6 +21,7 @@
 #include "qemu/module.h"
 #include "qemu/help_option.h"
 #include "qom/object.h"
+#include "qemu/atomic.h"
 #include "system/system.h"
 #include "system/replay.h"
 #include "system/runstate.h"
@@ -499,6 +500,19 @@ static void audio_pcm_sw_resample_out(SWVoiceOut *sw,
  * VNC captures the already mixed frames. Never scale microphone samples. */
 static struct mixeng_volume lightning_gain;
 static bool lightning_attenuate;
+/* One QEMU process per guest. Only silence playback, leaving input and
+ * the guest's volume controls (including the configured gain) intact. */
+static bool lightning_muted;
+
+static bool lightning_get_muted(Object *obj, Error **errp)
+{
+    return qatomic_read(&lightning_muted);
+}
+
+static void lightning_set_muted(Object *obj, bool muted, Error **errp)
+{
+    qatomic_set(&lightning_muted, muted);
+}
 
 static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
 {
@@ -537,7 +551,11 @@ static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
             mixeng_volume(sw->resample_buf.buffer + sw->resample_buf.pos,
                           frames_in_max - sw->resample_buf.pos, &sw->vol);
         }
-        if (lightning_attenuate) {
+        if (qatomic_read(&lightning_muted)) {
+            memset(sw->resample_buf.buffer + sw->resample_buf.pos, 0,
+                   (frames_in_max - sw->resample_buf.pos) *
+                   sizeof(*sw->resample_buf.buffer));
+        } else if (lightning_attenuate) {
             mixeng_volume(sw->resample_buf.buffer + sw->resample_buf.pos,
                           frames_in_max - sw->resample_buf.pos, &lightning_gain);
         }
@@ -1370,6 +1388,10 @@ static bool audio_mixeng_backend_realize(AudioBackend *abe,
     AudioMixengBackend *be = AUDIO_MIXENG_BACKEND(abe);
     AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_GET_CLASS(be);
 
+    if (!object_property_find(object_get_root(), "x-lightning-muted")) {
+        object_property_add_bool(object_get_root(), "x-lightning-muted",
+                                 lightning_get_muted, lightning_set_muted);
+    }
     be->dev = dev;
     if (!k->get_buffer_in) {
         k->get_buffer_in = audio_generic_get_buffer_in;

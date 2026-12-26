@@ -9,6 +9,7 @@ use crate::{
 
 fn view(name: &str, state: &str) -> View {
     View {
+        muted: None,
         machine: Machine::new(name.into()),
         state: state.into(),
         details: String::new(),

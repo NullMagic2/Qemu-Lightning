@@ -118,7 +118,9 @@ pub fn serve(stream: &mut TcpStream, state: &Arc<Mutex<State>>) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     stream.write_all(&[crate::transfers::wire::SUCCESS])?;
-    let windows = wire::read_windows(stream)?;
+    // Older helpers can still advertise a transient as a titled app.
+    let mut windows = wire::read_windows(stream)?;
+    windows.retain(|window| !wire::popup_title(&window.title));
     let (selected, inputs) = {
         let mut state = state
             .lock()
@@ -140,11 +142,13 @@ pub fn serve(stream: &mut TcpStream, state: &Arc<Mutex<State>>) -> Result<()> {
         wire::put_identity(stream, *id)?;
     }
     wire::write_inputs(stream, &inputs)?;
-    let count = wire::count(stream, wire::MAX_SHARED)?;
+    // RLE has small fields. Never issue a socket syscall per run.
+    let mut reader = std::io::BufReader::with_capacity(256 * 1024, stream);
+    let count = wire::count(&mut reader, wire::MAX_SHARED)?;
     let mut frames = Vec::new();
 
     for _ in 0..count {
-        let frame = wire::read_frame(stream)?;
+        let frame = wire::read_frame(&mut reader)?;
         ensure!(
             selected.contains(&frame.id) && !frames.iter().any(|f: &wire::Frame| f.id == frame.id),
             "Unrequested application frame"
@@ -186,7 +190,9 @@ mod tests {
         assert!(wire::read_frame(&mut Cursor::new(truncated)).is_err());
         bytes[16..20].copy_from_slice(&5u32.to_le_bytes());
         assert!(wire::read_frame(&mut Cursor::new(bytes)).is_err());
-        assert!(wire::pixel_bytes(1281, 720).is_err());
+        assert_eq!(wire::pixel_bytes(3840, 2160).unwrap(), 3840 * 2160 * 3);
+        assert!(wire::pixel_bytes(4097, 720).is_err());
+        assert!(wire::pixel_bytes(1280, 2161).is_err());
         assert!(wire::pixel_bytes(0, 2).is_err());
         assert!(!wire::valid_input(&wire::Input {
             id: 7,
@@ -210,6 +216,10 @@ mod tests {
                 id: 7,
                 application: "C:\\App.exe".into(),
                 title: "Test app".into(),
+            }, wire::AppWindow {
+                id: 8,
+                application: "C:\\App.exe".into(),
+                title: "PopupHost".into(),
             }],
         )
         .unwrap();

@@ -41,6 +41,9 @@ fn windows() -> Vec<wire::AppWindow> {
         let Some(title) = window::window_text(hwnd) else {
             return true;
         };
+        if popup(hwnd, &title) {
+            return true;
+        }
         let Some(pid) = window::window_thread_process_id(hwnd) else {
             return true;
         };
@@ -61,46 +64,129 @@ fn windows() -> Vec<wire::AppWindow> {
     list
 }
 
+fn popup(hwnd: Hwnd, title: &str) -> bool {
+    let class = window::window_class_name(hwnd).unwrap_or_default();
+    super::app_capture::popup(&class, title, window::window_style(hwnd))
+}
+
+fn belongs_to(hwnd: Hwnd, menu: Hwnd) -> bool {
+    const GA_ROOTOWNER: u32 = 3;
+    let Some(pid) = window::window_thread_process_id(hwnd) else {
+        return false;
+    };
+    if hwnd == menu || window::window_thread_process_id(menu) != Some(pid) {
+        return false;
+    }
+    let owner = window::ancestor(menu, GA_ROOTOWNER);
+    owner == hwnd
+        || (owner == menu
+            && window::foreground_window() == hwnd
+            && window::thread_id(hwnd) == window::thread_id(menu))
+}
+
+fn content(hwnd: Hwnd) -> Option<window::Rect> {
+    let mut rect = window::client_rect(hwnd)?;
+    if let (Some(outer), Some(origin)) = (
+        window::window_rect(hwnd),
+        window::client_to_screen(hwnd, window::Point::default()),
+    ) {
+        let inset = origin.y - outer.top;
+        const WS_CAPTION: u32 = 0x00c0_0000;
+        let bottom = if let Some(buttons) = window::caption_bounds(hwnd) {
+            buttons.bottom
+        } else if window::window_style(hwnd) & WS_CAPTION == WS_CAPTION {
+            let (border, caption) = window::caption_metrics(hwnd);
+            if inset > border {
+                return Some(rect);
+            }
+            border + caption
+        } else {
+            return Some(rect);
+        };
+        rect.top = super::app_capture::caption_overlap(bottom, inset, rect.bottom);
+    }
+    Some(rect)
+}
+
+fn paint(hwnd: Hwnd, width: i32, height: i32) -> Option<DibSurface> {
+    if !(1..=wire::MAX_WIDTH as i32).contains(&width)
+        || !(1..=wire::MAX_HEIGHT as i32 + 256).contains(&height)
+    {
+        return None;
+    }
+    let mut surface = DibSurface::new(hwnd, width, height).ok()?;
+    super::app_capture::render(|flags| {
+        surface
+            .print_window(hwnd, flags)
+            .then(|| surface.bgra_pixels().iter().any(|&byte| byte != 0))
+    })
+    .then_some(surface)
+}
+
+/// Enumerate topmost first, paint back to front. Only render menus belonging
+/// to this shared client. No screenshot of the desktop or unrelated windows.
+fn menus(hwnd: Hwnd, top: i32, frame: &mut wire::Frame) {
+    let Some(origin) = window::client_to_screen(hwnd, window::Point::default()) else {
+        return;
+    };
+    let mut overlays = Vec::new();
+    window::enum_top_level_windows(|other| {
+        if other == hwnd {
+            return false;
+        }
+        if window::is_window_visible(other)
+            && !window::is_iconic(other)
+            && !window::is_hung_app_window(other)
+            && belongs_to(hwnd, other)
+            && popup(other, &window::window_text(other).unwrap_or_default())
+        {
+            overlays.push(other);
+        }
+        overlays.len() < 12
+    });
+    for menu in overlays.into_iter().rev() {
+        let Some(rect) = window::client_rect(menu) else {
+            continue;
+        };
+        let Some(at) = window::client_to_screen(menu, window::Point::default()) else {
+            continue;
+        };
+        let Some(surface) = paint(menu, rect.right, rect.bottom) else {
+            continue;
+        };
+        if !belongs_to(hwnd, menu) {
+            continue;
+        }
+        super::app_capture::overlay(
+            frame,
+            surface.bgra_pixels(),
+            rect.right as usize,
+            at.x - origin.x,
+            at.y - origin.y - top,
+        );
+    }
+}
+
 fn capture(id: u64) -> io::Result<wire::Frame> {
     let hwnd = Hwnd::from_u64(id);
-    let rect = window::client_rect(hwnd).ok_or_else(wire::invalid)?;
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-
-    if !(1..=4096).contains(&width) || !(1..=2160).contains(&height) {
-        return Err(wire::invalid());
+    let rect = content(hwnd).ok_or_else(wire::invalid)?;
+    let width = rect.right as u32;
+    let height = (rect.bottom - rect.top) as u32;
+    let size = wire::pixel_bytes(width, height)?;
+    let surface = paint(hwnd, rect.right, rect.bottom).ok_or_else(wire::invalid)?;
+    let pixels = &surface.bgra_pixels()[rect.top as usize * width as usize * 4..];
+    let mut rgb = Vec::with_capacity(size);
+    for p in pixels.chunks_exact(4) {
+        rgb.extend_from_slice(&[p[2], p[1], p[0]]);
     }
-    let mut surface = DibSurface::new(hwnd, width, height).map_err(|_| wire::invalid())?;
-    // Only the disposable worker calls PrintWindow; the supervisor kills a stalled worker.
-    // Ask DWM to include composited content. Even on fallback, capture
-    // only this client, never the desktop or guest-side window decorations.
-    if !super::app_capture::render(|flags| {
-        surface.print_window(hwnd, flags).then(|| surface.bgra_pixels().iter().any(|&byte| byte != 0))
-    }) {
-        return Err(wire::invalid());
-    }
-    let scale = (wire::MAX_WIDTH as f64 / width as f64)
-        .min(wire::MAX_HEIGHT as f64 / height as f64)
-        .min(1.0);
-    let w = (width as f64 * scale).max(1.0) as u32;
-    let h = (height as f64 * scale).max(1.0) as u32;
-    let bytes = surface.bgra_pixels();
-    let mut rgb = Vec::with_capacity(wire::pixel_bytes(w, h)?);
-
-    for y in 0..h {
-        for x in 0..w {
-            let offset = ((y as usize * height as usize / h as usize) * width as usize
-                + x as usize * width as usize / w as usize)
-                * 4;
-            rgb.extend_from_slice(&[bytes[offset + 2], bytes[offset + 1], bytes[offset]]);
-        }
-    }
-    Ok(wire::Frame {
+    let mut frame = wire::Frame {
         id,
-        width: w,
-        height: h,
+        width,
+        height,
         rgb,
-    })
+    };
+    menus(hwnd, rect.top, &mut frame);
+    Ok(frame)
 }
 
 /// Private pipe entry point. It has no host credentials and accepts only window IDs.
@@ -177,6 +263,19 @@ impl Drop for Held {
     }
 }
 
+#[cfg(test)]
+pub(super) fn point_at(id: u64, a: u32, b: u32) {
+    input(
+        &wire::Input {
+            id,
+            kind: wire::POINTER,
+            a,
+            b,
+        },
+        &mut Held::default(),
+    );
+}
+
 fn input(input: &wire::Input, held: &mut Held) {
     if input.kind == wire::RELEASE {
         held.release();
@@ -185,21 +284,27 @@ fn input(input: &wire::Input, held: &mut Held) {
     let hwnd = Hwnd::from_u64(input.id);
 
     if input.kind == wire::RESIZE {
-        if let (Some(outer), Some(client)) = (window::window_rect(hwnd), window::client_rect(hwnd))
-        {
+        if let (Some(outer), Some(client)) = (window::window_rect(hwnd), content(hwnd)) {
             window::set_window_pos(
                 hwnd,
                 false,
                 0,
                 0,
                 input.a as i32 + outer.right - outer.left - client.right,
-                input.b as i32 + outer.bottom - outer.top - client.bottom,
+                input.b as i32 + outer.bottom - outer.top - client.bottom + client.top,
                 0x16,
             );
         }
         return;
     }
-    if window::foreground_window() != hwnd {
+    let foreground = window::foreground_window();
+    if foreground != hwnd
+        && !(belongs_to(hwnd, foreground)
+            && popup(
+                foreground,
+                &window::window_text(foreground).unwrap_or_default(),
+            ))
+    {
         held.release();
         window::set_foreground_window(hwnd);
         if window::foreground_window() != hwnd {
@@ -217,12 +322,15 @@ fn input(input: &wire::Input, held: &mut Held) {
         }
         wire::POINTER => {
             if let (Some(rect), Some(origin)) = (
-                window::client_rect(hwnd),
+                content(hwnd),
                 window::client_to_screen(hwnd, window::Point::default()),
             ) {
                 window::set_cursor_pos(
                     origin.x + (input.a as i64 * (rect.right - 1).max(0) as i64 / 65535) as i32,
-                    origin.y + (input.b as i64 * (rect.bottom - 1).max(0) as i64 / 65535) as i32,
+                    origin.y
+                        + rect.top
+                        + (input.b as i64 * (rect.bottom - rect.top - 1).max(0) as i64 / 65535)
+                            as i32,
                 );
             }
         }

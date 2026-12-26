@@ -22,7 +22,7 @@ const GROUP_GAP: i16 = 20;
 const BUTTON_GAP: i16 = 19;
 const LANGUAGE_GAP: i16 = 9;
 
-pub fn build(app: &App, progress: &Label) -> UiResult<Panel> {
+pub fn build(app: &App) -> UiResult<Panel> {
     let bar = widgets::row(GROUP_GAP);
     let brand = widgets::row(BRAND_GAP);
     let logo = icons::picture(icons::APPLICATION_ICON, LOGO, LOGO)?;
@@ -32,7 +32,7 @@ pub fn build(app: &App, progress: &Label) -> UiResult<Panel> {
     widgets::style(&name, "ql-brand")?;
     widgets::add(&brand, name)?;
     widgets::add(&bar, brand)?;
-    widgets::grow(&bar, progress.clone())?;
+    widgets::grow(&bar, widgets::row(0))?;
 
     let buttons = widgets::row(BUTTON_GAP);
     widgets::center(&buttons)?;

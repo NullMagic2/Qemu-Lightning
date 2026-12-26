@@ -454,6 +454,9 @@ fn default_owned() -> bool {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct View {
+    /// Live mixer state, absent on stopped machines and older emulators.
+    #[serde(default)]
+    pub muted: Option<bool>,
     pub machine: Machine,
     pub state: String,
     pub details: String,
@@ -491,6 +494,7 @@ pub enum Request {
         device: UsbDevice,
         capture: bool,
     },
+    SetMuted { id: Uuid, muted: bool },
     SetNetwork {
         id: Uuid,
         connected: bool,

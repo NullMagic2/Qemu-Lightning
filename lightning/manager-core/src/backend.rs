@@ -164,7 +164,7 @@ impl Backend {
         // Runtime controls and display access only need an atomic snapshot.
         // Start can update guest tools and media, so it still needs preflight.
         match &request {
-            Request::List | Request::Console(_) | Request::Logs(_) | Request::CloseWorkspace { .. }
+            Request::List | Request::SetMuted { .. } | Request::Console(_) | Request::Logs(_) | Request::CloseWorkspace { .. }
             | Request::BeginShutdown(_) | Request::PowerOffWorkspace
             | Request::Action {
                 action: Action::Pause | Action::Resume | Action::Shutdown | Action::Reset | Action::PowerOff,
@@ -262,6 +262,14 @@ impl Backend {
                     }
                     .into(),
                 ))
+            }
+            Request::SetMuted { id, muted } => {
+                let machine = self.machine(id)?;
+                ensure!(machine.audio.output && self.runtime.alive(&machine)?, "Audio unavailable");
+                self.runtime.qmp(&machine)?.execute(
+                    "qom-set", json!({"path":"/","property":"x-lightning-muted","value":muted}),
+                )?;
+                self.handle(Request::List)
             }
             Request::SetNetwork { id, connected } => {
                 let mut machine = self.machine(id)?;
@@ -478,11 +486,20 @@ impl Backend {
                 let mut views = Vec::new();
 
                 for machine in &self.store.catalog.machines {
+                    let mut muted = None;
                     let (state, details) = if self.runtime.alive(machine)? {
                         match self
                             .runtime
                             .qmp(machine)
-                            .and_then(|mut q| q.execute("query-status", json!({})))
+                            .and_then(|mut q| {
+                                let status = q.execute("query-status", json!({}))?;
+                                if machine.audio.output {
+                                    muted = q.execute("qom-get", json!({
+                                        "path":"/", "property":"x-lightning-muted"
+                                    })).ok().and_then(|v| v.as_bool());
+                                }
+                                Ok(status)
+                            })
                         {
                             Ok(status) => (
                                 status["status"].as_str().unwrap_or("unknown").to_string(),
@@ -510,6 +527,7 @@ impl Backend {
                         ("stopped".into(), String::new())
                     };
                     views.push(View {
+                        muted,
                         owned: self.runtime.owns(machine.id),
                         machine: machine.clone(),
                         state,

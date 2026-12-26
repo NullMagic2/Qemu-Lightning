@@ -296,6 +296,13 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
     let mut operation = [0];
     stream.read_exact(&mut operation)?;
     ctx.seen.store(now(), Ordering::Release);
+    let bulk = matches!(operation[0], wire::GET_TREE_RANGE | wire::GET_TREE |
+        wire::CLIPBOARD_GET_BATCH | wire::DRAG_EXPORT_TREE | wire::CLIPBOARD_PUT_FILES);
+    if bulk {
+        let idle = Some(Duration::from_secs(wire::BULK_IDLE_SECONDS));
+        stream.set_read_timeout(idle)?;
+        stream.set_write_timeout(idle)?;
+    }
     let decoder = ctx.decoder.as_ref();
     let result = (|| -> Result<()> {
         match operation[0] {
@@ -336,6 +343,7 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
                     .map_err(|_| anyhow::anyhow!("Upload state unavailable"))?;
                 drag_broker::serve_export_tree(&mut stream, &ctx.inbox, &ctx.drag)?
             }
+            wire::GET_TREE_RANGE => ctx.inbox.serve_range(&mut stream)?,
             wire::GET_TREE => ctx.inbox.serve_get_tree(&mut stream)?,
             wire::LIST => ctx.inbox.serve_list(&mut stream)?,
             wire::GET => ctx.inbox.serve_get(&mut stream)?,
@@ -352,8 +360,20 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
         Ok(())
     })();
 
-    if result.is_err() {
-        let _ = stream.write_all(&[wire::FAILURE]);
+    if let Err(error) = &result {
+        if bulk {
+            eprintln!("File transfer {}: {error:#}", operation[0]);
+            if operation[0] == wire::GET_TREE_RANGE {
+                lightning_protocol::progress::notice("Waiting for Windows");
+            } else {
+                lightning_protocol::progress::notice("Transfer interrupted");
+            }
+        }
+        // A status byte inserted into a partially written payload corrupts
+        // the resume cursor. EOF is the only safe mid-stream error signal.
+        if operation[0] != wire::GET_TREE_RANGE {
+            let _ = stream.write_all(&[wire::FAILURE]);
+        }
     }
     result
 }

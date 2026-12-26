@@ -12,6 +12,8 @@ use lightning_protocol::apps_wire;
 mod bulk_cli;
 #[cfg(any(windows, test))]
 mod download;
+#[cfg(any(windows, test))]
+mod range;
 #[cfg(windows)]
 mod capture_worker;
 #[cfg(windows)]
@@ -57,6 +59,10 @@ impl Client {
             .parse()
             .map_err(|_| wire::fail("Invalid numeric transfer endpoint"))?;
         let mut stream = TcpStream::connect_timeout(&endpoint, timeout)?;
+        let timeout = if matches!(operation, wire::GET_TREE_RANGE | wire::GET_TREE |
+            wire::CLIPBOARD_GET_BATCH | wire::DRAG_EXPORT_TREE | wire::CLIPBOARD_PUT_FILES) {
+            Duration::from_secs(wire::BULK_IDLE_SECONDS)
+        } else { timeout };
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
@@ -120,43 +126,41 @@ impl Client {
         Ok(pending.len())
     }
     #[cfg(windows)]
-    fn receive_drop(&self, ids: &[String]) -> io::Result<()> {
+    fn receive_drop(&self, ids: &[String], place: impl Fn(usize) -> io::Result<()>) -> io::Result<()> {
         let _bridge_receiver = win32::process::receive_guard(&self.address)?;
         let receive = self
             .receive_lock
             .lock()
             .map_err(|_| wire::fail("Download worker unavailable"))?;
-        for id in ids {
+        for (index, id) in ids.iter().enumerate() {
             if !wire::valid_token_id(id) {
                 return Err(wire::fail("Invalid file identity"));
             }
             let destination = self.downloads.join(id);
             if !destination.exists() {
-                let mut stream = self.connect(wire::GET_TREE)?;
-                wire::text_write(&mut stream, id)?;
-                if wire::check_status(&mut stream).is_err() {
-                    drop(receive);
-                    return self.receive().map(|_| ());
-                }
-                fs::create_dir_all(&self.downloads)?;
+                let mut reader = match range::TreeReader::open(self, id)? {
+                    Some(reader) => reader,
+                    None => {
+                        drop(receive);
+                        self.receive()?;
+                        return ids.iter().enumerate().try_for_each(|(index, _)| place(index));
+                    }
+                };
                 let staging = self.downloads.join(format!(".partial-{id}"));
                 let _ = fs::remove_dir_all(&staging);
-                fs::create_dir_all(&staging)?;
-                let staged = wire::read_tree(
-                    &mut stream,
-                    &staging,
-                    wire::MAX_CLIPBOARD_FILES,
-                    wire::MAX_FILE_BYTES,
-                    |_| Ok(()),
-                );
-                if let Err(error) = staged {
+                let result = (|| {
+                    fs::create_dir_all(&staging)?;
+                    reader.extract(&staging)?;
+                    fs::rename(&staging, &destination)?;
+                    place(index)
+                })();
+                reader.finish(result.is_ok());
+                if let Err(error) = result {
                     let _ = fs::remove_dir_all(&staging);
                     return Err(error);
                 }
-                if let Err(error) = fs::rename(&staging, &destination) {
-                    let _ = fs::remove_dir_all(&staging);
-                    return Err(error);
-                }
+            } else {
+                place(index)?;
             }
             let mut ack = self.connect(wire::ACK)?;
             wire::text_write(&mut ack, id)?;

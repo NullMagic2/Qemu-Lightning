@@ -9,6 +9,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+// A terminal message remains readable after a worker has released its counters.
+static NOTICE: Mutex<Option<(Instant, &'static str)>> = Mutex::new(None);
+
+pub fn notice(text: &'static str) {
+    if let Ok(mut current) = NOTICE.lock() {
+        *current = Some((Instant::now(), text));
+    }
+}
+
+pub fn clear_wait() {
+    if let Ok(mut value) = NOTICE.lock() {
+        if matches!(*value, Some((_, "Waiting for Windows"))) {
+            *value = None;
+        }
+    }
+}
+
+pub fn recent_notice() -> Option<&'static str> {
+    let (at, text) = NOTICE.try_lock().ok()?.as_ref().copied()?;
+    match (text, at.elapsed().as_secs()) {
+        ("Waiting for Windows", 8..=16) => Some("Transfer interrupted"),
+        (_, 0..=7) => Some(text),
+        _ => None,
+    }
+}
+
 static ACTIVE: Mutex<Vec<Weak<CopyProgress>>> = Mutex::new(Vec::new());
 const DELAY: Duration = Duration::from_millis(650);
 const MIB: u64 = 1024 * 1024;
@@ -19,6 +45,7 @@ pub struct CopyProgress {
     files: usize,
     completed: AtomicU64,
     bytes: AtomicU64,
+    phase: Mutex<Option<&'static str>>,
 }
 
 impl CopyProgress {
@@ -29,12 +56,19 @@ impl CopyProgress {
             files,
             completed: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
+            phase: Mutex::new(None),
         });
         if let Ok(mut active) = ACTIVE.lock() {
             active.retain(|item| item.strong_count() != 0);
             active.push(Arc::downgrade(&copy));
         }
         copy
+    }
+
+    pub fn phase(&self, phase: &'static str) {
+        if let Ok(mut value) = self.phase.lock() {
+            *value = Some(phase);
+        }
     }
 
     pub fn copy(&self, from: &mut impl Read, to: &mut impl Write, size: u64) -> io::Result<()> {
@@ -48,6 +82,10 @@ impl CopyProgress {
         }
         self.finish_item();
         Ok(())
+    }
+
+    pub(crate) fn resume_bytes(&self, bytes: u64) {
+        self.bytes.fetch_add(bytes, Relaxed);
     }
 
     pub fn finish_item(&self) {
@@ -74,11 +112,20 @@ impl CopyProgress {
 }
 
 pub fn current() -> Option<String> {
+    snapshot().map(|s| s.0)
+}
+
+pub fn snapshot() -> Option<(String, f64, &'static str)> {
     let active = ACTIVE.try_lock().ok()?;
-    active
-        .iter()
-        .filter_map(Weak::upgrade)
-        .find_map(|p| p.caption(p.start.elapsed()))
+    active.iter().filter_map(Weak::upgrade).find_map(|p| {
+        let caption = p.caption(p.start.elapsed())?;
+        let (done, total) = match p.total {
+            Some(total) if total > 0 => (p.bytes.load(Relaxed), total),
+            _ => (p.completed.load(Relaxed), p.files.max(1) as u64),
+        };
+        let phase = p.phase.try_lock().ok()?.unwrap_or("Copying files");
+        Some((caption, (done as f64 / total as f64).min(1.0), phase))
+    })
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ pub use crate::media::{
 };
 pub use crate::tree::{
     collect_local_tree, copy_collected_tree, is_safe_local_entry, open_safe_local_file,
-    prune_batches, read_tree, relative_path, write_collected_tree, LocalTreeEntry,
+    prune_batches, read_tree, read_sized_tree, relative_path, write_collected_tree, write_tree_from, LocalTreeEntry,
     MAX_CLIPBOARD_DEPTH, MAX_CLIPBOARD_FILES, MAX_CLIPBOARD_PATH_BYTES, MAX_CLIPBOARD_TOTAL_BYTES,
 };
 
@@ -46,6 +46,10 @@ pub const CLIPBOARD_GET_FILE: u8 = 16;
 pub const CLIPBOARD_PUT_FILES: u8 = 17;
 pub const DRAG_EXPORT_TREE: u8 = 18;
 pub const GET_TREE: u8 = 19;
+/// A queued, immutable folder can be reopened at any byte of its framed stream.
+pub const GET_TREE_RANGE: u8 = 21;
+/// Per blocking operation, never a deadline on the duration of a copy.
+pub const BULK_IDLE_SECONDS: u64 = 300;
 /// Server acknowledges support before the client sends its manifest identity.
 pub const CLIPBOARD_GET_BATCH: u8 = 20;
 pub const MAX_CLIPBOARD_HTML_BYTES: usize = 1024 * 1024;

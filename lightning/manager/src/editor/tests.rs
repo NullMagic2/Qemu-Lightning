@@ -95,6 +95,7 @@ fn settings_page_and_modals_construct() -> UiResult {
     let machine = Machine::new("Test".into());
     app.update(|s| {
         s.replace(vec![crate::model::View {
+            muted: None,
             machine: machine.clone(),
             state: "stopped".into(),
             details: String::new(),
@@ -192,6 +193,7 @@ fn inline_audio_controls_and_expansion_survive_refresh() -> UiResult {
     m.audio.volume = 65;
     app.update(|s| {
         s.replace(vec![crate::model::View {
+            muted: None,
             machine: m.clone(), state: "stopped".into(), details: String::new(), owned: true,
         }]);
     });

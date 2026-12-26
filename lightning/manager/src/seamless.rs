@@ -31,7 +31,13 @@ use uuid::Uuid;
 
 const WINDOW_SIZE: (i32, i32) = (800, 500);
 const SMALLEST: i32 = 100;
-const LARGEST: (i32, i32) = (4096, 2160);
+fn capture_size(width: i32, height: i32, (num, den): crate::tiles::Scale) -> (i32, i32) {
+    let scale = (num as f64 / den as f64)
+        .min(wire::MAX_WIDTH as f64 / width.max(1) as f64)
+        .min(wire::MAX_HEIGHT as f64 / height.max(1) as f64);
+    let dimension = |v: i32| ((v as f64 * scale).round() as i32).max(SMALLEST);
+    (dimension(width), dimension(height))
+}
 const RGB_BYTES: usize = 3;
 const COORDINATE_MAX: f64 = 65535.0;
 const SHORTCUT_MODIFIERS: u32 = 1 << 2 | 1 << 3;
@@ -400,11 +406,11 @@ impl Seamless {
         })?;
         let state = self.clone();
         let last = Cell::new(WINDOW_SIZE);
+        let weak = widget.downgrade();
         widget.connect_size_allocate(move |area| {
-            let size = (
-                area.width.clamp(SMALLEST, LARGEST.0),
-                area.height.clamp(SMALLEST, LARGEST.1),
-            );
+            let Some(widget) = weak.upgrade() else { return };
+            if area.width <= 0 || area.height <= 0 { return }
+            let size = capture_size(area.width, area.height, crate::tiles::scale(&widget));
 
             if last.replace(size) != size {
                 state.input(id, wire::RESIZE, size.0 as u32, size.1 as u32);
@@ -617,6 +623,13 @@ pub fn smoke(runtime: &ApplicationRuntime) -> UiResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_uses_monitor_pixels_and_preserves_aspect_at_the_limit() {
+        assert_eq!(capture_size(1280, 800, (3, 2)), (1920, 1200));
+        assert_eq!(capture_size(1920, 1080, (2, 1)), (3840, 2160));
+        assert_eq!(capture_size(2560, 1440, (2, 1)), (3840, 2160));
+    }
 
     #[test]
     fn scaled_content_covers_client_and_preserves_native_frame() {

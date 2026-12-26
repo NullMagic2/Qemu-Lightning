@@ -261,13 +261,14 @@ impl Desktop {
                         // Resolve a desktop hit before the download. A window opening during a
                         // long transfer must not turn a desktop copy into a synthetic OLE drag.
                         let desktop = desktop_at(drop.point()).is_some();
-                        let received = client.receive_drop(&drop.ids).and_then(|()| {
-                            if !drop.files.iter().all(|p| p.is_file() || p.is_dir()) {
+                        let received = client.receive_drop(&drop.ids, |index| {
+                            let path = &drop.files[index];
+                            if !path.is_file() && !path.is_dir() {
                                 return Err(wire::fail("Incomplete Windows drop download"));
                             }
                             if desktop {
                                 let _com = com::CoInitGuard::init_multithreaded()?;
-                                copy_to_desktop(&drop.files)?;
+                                copy_to_desktop(std::slice::from_ref(path))?;
                             }
                             Ok(())
                         });

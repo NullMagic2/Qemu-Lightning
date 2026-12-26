@@ -7,7 +7,7 @@ use crate::{
     i18n::tr,
     icons::{self, Glyph, Ink},
     menu::{self, Item, Mark},
-    model::{Action, Request},
+    model::Action,
     state::Power,
     widgets::{self, report, UiResult},
 };
@@ -65,7 +65,7 @@ fn items(app: &App) -> Vec<Item> {
         let app = app.clone();
         move || run(&app)
     };
-    let mut items = vec![
+    let items = vec![
         Item::new(Mark::Icon(Glyph::Restart), tr("Restart"), act(restart)),
         Item::new(Mark::Icon(Glyph::Power), tr("Shut down"), act(shut_down)),
         Item::new(
@@ -86,40 +86,6 @@ fn items(app: &App) -> Vec<Item> {
         ),
     ];
 
-    if let Some(view) = app
-        .current()
-        .filter(|v| !matches!(v.machine.network, crate::model::Network::None))
-    {
-        let connected = view.machine.network_connected;
-        let caption = if connected {
-            "Disconnect network"
-        } else {
-            "Connect network"
-        };
-        let handle = app.clone();
-        items.push(Item::new(
-            Mark::Icon(Glyph::Network),
-            tr(caption),
-            move || {
-                handle.request(Request::SetNetwork {
-                    id: view.machine.id,
-                    connected: !connected,
-                });
-            },
-        ));
-    }
-    if app.display().has_sound() {
-        let muted = app.display().muted();
-        let (glyph, caption) = if muted {
-            (Glyph::Sound, "Unmute sound")
-        } else {
-            (Glyph::Muted, "Mute sound")
-        };
-        let handle = app.clone();
-        items.push(Item::new(Mark::Icon(glyph), tr(caption), move || {
-            handle.display().set_muted(!muted);
-        }));
-    }
     items
 }
 

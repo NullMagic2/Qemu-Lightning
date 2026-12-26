@@ -185,6 +185,39 @@ impl Inbox {
         Ok(())
     }
 
+    /// Only queued snapshots are resumable. The sender owns the snapshot
+    /// until ACK, so reconnects always address the same sorted tree.
+    pub fn serve_range(&self, stream: &mut (impl Read + Write)) -> Result<()> {
+        stream.write_all(&[wire::SUCCESS])?;
+        let id = wire::text_read(stream)?;
+        ensure!(valid_transfer_id(&id), "Invalid transfer identity");
+        let offset = wire::u64_read(stream)?;
+        let directory = self.pending_dir().join(id);
+        let mut roots = fs::read_dir(&directory)?
+            .map(|item| item.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        roots.sort();
+        let (entries, total) = wire::collect_local_tree(
+            &roots, wire::MAX_CLIPBOARD_FILES, wire::MAX_FILE_BYTES,
+        )?;
+        stream.write_all(&[wire::SUCCESS])?;
+        wire::u64_write(stream, total)?;
+        let mut writer = std::io::BufWriter::with_capacity(wire::COPY_BUFFER_BYTES, &mut *stream);
+        let progress = wire::write_tree_from(&mut writer, &entries, wire::MAX_FILE_BYTES, offset)?;
+        writer.flush()?;
+        drop(writer);
+        progress.phase("Finishing in Windows");
+        // This status covers publication, not merely writing the last TCP packet.
+        let mut result = [0];
+        stream.read_exact(&mut result)?;
+        if result[0] == wire::SUCCESS {
+            lightning_protocol::progress::clear_wait();
+        } else {
+            lightning_protocol::progress::notice("Windows could not place the files");
+        }
+        Ok(())
+    }
+
     pub fn serve_get_tree(&self, stream: &mut (impl Read + Write)) -> Result<()> {
         let id = wire::text_read(stream)?;
         ensure!(valid_transfer_id(&id), "Invalid transfer identity");

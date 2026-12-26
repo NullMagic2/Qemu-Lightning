@@ -20,7 +20,6 @@ use hextk::{
     widget_box::WidgetBox,
     widget_layout::{WidgetAlignment, WidgetLayoutAxis},
     widget_object::OwnedWidget,
-    Label,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -28,7 +27,7 @@ use std::{
     time::Instant,
 };
 
-const MAIN_GAP: i16 = 20;
+const MAIN_GAP: i16 = 14;
 const TITLE_GAP: i16 = 19;
 const CONTROL_GAP: i16 = 13;
 const DIVIDER_WIDTH: i32 = 6;
@@ -48,8 +47,6 @@ pub struct Shell {
     geometry: Cell<Option<Geometry>>,
     settled: Cell<Option<Geometry>>,
     changed: Cell<Option<Instant>>,
-    progress: Label,
-    progress_text: RefCell<String>,
     tabs: Tabs,
     controls: WidgetBox,
     controls_key: RefCell<String>,
@@ -62,9 +59,7 @@ pub struct Shell {
 
 impl Shell {
     pub fn build(app: &App) -> UiResult<Self> {
-        let progress = widgets::label("", "")?;
-        progress.set_xalign(0.5);
-        let head = titlebar::build(app, &progress)?;
+        let head = titlebar::build(app)?;
         let head_widget = OwnedWidget::new(head.clone());
         head_widget.show_all()?;
         app.window().set_titlebar(Some(&head_widget))?;
@@ -120,8 +115,6 @@ impl Shell {
             geometry: Cell::new(None),
             settled: Cell::new(None),
             changed: Cell::new(None),
-            progress,
-            progress_text: RefCell::default(),
             tabs,
             controls,
             controls_key: RefCell::default(),
