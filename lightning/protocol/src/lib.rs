@@ -7,7 +7,6 @@ pub mod bundle;
 pub mod ffi;
 pub mod html;
 pub mod media;
-pub mod progress;
 pub mod sha256;
 pub mod tree;
 pub mod uri_list;

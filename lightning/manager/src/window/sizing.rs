@@ -93,7 +93,6 @@ impl Geometry {
 
 impl Shell {
     pub fn tick(&self, app: &App) -> UiResult {
-        app.display().update_progress()?;
         let window = app.window();
         let outer = window.widget().allocation();
         let slot = app.display().available(self.shown[0].allocation());

@@ -10,15 +10,16 @@ pub use crate::media::{
 };
 pub use crate::tree::{
     collect_local_tree, copy_collected_tree, is_safe_local_entry, open_safe_local_file,
-    prune_batches, read_tree, read_sized_tree, relative_path, write_collected_tree, write_tree_from, LocalTreeEntry,
-    MAX_CLIPBOARD_DEPTH, MAX_CLIPBOARD_FILES, MAX_CLIPBOARD_PATH_BYTES, MAX_CLIPBOARD_TOTAL_BYTES,
+    prune_batches, read_stream_manifest, read_tree, relative_path, write_collected_tree,
+    write_stream_manifest, LocalTreeEntry, StreamEntry, MAX_CLIPBOARD_DEPTH, MAX_CLIPBOARD_FILES,
+    MAX_CLIPBOARD_PATH_BYTES, MAX_CLIPBOARD_TOTAL_BYTES,
 };
 
 pub const MAGIC: [u8; 4] = *b"QLF1";
 pub const TOKEN_BYTES: usize = 32;
-/// One file can use the existing bounded inbox, including game archives over 1 GiB.
-pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-/// A fixed heap buffer avoids per-packet control framing and small Windows I/O calls.
+/// Unbounded practical transfer limit (u64::MAX / 2 avoids signed-offset overflow).
+pub const MAX_FILE_BYTES: u64 = u64::MAX / 2;
+/// Fixed streaming copy buffer.
 pub const COPY_BUFFER_BYTES: usize = 256 * 1024;
 pub const MAX_NAME_BYTES: usize = 240;
 pub const LIST: u8 = 1;
@@ -46,12 +47,17 @@ pub const CLIPBOARD_GET_FILE: u8 = 16;
 pub const CLIPBOARD_PUT_FILES: u8 = 17;
 pub const DRAG_EXPORT_TREE: u8 = 18;
 pub const GET_TREE: u8 = 19;
-/// A queued, immutable folder can be reopened at any byte of its framed stream.
-pub const GET_TREE_RANGE: u8 = 21;
-/// Per blocking operation, never a deadline on the duration of a copy.
+/// Per-read/write idle timeout for bulk streaming sockets, never a total-copy deadline.
 pub const BULK_IDLE_SECONDS: u64 = 300;
-/// Server acknowledges support before the client sends its manifest identity.
-pub const CLIPBOARD_GET_BATCH: u8 = 20;
+/// Direct host -> guest virtual streaming (native Windows IStream + FileGroupDescriptorW).
+pub const HOST_STREAM_MANIFEST: u8 = 22;
+pub const HOST_STREAM_READ: u8 = 23;
+pub const HOST_STREAM_DONE: u8 = 24;
+/// Direct guest -> host virtual streaming (host FUSE mount + native file manager progress).
+pub const GUEST_STREAM_EXPORT: u8 = 25;
+pub const GUEST_EXPORT_DRAG: u8 = 0;
+pub const GUEST_EXPORT_CLIPBOARD: u8 = 1;
+pub const GUEST_STREAM_CLOSE: u32 = u32::MAX;
 pub const MAX_CLIPBOARD_HTML_BYTES: usize = 1024 * 1024;
 
 pub fn fail(message: &str) -> io::Error {
@@ -139,7 +145,7 @@ pub fn check_status(reader: &mut impl Read) -> io::Result<()> {
 
 pub fn receive_file(reader: &mut impl Read, writer: &mut impl Write, size: u64) -> io::Result<()> {
     if size > MAX_FILE_BYTES {
-        return Err(fail("File exceeds the 8 GiB transfer limit"));
+        return Err(fail("File exceeds the transfer size limit"));
     }
     #[cfg(not(windows))]
     {

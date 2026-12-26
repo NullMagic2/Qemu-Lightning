@@ -5,8 +5,12 @@
 //! dispatches to Inbox, ClipboardBroker, drag_broker, or apps::serve.
 
 use super::{
-    clipboard_broker::ClipboardBroker, drag_broker, inbox::Inbox, NullPhotoDecoder, PhotoDecoder,
-    QmpExecutor,
+    clipboard_broker::ClipboardBroker,
+    drag_broker,
+    fuse_mount::{FuseMount, GuestByteSource, TcpGuestSource},
+    inbox::Inbox,
+    stream_store::HostStreamStore,
+    NullPhotoDecoder, PhotoDecoder, QmpExecutor,
 };
 use anyhow::{ensure, Result};
 use lightning_protocol::wire;
@@ -25,7 +29,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const MAX_CONNECTIONS: usize = 4;
+const MAX_CONNECTIONS: usize = 16;
 const ACCEPT_POLL_MS: i32 = 250;
 const ACTIVE_SECONDS: u64 = 10;
 
@@ -86,6 +90,8 @@ impl Credentials {
 
 struct ServerContext {
     inbox: Inbox,
+    streams: HostStreamStore,
+    fuse: Mutex<Option<Arc<FuseMount>>>,
     token: String,
     seen: Arc<AtomicU64>,
     uploads: Arc<Mutex<()>>,
@@ -96,10 +102,26 @@ struct ServerContext {
     decoder: Arc<dyn PhotoDecoder>,
 }
 
+impl ServerContext {
+    fn ensure_fuse(&self) -> Result<Arc<FuseMount>> {
+        let mut guard = self
+            .fuse
+            .lock()
+            .map_err(|_| anyhow::anyhow!("FUSE mount state unavailable"))?;
+        if let Some(mount) = guard.as_ref() {
+            return Ok(Arc::clone(mount));
+        }
+        let mount = Arc::new(FuseMount::open(self.inbox.root())?);
+        *guard = Some(Arc::clone(&mount));
+        Ok(mount)
+    }
+}
+
 pub struct Bridge {
     pub drag: Arc<crate::drag::State>,
     pub applications: Arc<Mutex<crate::apps::State>>,
     inbox: Inbox,
+    streams: HostStreamStore,
     clipboard: Arc<ClipboardBroker>,
     qmp: Arc<QmpPool>,
     credentials: Credentials,
@@ -159,6 +181,7 @@ impl Bridge {
         let alive = Arc::new(AtomicBool::new(true));
         let seen = Arc::new(AtomicU64::new(0));
         let count = Arc::new(AtomicUsize::new(0));
+        let streams = HostStreamStore::default();
         let applications = Arc::new(Mutex::new(crate::apps::State::open(inbox.root())?));
         let drag = Arc::new(crate::drag::State::default());
         let clipboard = Arc::new(ClipboardBroker::new(host_clipboard));
@@ -166,6 +189,8 @@ impl Bridge {
 
         let context = Arc::new(ServerContext {
             inbox: inbox.clone(),
+            streams: streams.clone(),
+            fuse: Mutex::new(None),
             token: credentials.token.clone(),
             seen: seen.clone(),
             uploads: Arc::new(Mutex::new(())),
@@ -182,6 +207,7 @@ impl Bridge {
             drag,
             applications,
             inbox,
+            streams,
             clipboard,
             qmp,
             credentials,
@@ -200,7 +226,7 @@ impl Bridge {
     }
 
     pub fn queue_drop(&self, paths: &[PathBuf], x: u64, y: u64) -> Result<()> {
-        drag_broker::queue_drop(&self.inbox, &self.drag, paths, x, y)
+        drag_broker::queue_drop(&self.streams, &self.drag, paths, x, y)
     }
 
     pub fn status(&self) -> Result<(bool, Vec<PathBuf>, usize)> {
@@ -296,14 +322,23 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
     let mut operation = [0];
     stream.read_exact(&mut operation)?;
     ctx.seen.store(now(), Ordering::Release);
-    let bulk = matches!(operation[0], wire::GET_TREE_RANGE | wire::GET_TREE |
-        wire::CLIPBOARD_GET_BATCH | wire::DRAG_EXPORT_TREE | wire::CLIPBOARD_PUT_FILES);
+    let bulk = matches!(
+        operation[0],
+        wire::HOST_STREAM_READ
+            | wire::GUEST_STREAM_EXPORT
+            | wire::GET_TREE
+            | wire::DRAG_EXPORT_TREE
+            | wire::CLIPBOARD_PUT_FILES
+    );
     if bulk {
         let idle = Some(Duration::from_secs(wire::BULK_IDLE_SECONDS));
         stream.set_read_timeout(idle)?;
         stream.set_write_timeout(idle)?;
     }
     let decoder = ctx.decoder.as_ref();
+    if operation[0] == wire::GUEST_STREAM_EXPORT {
+        return serve_guest_stream_export(stream, ctx, decoder);
+    }
     let result = (|| -> Result<()> {
         match operation[0] {
             wire::CLIPBOARD_SYNC_FILES => {
@@ -320,14 +355,13 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
             wire::CLIPBOARD_SYNC_FORMATS => {
                 ctx.clipboard.serve_formats(&mut stream, decoder, false)?
             }
-            wire::CLIPBOARD_GET_BATCH => ctx.clipboard.serve_batch(&mut stream)?,
             wire::CLIPBOARD_GET_FILE => ctx.clipboard.serve_get_file(&mut stream)?,
             wire::CLIPBOARD_SYNC | wire::CLIPBOARD_SYNC_WITH_CLEAR => ctx
                 .clipboard
                 .serve_text_sync(&mut stream, operation[0] == wire::CLIPBOARD_SYNC_WITH_CLEAR)?,
             crate::apps::wire::OPERATION => crate::apps::serve(&mut stream, &ctx.applications)?,
             wire::DRAG_POLL => {
-                drag_broker::serve_poll(&mut stream, &ctx.inbox, &ctx.drag, ctx.qmp.as_ref())?
+                drag_broker::serve_poll(&mut stream, &ctx.streams, &ctx.drag, ctx.qmp.as_ref())?
             }
             wire::DRAG_EXPORT => {
                 let _upload = ctx
@@ -343,11 +377,39 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
                     .map_err(|_| anyhow::anyhow!("Upload state unavailable"))?;
                 drag_broker::serve_export_tree(&mut stream, &ctx.inbox, &ctx.drag)?
             }
-            wire::GET_TREE_RANGE => ctx.inbox.serve_range(&mut stream)?,
-            wire::GET_TREE => ctx.inbox.serve_get_tree(&mut stream)?,
+            wire::HOST_STREAM_MANIFEST => ctx.streams.serve_manifest(&mut stream)?,
+            wire::HOST_STREAM_READ => ctx.streams.serve_read(&ctx.clipboard, &mut stream)?,
+            wire::HOST_STREAM_DONE => ctx.streams.serve_done(&mut stream)?,
+            wire::GET_TREE => {
+                let id = wire::text_read(&mut stream)?;
+                ensure!(wire::valid_token_id(&id), "Invalid transfer identity");
+                if !ctx.streams.serve_get_tree(&id, &mut stream)? {
+                    let directory = ctx.inbox.pending_dir().join(&id);
+                    let mut roots = Vec::new();
+                    for entry in fs::read_dir(&directory)? {
+                        roots.push(entry?.path());
+                    }
+                    let (entries, _) = wire::collect_local_tree(
+                        &roots,
+                        wire::MAX_CLIPBOARD_FILES,
+                        wire::MAX_FILE_BYTES,
+                    )?;
+                    stream.write_all(&[wire::SUCCESS])?;
+                    wire::write_collected_tree(&mut stream, &entries, wire::MAX_FILE_BYTES)?;
+                }
+            }
             wire::LIST => ctx.inbox.serve_list(&mut stream)?,
             wire::GET => ctx.inbox.serve_get(&mut stream)?,
-            wire::ACK => ctx.inbox.serve_ack(&mut stream)?,
+            wire::ACK => {
+                let id = wire::text_read(&mut stream)?;
+                ensure!(wire::valid_token_id(&id), "Invalid transfer identity");
+                ctx.streams.remove(&id);
+                let directory = ctx.inbox.pending_dir().join(&id);
+                if directory.exists() {
+                    fs::remove_dir_all(directory)?;
+                }
+                stream.write_all(&[wire::SUCCESS])?;
+            }
             wire::PUT => {
                 let _upload = ctx
                     .uploads
@@ -363,16 +425,77 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
     if let Err(error) = &result {
         if bulk {
             eprintln!("File transfer {}: {error:#}", operation[0]);
-            if operation[0] == wire::GET_TREE_RANGE {
-                lightning_protocol::progress::notice("Waiting for Windows");
-            } else {
-                lightning_protocol::progress::notice("Transfer interrupted");
-            }
         }
-        // A status byte inserted into a partially written payload corrupts
-        // the resume cursor. EOF is the only safe mid-stream error signal.
-        if operation[0] != wire::GET_TREE_RANGE {
-            let _ = stream.write_all(&[wire::FAILURE]);
+        let _ = stream.write_all(&[wire::FAILURE]);
+    }
+    result
+}
+
+/// Expose a guest drag or clipboard selection immediately through the read-only FUSE mount
+/// and retain `stream` as the on-demand byte reader for Ubuntu / Nautilus.
+fn serve_guest_stream_export(
+    stream: TcpStream,
+    ctx: &ServerContext,
+    decoder: &dyn PhotoDecoder,
+) -> Result<()> {
+    let mut slot = Some(stream);
+    let result = (|| -> Result<()> {
+        let mut kind = [0u8; 1];
+        slot.as_mut().unwrap().read_exact(&mut kind)?;
+        match kind[0] {
+            wire::GUEST_EXPORT_DRAG => {
+                ensure!(
+                    ctx.drag.armed.load(Ordering::Acquire),
+                    "No display drag gesture active"
+                );
+                let entries = wire::read_stream_manifest(slot.as_mut().unwrap())?;
+                let fuse = ctx.ensure_fuse()?;
+                let peer = Arc::new(TcpGuestSource::new_pending());
+                let paths = fuse.register(&entries, peer.clone())?;
+                {
+                    let s = slot.as_mut().unwrap();
+                    s.write_all(&[wire::SUCCESS])?;
+                    s.flush()?;
+                }
+                peer.attach(slot.take().unwrap());
+                ctx.drag
+                    .publish_outgoing(paths)
+                    .map_err(anyhow::Error::msg)?;
+                Ok(())
+            }
+            wire::GUEST_EXPORT_CLIPBOARD => {
+                let version = wire::ClipboardVersion::read(slot.as_mut().unwrap())?;
+                let bundle = wire::clipboard_bundle_read(slot.as_mut().unwrap())?;
+                let entries = wire::read_stream_manifest(slot.as_mut().unwrap())?;
+                let fuse = ctx.ensure_fuse()?;
+                let peer = Arc::new(TcpGuestSource::new_pending());
+                let paths = fuse.register(&entries, peer.clone())?;
+                let accepted = {
+                    let s = slot.as_mut().unwrap();
+                    let ok = ctx.clipboard.publish_guest_stream_files(
+                        s,
+                        decoder,
+                        version,
+                        bundle,
+                        &paths,
+                    )?;
+                    s.flush()?;
+                    ok
+                };
+                if accepted {
+                    peer.attach(slot.take().unwrap());
+                } else {
+                    peer.close();
+                }
+                Ok(())
+            }
+            _ => anyhow::bail!("Unknown guest stream export kind"),
+        }
+    })();
+    if let Err(error) = &result {
+        eprintln!("Guest stream export failed: {error:#}");
+        if let Some(mut s) = slot {
+            let _ = s.write_all(&[wire::FAILURE]);
         }
     }
     result

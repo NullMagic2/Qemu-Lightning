@@ -3,7 +3,7 @@
 //! Created: 2026-12-24
 //! Architecture: Pure-Rust broker operating over Inbox, drag::State, and QmpExecutor.
 
-use super::{inbox::Inbox, QmpExecutor};
+use super::{inbox::Inbox, stream_store::HostStreamStore, QmpExecutor};
 use anyhow::{ensure, Context, Result};
 use lightning_protocol::wire;
 use std::{
@@ -14,7 +14,7 @@ use std::{
 };
 
 pub fn queue_drop(
-    inbox: &Inbox,
+    streams: &HostStreamStore,
     drag: &crate::drag::State,
     paths: &[PathBuf],
     x: u64,
@@ -36,9 +36,10 @@ pub fn queue_drop(
             < wire::MAX_QUEUE_FILES as usize,
         "Drop queue is full"
     );
+    // Register metadata only (zero disk copy on host) so drops of any size start instantaneously.
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        files.push(inbox.queue_tree_item(path)?);
+        files.push(streams.register(std::slice::from_ref(path))?);
     }
     drag.incoming
         .lock()
@@ -50,7 +51,7 @@ pub fn queue_drop(
 pub fn sync_display_drag(
     socket: &Path,
     qmp: &dyn QmpExecutor,
-    inbox: &Inbox,
+    streams: &HostStreamStore,
     drag: &crate::drag::State,
 ) -> Result<()> {
     let mut offer = drag
@@ -74,14 +75,14 @@ pub fn sync_display_drag(
     if !paths.is_empty() {
         let x = reply["x"].as_u64().context("Missing drop x")?;
         let y = reply["y"].as_u64().context("Missing drop y")?;
-        queue_drop(inbox, drag, &paths, x, y)?;
+        queue_drop(streams, drag, &paths, x, y)?;
     }
     Ok(())
 }
 
 pub fn serve_poll(
     stream: &mut impl Write,
-    inbox: &Inbox,
+    streams: &HostStreamStore,
     drag: &crate::drag::State,
     qmp: &dyn QmpExecutor,
 ) -> Result<()> {
@@ -91,7 +92,7 @@ pub fn serve_poll(
         .map_err(|_| anyhow::anyhow!("Drag state unavailable"))?
         .clone()
     {
-        sync_display_drag(&socket, qmp, inbox, drag)?;
+        sync_display_drag(&socket, qmp, streams, drag)?;
     }
     stream.write_all(&[wire::SUCCESS])?;
     wire::u64_write(stream, drag.armed.load(Ordering::Acquire) as u64)?;
@@ -172,10 +173,9 @@ mod unit_tests {
     #[test]
     fn sync_display_drag_offers_guest_files_and_queues_host_drop_without_qemu() {
         let dir = tempfile::tempdir().unwrap();
-        let inbox = Inbox::open(dir.path().join("bridge")).unwrap();
         let host_file = dir.path().join("drop.txt");
         std::fs::write(&host_file, b"hello").unwrap();
-
+        let streams = HostStreamStore::default();
         let drag = crate::drag::State::default();
         *drag.outgoing.lock().unwrap() = Some((Instant::now(), vec![PathBuf::from("/tmp/out.txt")]));
         let qmp = MockQmp {
@@ -188,7 +188,7 @@ mod unit_tests {
             seen_offers: Mutex::new(Vec::new()),
         };
 
-        sync_display_drag(Path::new("/tmp/mock.qmp"), &qmp, &inbox, &drag).unwrap();
+        sync_display_drag(Path::new("/tmp/mock.qmp"), &qmp, &streams, &drag).unwrap();
         assert!(drag.armed.load(Ordering::Acquire));
         assert!(drag.outgoing.lock().unwrap().is_none());
         assert_eq!(

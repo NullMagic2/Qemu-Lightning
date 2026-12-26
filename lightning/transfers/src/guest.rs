@@ -10,22 +10,18 @@ mod apps_guest;
 #[cfg(windows)]
 use lightning_protocol::apps_wire;
 mod bulk_cli;
-#[cfg(any(windows, test))]
-mod download;
-#[cfg(any(windows, test))]
-mod range;
 #[cfg(windows)]
 mod capture_worker;
 #[cfg(windows)]
 mod clipboard_guest;
-#[cfg(any(windows, test))]
-mod desktop_drop;
 #[cfg(windows)]
 use lightning_protocol::html as clipboard_html;
 #[cfg(windows)]
 mod clipboard_image;
 #[cfg(windows)]
 mod ole_drag;
+#[cfg(windows)]
+mod virtual_stream;
 mod win32;
 use lightning_protocol::wire;
 #[cfg(windows)]
@@ -59,10 +55,18 @@ impl Client {
             .parse()
             .map_err(|_| wire::fail("Invalid numeric transfer endpoint"))?;
         let mut stream = TcpStream::connect_timeout(&endpoint, timeout)?;
-        let timeout = if matches!(operation, wire::GET_TREE_RANGE | wire::GET_TREE |
-            wire::CLIPBOARD_GET_BATCH | wire::DRAG_EXPORT_TREE | wire::CLIPBOARD_PUT_FILES) {
+        let timeout = if matches!(
+            operation,
+            wire::HOST_STREAM_READ
+                | wire::GUEST_STREAM_EXPORT
+                | wire::GET_TREE
+                | wire::DRAG_EXPORT_TREE
+                | wire::CLIPBOARD_PUT_FILES
+        ) {
             Duration::from_secs(wire::BULK_IDLE_SECONDS)
-        } else { timeout };
+        } else {
+            timeout
+        };
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
@@ -124,49 +128,6 @@ impl Client {
             wire::check_status(&mut stream)?;
         }
         Ok(pending.len())
-    }
-    #[cfg(windows)]
-    fn receive_drop(&self, ids: &[String], place: impl Fn(usize) -> io::Result<()>) -> io::Result<()> {
-        let _bridge_receiver = win32::process::receive_guard(&self.address)?;
-        let receive = self
-            .receive_lock
-            .lock()
-            .map_err(|_| wire::fail("Download worker unavailable"))?;
-        for (index, id) in ids.iter().enumerate() {
-            if !wire::valid_token_id(id) {
-                return Err(wire::fail("Invalid file identity"));
-            }
-            let destination = self.downloads.join(id);
-            if !destination.exists() {
-                let mut reader = match range::TreeReader::open(self, id)? {
-                    Some(reader) => reader,
-                    None => {
-                        drop(receive);
-                        self.receive()?;
-                        return ids.iter().enumerate().try_for_each(|(index, _)| place(index));
-                    }
-                };
-                let staging = self.downloads.join(format!(".partial-{id}"));
-                let _ = fs::remove_dir_all(&staging);
-                let result = (|| {
-                    fs::create_dir_all(&staging)?;
-                    reader.extract(&staging)?;
-                    fs::rename(&staging, &destination)?;
-                    place(index)
-                })();
-                reader.finish(result.is_ok());
-                if let Err(error) = result {
-                    let _ = fs::remove_dir_all(&staging);
-                    return Err(error);
-                }
-            } else {
-                place(index)?;
-            }
-            let mut ack = self.connect(wire::ACK)?;
-            wire::text_write(&mut ack, id)?;
-            wire::check_status(&mut ack)?;
-        }
-        Ok(())
     }
     fn send_bytes(&self, path: &Path) -> io::Result<u64> {
         let name = path
@@ -262,39 +223,7 @@ mod window {
     struct State {
         clipboard: super::clipboard_guest::Sync,
         drag: super::ole_drag::Desktop,
-        progress: Option<(w32::OwnedWindow, String)>,
         sharing: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    }
-
-    // Use a native, non-activating status line. It never owns the clipboard
-    // or intercepts clicks intended for Explorer.
-    fn show_progress(slot: &mut Option<(w32::OwnedWindow, String)>) {
-        let Some(caption) = lightning_protocol::progress::current() else {
-            *slot = None;
-            return;
-        };
-        if let Some((window, previous)) = slot {
-            if *previous != caption {
-                w32::set_window_text(window.hwnd(), &caption);
-                *previous = caption;
-            }
-            return;
-        }
-        const SS_CENTER: u32 = 1;
-        const SS_CENTERIMAGE: u32 = 0x200;
-        const WS_EX_TRANSPARENT: u32 = 0x20;
-        let width = 230;
-        let x = (w32::system_metrics(w32::SM_CXSCREEN) - width - 16).max(0);
-        if let Ok(window) = w32::OwnedWindow::create_popup(
-            w32::WS_EX_NOACTIVATE | w32::WS_EX_TOOLWINDOW | w32::WS_EX_TOPMOST
-                | w32::WS_EX_LAYERED | WS_EX_TRANSPARENT,
-            "STATIC", &caption, w32::WS_POPUP | SS_CENTER | SS_CENTERIMAGE,
-            x, 16, width, 34,
-        ) {
-            w32::set_layered_alpha(window.hwnd(), 235);
-            w32::show_window(window.hwnd(), w32::SW_SHOWNOACTIVATE);
-            *slot = Some((window, caption));
-        }
     }
 
     impl w32::WindowHandler for State {
@@ -304,7 +233,6 @@ mod window {
 
         fn on_timer(&mut self, _timer_id: usize) {
             self.drag.tick();
-            show_progress(&mut self.progress);
         }
 
         fn on_custom_message(
@@ -363,7 +291,6 @@ mod window {
         let state = Box::new(State {
             clipboard: super::clipboard_guest::Sync::start(client.clone(), hwnd),
             drag,
-            progress: None,
             sharing,
         });
         w32::attach_handler(hwnd, state);

@@ -1,7 +1,6 @@
 //! Integration and mock-trait tests for lightning.manager.transfers.
 use super::{
-    clipboard_broker::ClipboardBroker, inbox::valid_transfer_id, wire, Bridge, NullPhotoDecoder,
-    PhotoDecoder,
+    clipboard_broker::ClipboardBroker, wire, Bridge, NullPhotoDecoder, PhotoDecoder,
 };
 use crate::clipboard::{ClipboardContent, InMemoryClipboard};
 use anyhow::Result;
@@ -79,17 +78,20 @@ fn clipboard_broker_serves_host_files_without_qemu() {
     wire::receive_file(&mut get_resp, &mut content, size).unwrap();
     assert_eq!(content, b"copied host file");
 
-    let mut request = Vec::new();
-    reply.version.write(&mut request).unwrap();
-    wire::text_write(&mut request, &bundle.files[0].id).unwrap();
-    let mut stream = Duplex(Cursor::new(request.clone()), Vec::new());
-    broker.serve_batch(&mut stream).unwrap();
-    let mut response = stream.1.as_slice();
-    wire::check_status(&mut response).unwrap();
-    assert_eq!(wire::u64_read(&mut response).unwrap(), content.len() as u64);
-    assert_eq!(response.strip_suffix(&[wire::SUCCESS]).unwrap(), content);
-    fs::write(root.path().join("photo.txt"), "changed").unwrap();
-    assert!(broker.serve_batch(&mut Duplex(Cursor::new(request), Vec::new())).is_err());
+    let store = super::stream_store::HostStreamStore::default();
+    let mut range_req = Vec::new();
+    wire::text_write(&mut range_req, &bundle.files[0].id).unwrap();
+    wire::u64_write(&mut range_req, 0).unwrap();
+    wire::u64_write(&mut range_req, 7).unwrap();
+    wire::u64_write(&mut range_req, 4).unwrap();
+    let mut range_stream = Duplex(Cursor::new(range_req), Vec::new());
+    store.serve_read(&broker, &mut range_stream).unwrap();
+    let mut range_resp = Cursor::new(range_stream.1);
+    wire::check_status(&mut range_resp).unwrap();
+    assert_eq!(wire::u64_read(&mut range_resp).unwrap(), 4);
+    let mut slice = [0u8; 4];
+    std::io::Read::read_exact(&mut range_resp, &mut slice).unwrap();
+    assert_eq!(&slice, b"host");
 }
 
 #[test]
@@ -231,7 +233,7 @@ fn incomplete_transfers_are_hidden_from_guest_and_host() {
     let mut list = connect(&bridge, wire::LIST);
     wire::check_status(&mut list).unwrap();
     assert_eq!(wire::u64_read(&mut list).unwrap(), 1);
-    assert!(valid_transfer_id(&wire::text_read(&mut list).unwrap()));
+    assert!(wire::valid_token_id(&wire::text_read(&mut list).unwrap()));
     assert_eq!(wire::text_read(&mut list).unwrap(), "complete.txt");
 }
 

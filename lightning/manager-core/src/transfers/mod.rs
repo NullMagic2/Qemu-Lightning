@@ -8,8 +8,10 @@ pub use lightning_protocol::wire;
 
 pub mod clipboard_broker;
 pub mod drag_broker;
+pub mod fuse_mount;
 pub mod inbox;
 pub mod server;
+pub mod stream_store;
 
 pub use server::Bridge;
 

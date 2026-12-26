@@ -8,7 +8,6 @@ use super::{
             self, ComPtr, DataObjectRef, DragAction, DropSourceHandler, DropTargetHandler,
             OleInitGuard, DROPEFFECT_COPY,
         },
-        shell,
         shell_drop::{self, ShellDropDataObject},
         window::{self as w32, OwnedWindow, Point},
         Hwnd,
@@ -216,24 +215,25 @@ impl Desktop {
             com::register_drag_drop(hwnd, &desktop._target)
                 .map_err(|_| wire::fail("Could not register Windows drag boundary"))?;
         }
-        // DoDragDrop runs a nested message loop. It must not reenter the
-        // main window's timer, clipboard handler, or destruction callback.
+        // Each incoming drop runs on its own STA thread so concurrent async Explorer copies
+        // can pump COM RPC messages until finished without blocking new drops or clipboard sync.
         let errors = send.clone();
+        let import_client = client.clone();
         thread::spawn(move || {
             while let Ok(drop) = pending.recv() {
-                w32::set_thread_dpi_aware_per_monitor_v2();
-                let result = OleInitGuard::init().and_then(|_ole| import(drop));
-                if let Err(error) = result {
-                    if errors.send(Update::Failure(format!("import: {error}"))).is_err() {
-                        break;
+                let errors = errors.clone();
+                let client = import_client.clone();
+                thread::spawn(move || {
+                    w32::set_thread_dpi_aware_per_monitor_v2();
+                    let result = OleInitGuard::init().and_then(|_ole| import(&client, drop));
+                    if let Err(error) = result {
+                        let _ = errors.send(Update::Failure(format!("import: {error}")));
                     }
-                }
+                });
             }
         });
         let exporter = client.clone();
         let failures = send.clone();
-        // File copying must not suspend gesture polling: otherwise a large
-        // upload would hide the edge target while Explorer still owns its drag.
         thread::spawn(move || {
             while let Ok(files) = receiver.recv() {
                 if let Err(error) = export(&exporter, files) {
@@ -254,30 +254,12 @@ impl Desktop {
                     }
                     if armed != previous {
                         previous = armed;
-                        // The normal timer remains a fallback if posting fails.
                         let _ = w32::post_message(notify, super::window::WM_DRAG_STATE, 0, 0);
                     }
                     for drop in drops {
-                        // Resolve a desktop hit before the download. A window opening during a
-                        // long transfer must not turn a desktop copy into a synthetic OLE drag.
-                        let desktop = desktop_at(drop.point()).is_some();
-                        let received = client.receive_drop(&drop.ids, |index| {
-                            let path = &drop.files[index];
-                            if !path.is_file() && !path.is_dir() {
-                                return Err(wire::fail("Incomplete Windows drop download"));
-                            }
-                            if desktop {
-                                let _com = com::CoInitGuard::init_multithreaded()?;
-                                copy_to_desktop(std::slice::from_ref(path))?;
-                            }
-                            Ok(())
-                        });
-                        let update = match received {
-                            Err(err) => Update::Failure(format!("Host drop failed: {err}")),
-                            Ok(()) if desktop => continue,
-                            Ok(()) => Update::Drop(drop),
-                        };
-                        if send.send(update).is_err() {
+                        // Dispatch immediately without pre-copying to Downloads\Qemu so
+                        // Windows Explorer displays its native copy progress dialog at once.
+                        if send.send(Update::Drop(drop)).is_err() {
                             return;
                         }
                     }
@@ -387,6 +369,31 @@ fn export(client: &Client, files: Vec<PathBuf>) -> io::Result<()> {
         wire::MAX_CLIPBOARD_FILES,
         wire::MAX_FILE_BYTES,
     )?;
+    let manifest: Vec<wire::StreamEntry> = entries
+        .iter()
+        .map(|e| wire::StreamEntry {
+            relative_path: e.relative_path.clone(),
+            is_dir: e.source.is_none(),
+            size: e.size,
+        })
+        .collect();
+    // Prefer direct FUSE streaming so dragging multi-GB files across the edge starts in < 5ms
+    // and Ubuntu / Nautilus displays its own native copy progress dialog.
+    if let Ok(mut stream) = client.connect(wire::GUEST_STREAM_EXPORT) {
+        let offered = stream
+            .write_all(&[wire::GUEST_EXPORT_DRAG])
+            .and_then(|_| wire::write_stream_manifest(&mut stream, &manifest))
+            .and_then(|_| stream.flush())
+            .and_then(|_| wire::check_status(&mut stream));
+        if offered.is_ok() {
+            let sources: Vec<Option<PathBuf>> = entries.into_iter().map(|e| e.source).collect();
+            thread::spawn(move || {
+                super::virtual_stream::serve_guest_stream_reads(stream, sources);
+            });
+            return Ok(());
+        }
+    }
+    // Fallback when host FUSE is unavailable.
     let mut stream = client.connect(wire::DRAG_EXPORT_TREE)?;
     wire::write_collected_tree(&mut stream, &entries, wire::MAX_FILE_BYTES)?;
     wire::check_status(&mut stream)
@@ -447,17 +454,7 @@ impl DropFiles {
     }
 }
 
-fn copy_to_desktop(files: &[PathBuf]) -> io::Result<()> {
-    let desktop = shell::desktop_folder()?;
-    for source in files {
-        let published = super::desktop_drop::publish(&desktop, source, shell::rename_new)?;
-        shell::notify_creation(&published);
-    }
-    log_drag(&format!("desktop published {} item(s)", files.len()));
-    Ok(())
-}
-
-fn import(drop: DropFiles) -> io::Result<()> {
+fn import(client: &Client, drop: DropFiles) -> io::Result<()> {
     let point = drop.point();
     let screen_w = w32::system_metrics(w32::SM_CXSCREEN);
     let screen_h = w32::system_metrics(w32::SM_CYSCREEN);
@@ -469,20 +466,44 @@ fn import(drop: DropFiles) -> io::Result<()> {
         .and_then(w32::window_class_name)
         .unwrap_or_else(|| "<none>".to_owned());
 
+    let (data, item_count, keepalive) = if !drop.ids.is_empty() {
+        let entries = super::virtual_stream::fetch_host_manifest(client, &drop.ids)?;
+        let count = entries.len();
+        let provider = super::virtual_stream::VirtualFilesData::new(
+            client.clone(),
+            entries,
+            Vec::new(),
+            drop.ids,
+        );
+        let keepalive = provider.keepalive();
+        let data = com::create_virtual_data_object(provider);
+        (data, count, Some(keepalive))
+    } else {
+        let count = drop.files.len();
+        (
+            com::create_data_object(ShellDropDataObject::new(drop.files)),
+            count,
+            None,
+        )
+    };
+
     if desktop_at(point).is_some() {
+        let res = com::drop_on_desktop(&data, point);
         log_drag(&format!(
-            "desktop copy {} item(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class}",
-            drop.files.len(),
+            "desktop virtual drop {item_count} entry(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class} ok={}",
             point.x,
             point.y,
             screen_w,
-            screen_h
+            screen_h,
+            res.is_ok()
         ));
-        return copy_to_desktop(&drop.files);
+        std::mem::drop(data);
+        if res.is_ok() {
+            pump_until_released(keepalive);
+        }
+        return res;
     }
 
-    let file_count = drop.files.len();
-    let data = com::create_data_object(ShellDropDataObject::new(drop.files));
     let source = com::create_drop_source(Source {
         started: Instant::now(),
         first_poll: AtomicBool::new(false),
@@ -550,8 +571,9 @@ fn import(drop: DropFiles) -> io::Result<()> {
     let _ = release_mouse.join();
     mouse(x, y, 4);
     std::mem::drop(launcher);
+    std::mem::drop(data);
     log_drag(&format!(
-        "ole drop {file_count} item(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class} status={status:#x} effect={effect}",
+        "ole virtual drop {item_count} entry(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class} status={status:#x} effect={effect}",
         point.x,
         point.y,
         screen_w,
@@ -560,11 +582,30 @@ fn import(drop: DropFiles) -> io::Result<()> {
     #[cfg(test)]
     println!("OLE result: {status:#x}; effect: {effect}");
     if !com::is_drop_succeeded(status, effect) {
-        return Err(wire::fail(
-            "Windows drop target rejected the files; they remain in Downloads\\Qemu",
-        ));
+        return Err(wire::fail("Windows drop target rejected the files"));
     }
+    pump_until_released(keepalive);
     Ok(())
+}
+
+/// Keep this STA apartment alive and pumping COM RPC messages while Windows Explorer's
+/// asynchronous copy thread still holds references to our `IDataObject` or `IStream`s.
+fn pump_until_released(keepalive: Option<Arc<()>>) {
+    let Some(keepalive) = keepalive else {
+        return;
+    };
+    let mut idle_since: Option<Instant> = None;
+    while Arc::strong_count(&keepalive) > 1 {
+        if w32::pump_pending_messages() {
+            idle_since = None;
+        } else {
+            let since = *idle_since.get_or_insert_with(Instant::now);
+            if since.elapsed() > Duration::from_secs(300) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
 }
 
 fn desktop_at(point: Point) -> Option<Hwnd> {
@@ -601,6 +642,16 @@ fn desktop_at(point: Point) -> Option<Hwnd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::win32::shell;
+
+    fn test_client() -> Client {
+        Client {
+            address: "127.0.0.1:1".to_owned(),
+            token: String::new(),
+            downloads: std::env::temp_dir(),
+            receive_lock: Arc::new(std::sync::Mutex::new(())),
+        }
+    }
 
     #[test]
     fn a_press_wakes_the_poller_once_and_never_blocks_the_ui() {
@@ -671,12 +722,15 @@ mod tests {
                 desktop_at(center).is_some(),
                 "Another window covers the desktop"
             );
-            import(DropFiles {
-                ids: Vec::new(),
-                files: vec![source.clone()],
-                x: wire::COORDINATE_MAX / 2,
-                y: wire::COORDINATE_MAX / 2,
-            })
+            import(
+                &test_client(),
+                DropFiles {
+                    ids: Vec::new(),
+                    files: vec![source.clone()],
+                    x: wire::COORDINATE_MAX / 2,
+                    y: wire::COORDINATE_MAX / 2,
+                },
+            )
             .unwrap();
         }
         for _ in 0..30 {
@@ -732,14 +786,17 @@ mod tests {
                 vec![file.clone()]
             );
             drop(data);
-            let result = import(DropFiles {
-                ids: Vec::new(),
-                files: vec![file.clone()],
-                x: 150 * wire::COORDINATE_MAX
-                    / (w32::system_metrics(w32::SM_CXSCREEN) - 1) as u64,
-                y: 150 * wire::COORDINATE_MAX
-                    / (w32::system_metrics(w32::SM_CYSCREEN) - 1) as u64,
-            });
+            let result = import(
+                &test_client(),
+                DropFiles {
+                    ids: Vec::new(),
+                    files: vec![file.clone()],
+                    x: 150 * wire::COORDINATE_MAX
+                        / (w32::system_metrics(w32::SM_CXSCREEN) - 1) as u64,
+                    y: 150 * wire::COORDINATE_MAX
+                        / (w32::system_metrics(w32::SM_CYSCREEN) - 1) as u64,
+                },
+            );
             let copied = receive.recv_timeout(Duration::from_secs(3));
             com::revoke_drag_drop(hwnd);
             drop(window);

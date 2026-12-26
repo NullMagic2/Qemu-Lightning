@@ -4,16 +4,17 @@
 //! blocking network I/O, file reads, and WIC image conversions.
 use super::{
     clipboard_html, clipboard_image,
+    virtual_stream::{self, VirtualEntry, VirtualFilesData},
     win32::{
         clipboard::{self, ClipboardSession, CF_DIB, CF_DIBV5, CF_UNICODETEXT},
-        com::CoInitGuard,
+        com::{self, CoInitGuard},
         shell_drop,
         window as w32, GlobalBuffer, Hwnd,
     },
     wire, Client,
 };
 use std::{
-    io,
+    io::{self, Write},
     path::PathBuf,
     sync::{
         atomic::{AtomicU32, Ordering},
@@ -278,6 +279,13 @@ enum ClipRequest {
         items: Vec<(u32, GlobalBuffer)>,
         reply: mpsc::SyncSender<PublishOutcome>,
     },
+    PublishVirtual {
+        expected: u32,
+        client: Client,
+        entries: Vec<VirtualEntry>,
+        extra_formats: Vec<(u16, Vec<u8>)>,
+        reply: mpsc::SyncSender<PublishOutcome>,
+    },
 }
 
 struct BridgeState {
@@ -360,6 +368,29 @@ impl UiBridge {
                 reply,
             } => {
                 let _ = reply.send(publish_on_thread(window, expected, items));
+            }
+            ClipRequest::PublishVirtual {
+                expected,
+                client,
+                entries,
+                extra_formats,
+                reply,
+            } => {
+                let outcome = if clipboard::sequence_number() != expected {
+                    PublishOutcome::Stale
+                } else {
+                    let data = com::create_virtual_data_object(VirtualFilesData::new(
+                        client,
+                        entries,
+                        extra_formats,
+                        Vec::new(),
+                    ));
+                    match com::ole_set_clipboard(&data) {
+                        Ok(()) => PublishOutcome::Published(clipboard::sequence_number()),
+                        Err(_) => PublishOutcome::OpenFailed,
+                    }
+                };
+                let _ = reply.send(outcome);
             }
         }
     }
@@ -564,6 +595,36 @@ fn synchronize_guest_files(
     bundle: Option<&wire::ClipboardBundle>,
     entries: &[wire::LocalTreeEntry],
 ) -> io::Result<wire::ClipboardBundleReply> {
+    let manifest: Vec<wire::StreamEntry> = entries
+        .iter()
+        .map(|e| wire::StreamEntry {
+            relative_path: e.relative_path.clone(),
+            is_dir: e.source.is_none(),
+            size: e.size,
+        })
+        .collect();
+    // Prefer zero-copy FUSE streaming so Ctrl+C on multi-GB Windows files publishes in < 5ms
+    // and Ubuntu / Nautilus shows its native copy progress dialog on Ctrl+V.
+    if let Ok(mut stream) = client.connect(wire::GUEST_STREAM_EXPORT) {
+        let sent = stream
+            .write_all(&[wire::GUEST_EXPORT_CLIPBOARD])
+            .and_then(|_| version.write(&mut stream))
+            .and_then(|_| wire::clipboard_bundle_write(&mut stream, bundle))
+            .and_then(|_| wire::write_stream_manifest(&mut stream, &manifest))
+            .and_then(|_| stream.flush())
+            .and_then(|_| wire::check_status(&mut stream))
+            .and_then(|_| wire::ClipboardBundleReply::read(&mut stream));
+        if let Ok(reply) = sent {
+            if reply.accepted {
+                let sources: Vec<Option<PathBuf>> =
+                    entries.iter().map(|e| e.source.clone()).collect();
+                thread::spawn(move || {
+                    virtual_stream::serve_guest_stream_reads(stream, sources);
+                });
+            }
+            return Ok(reply);
+        }
+    }
     let timeout = Duration::from_secs(wire::IO_SECONDS);
     let mut stream = client.connect_with_timeout(wire::CLIPBOARD_PUT_FILES, timeout)?;
     version.write(&mut stream)?;
@@ -581,7 +642,6 @@ struct Worker {
     acknowledged: Arc<AtomicU32>,
     operation: u8,
     rich_confirmed: bool,
-    attempts: super::download::Attempts,
 }
 
 impl Worker {
@@ -670,34 +730,38 @@ impl Worker {
         if reply.waiting {
             return POLL_READY;
         }
-        if let Some(incoming) = reply.bundle {
+        if let Some(mut incoming) = reply.bundle {
             if clipboard::sequence_number() == observed {
-                // Download any copied host files/directories and prepare all
-                // clipboard representations before replacing the clipboard.
-                // A busy Explorer clipboard, missing source or a full drive must not
-                // redownload the same folder indefinitely.
-                if !incoming.files.is_empty() && !self.attempts.allow(&reply.version) {
-                    self.version = reply.version;
-                    return POLL_READY;
-                }
-                let staged_files = match super::download::stage(
-                    &self.client, &reply.version, &incoming.files,
-                    || clipboard::sequence_number() == observed,
-                ) {
-                    Ok(files) => files,
-                    Err(error) => {
-                        super::ole_drag::log_drag(&format!("clipboard download: {error}"));
+                let outcome = if !incoming.files.is_empty() {
+                    // Expose host files virtually via OleSetClipboard (CFSTR_FILEDESCRIPTORW +
+                    // CFSTR_FILECONTENTS IStream) so Ctrl+V in Windows immediately shows the
+                    // native Windows copy progress dialog with zero pre-download staging.
+                    let entries: Vec<VirtualEntry> = incoming
+                        .files
+                        .drain(..)
+                        .map(|f| VirtualEntry {
+                            stream_id: f.id,
+                            entry_index: 0,
+                            relative_path: f.relative_path,
+                            is_dir: f.is_dir,
+                            size: f.size,
+                        })
+                        .collect();
+                    let extra_formats = prepare_raw_formats(&self.formats, incoming);
+                    self.bridge.dispatch(|reply| ClipRequest::PublishVirtual {
+                        expected: observed,
+                        client: self.client.clone(),
+                        entries,
+                        extra_formats,
+                        reply,
+                    })
+                } else {
+                    let Ok(items) = prepare(&self.formats, incoming, &[]) else {
                         return POLL_DISABLED;
-                    }
+                    };
+                    self.bridge.publish(observed, items)
                 };
-                if clipboard::sequence_number() != observed {
-                    self.version = reply.version;
-                    return POLL_READY;
-                }
-                let Ok(items) = prepare(&self.formats, incoming, &staged_files) else {
-                    return POLL_DISABLED;
-                };
-                match self.bridge.publish(observed, items) {
+                match outcome {
                     Ok(PublishOutcome::Published(seq)) => {
                         self.acknowledged.store(seq, Ordering::Release);
                     }
@@ -719,6 +783,30 @@ impl Worker {
         self.version = reply.version;
         POLL_READY
     }
+}
+
+fn prepare_raw_formats(formats: &Formats, mut bundle: wire::ClipboardBundle) -> Vec<(u16, Vec<u8>)> {
+    let mut out = Vec::new();
+    if let Some(png) = bundle.png.take() {
+        if let Ok(decoded) = clipboard_image::decode(&png) {
+            if formats.png != 0 {
+                out.push((formats.png as u16, png));
+            }
+            out.push((CF_DIBV5 as u16, decoded.into_dib()));
+        }
+    }
+    if let Some(html) = bundle.html {
+        if bundle.text.is_none() {
+            bundle.text = clipboard_html::plain(&html);
+        }
+        if formats.html != 0 {
+            out.push((formats.html as u16, clipboard_html::envelope(&html)));
+        }
+    }
+    if let Some(text) = bundle.text {
+        out.push((CF_UNICODETEXT as u16, windows_text(&text)));
+    }
+    out
 }
 
 pub(super) struct Sync {
@@ -745,7 +833,6 @@ impl Sync {
                 acknowledged: worker_acknowledged,
                 operation: wire::CLIPBOARD_SYNC_FILES,
                 rich_confirmed: false,
-                attempts: Default::default(),
             };
             while state.bridge.is_open() {
                 thread::park_timeout(state.poll());

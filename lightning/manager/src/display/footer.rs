@@ -7,7 +7,7 @@ use crate::{
     state::Power,
     widgets::{self, UiResult},
 };
-use hextk::{widget_box::WidgetBox, Button, ProgressBar, ProgressBarEllipsize};
+use hextk::{widget_box::WidgetBox, Button};
 use std::cell::RefCell;
 
 pub const HEIGHT: i32 = 38;
@@ -19,7 +19,6 @@ pub struct Footer {
     fullscreen: Button,
     sound: Button,
     network: Button,
-    progress: ProgressBar,
     last: RefCell<Option<(Option<bool>, Option<bool>, String)>>,
 }
 
@@ -71,11 +70,6 @@ impl Footer {
     pub fn new() -> UiResult<Self> {
         let row = widgets::row(8);
         let space = widgets::column(0);
-        let progress = ProgressBar::new();
-        progress.set_show_text(true)?;
-        progress.set_ellipsize(ProgressBarEllipsize::End)?;
-        widgets::center(&progress)?;
-        widgets::grow(&space, progress.clone())?;
         widgets::grow(&row, space)?;
         let button = |glyph, label| -> UiResult<Button> {
             let b =
@@ -93,7 +87,6 @@ impl Footer {
             fullscreen,
             sound,
             network,
-            progress,
             last: RefCell::default(),
         })
     }
@@ -115,26 +108,6 @@ impl Footer {
                 }
             }
         })?;
-        Ok(())
-    }
-
-    pub fn update_progress(&self) -> UiResult {
-        let status = lightning_protocol::progress::snapshot().or_else(|| {
-            lightning_protocol::progress::recent_notice().map(|text| (String::new(), 0.0, text))
-        });
-        widgets::set_shown(&self.progress.widget(), status.is_some())?;
-        if let Some((caption, fraction, phase)) = status {
-            let text = if caption.is_empty() {
-                tr(phase).to_owned()
-            } else {
-                format!("{}  ·  {caption}", tr(phase))
-            };
-            if self.progress.text().as_deref() != Some(&text) {
-                self.progress.set_text(Some(&text))?;
-                self.progress.set_fraction(fraction);
-                self.progress.widget().queue_draw()?;
-            }
-        }
         Ok(())
     }
 

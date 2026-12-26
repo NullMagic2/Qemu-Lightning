@@ -63,6 +63,13 @@ impl ClipboardBroker {
         Ok(())
     }
 
+    pub fn resolve_source(&self, id: &str) -> Option<PathBuf> {
+        if !self.enabled.load(Ordering::Acquire) {
+            return None;
+        }
+        self.files.lock().ok()?.sources.get(id).cloned()
+    }
+
     pub fn serve_get_file(&self, stream: &mut (impl Read + Write)) -> Result<()> {
         self.ensure_enabled()?;
         let id = wire::text_read(stream)?;
@@ -91,45 +98,6 @@ impl ClipboardBroker {
         Ok(())
     }
 
-    /// Send exactly the published manifest in order, without holding the cache
-    /// mutex during disk or network I/O. Old guests can still fetch one file.
-    pub fn serve_batch(&self, stream: &mut (impl Read + Write)) -> Result<()> {
-        self.ensure_enabled()?;
-        stream.write_all(&[wire::SUCCESS])?;
-        let version = wire::ClipboardVersion::read(stream)?;
-        let first = wire::text_read(stream)?;
-        let items = {
-            let cache = self.files.lock().map_err(|_| anyhow::anyhow!("Clipboard unavailable"))?;
-            ensure!(cache.epoch == version.epoch && cache.revision == version.revision,
-                    "Clipboard changed");
-            let mut items = Vec::new();
-            for item in cache.entries.iter().filter(|item| !item.is_dir) {
-                if items.is_empty() {
-                    ensure!(item.id == first, "Clipboard selection changed");
-                }
-                items.push((cache.sources.get(&item.id).context("Missing source")?.clone(), item.size));
-            }
-            ensure!(!items.is_empty(), "Empty batch");
-            items
-        };
-        let progress = lightning_protocol::progress::CopyProgress::start(
-            Some(items.iter().map(|(_, size)| size).sum()), items.len(),
-        );
-        let mut writer = std::io::BufWriter::with_capacity(wire::COPY_BUFFER_BYTES, stream);
-        for (source, size) in items {
-            self.ensure_enabled()?;
-            let mut file = OpenOptions::new().read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(source)?;
-            let meta = file.metadata()?;
-            ensure!(meta.is_file() && meta.len() == size, "Clipboard file changed");
-            wire::u64_write(&mut writer, size)?;
-            progress.copy(&mut file, &mut writer, size)?;
-        }
-        writer.write_all(&[wire::SUCCESS])?;
-        writer.flush()?;
-        Ok(())
-    }
-
     pub fn serve_formats(
         &self,
         stream: &mut (impl Read + Write),
@@ -141,6 +109,19 @@ impl ClipboardBroker {
         let bundle = wire::clipboard_bundle_read(stream)?;
         self.exchange_formats(stream, decoder, version, bundle, None, allow_files)?;
         Ok(())
+    }
+
+    /// Publish virtual FUSE-backed guest clipboard paths immediately without staging a copy.
+    pub fn publish_guest_stream_files(
+        &self,
+        stream: &mut impl Write,
+        decoder: &dyn PhotoDecoder,
+        version: wire::ClipboardVersion,
+        bundle: Option<wire::ClipboardBundle>,
+        fuse_paths: &[PathBuf],
+    ) -> Result<bool> {
+        self.ensure_enabled()?;
+        self.exchange_formats(stream, decoder, version, bundle, Some(fuse_paths), true)
     }
 
     pub fn serve_guest_files(

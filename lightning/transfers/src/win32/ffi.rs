@@ -33,16 +33,28 @@ pub const GMEM_ZEROINIT: u32 = 0x0040;
 pub const GHND: u32 = GMEM_MOVEABLE | GMEM_ZEROINIT;
 
 pub const S_OK: Hr = 0;
+pub const S_FALSE: Hr = 1;
 pub const E_NOTIMPL: Hr = 0x8000_4001u32 as i32;
 pub const E_NOINTERFACE: Hr = 0x8000_4002u32 as i32;
 pub const E_POINTER: Hr = 0x8000_4003u32 as i32;
 pub const E_OUTOFMEMORY: Hr = 0x8007_000eu32 as i32;
+pub const STG_E_INVALIDFUNCTION: Hr = 0x8003_0001u32 as i32;
+pub const STG_E_ACCESSDENIED: Hr = 0x8003_0005u32 as i32;
+pub const STG_E_READFAULT: Hr = 0x8003_001eu32 as i32;
 pub const OLE_E_ADVISENOTSUPPORTED: Hr = 0x8004_0003u32 as i32;
 pub const DV_E_FORMATETC: Hr = 0x8004_0064u32 as i32;
+pub const DV_E_LINDEX: Hr = 0x8004_0068u32 as i32;
 pub const DATA_S_SAMEFORMATETC: Hr = 0x0004_0130;
 pub const DRAGDROP_S_DROP: Hr = 0x0004_0100;
 pub const DRAGDROP_S_CANCEL: Hr = 0x0004_0101;
 pub const DRAGDROP_S_USEDEFAULTCURSORS: Hr = 0x0004_0102;
+
+pub const TYMED_HGLOBAL: u32 = 1;
+pub const TYMED_ISTREAM: u32 = 4;
+pub const STGTY_STREAM: u32 = 2;
+pub const STREAM_SEEK_SET: u32 = 0;
+pub const STREAM_SEEK_CUR: u32 = 1;
+pub const STREAM_SEEK_END: u32 = 2;
 
 pub const GR_GDIOBJECTS: u32 = 0;
 
@@ -217,6 +229,24 @@ pub struct StgMediumRaw {
     pub handle: Handle,
     pub owner: Handle,
 }
+
+#[repr(C)]
+pub struct StatStg {
+    pub name: *mut u16,
+    pub kind: u32,
+    pub _pad0: u32,
+    pub size: u64,
+    pub mtime: [u32; 2],
+    pub ctime: [u32; 2],
+    pub atime: [u32; 2],
+    pub mode: u32,
+    pub locks_supported: u32,
+    pub clsid: Guid,
+    pub state_bits: u32,
+    pub reserved: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<StatStg>() == 80);
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -440,6 +470,7 @@ extern "system" {
         path: *mut *mut u16,
     ) -> Hr;
     pub fn SHChangeNotify(event: i32, flags: u32, item: *const c_void, other: *const c_void);
+    pub fn SHGetDesktopFolder(out: OutHandle) -> Hr;
     #[cfg(test)]
     pub fn SHGetPathFromIDListEx(pidl: Handle, path: *mut u16, length: u32, flags: u32) -> i32;
 }
@@ -458,6 +489,8 @@ extern "system" {
     pub fn CoTaskMemFree(memory: Handle);
     pub fn OleInitialize(reserved: Handle) -> Hr;
     pub fn OleUninitialize();
+    pub fn OleSetClipboard(data: Handle) -> Hr;
+    pub fn OleFlushClipboard() -> Hr;
     pub fn RegisterDragDrop(window: Handle, target: Handle) -> Hr;
     pub fn RevokeDragDrop(window: Handle) -> Hr;
     pub fn ReleaseStgMedium(medium: *mut StgMediumRaw);

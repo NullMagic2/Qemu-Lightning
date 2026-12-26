@@ -253,10 +253,6 @@ impl Display {
         self.0.screen.available(slot)
     }
 
-    pub fn update_progress(&self) -> UiResult {
-        self.0.footer.update_progress()
-    }
-
     pub fn failed(&self, id: Uuid, message: &str) {
         if self.machine() == Some(id) {
             self.disconnect();

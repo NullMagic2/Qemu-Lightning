@@ -7,14 +7,71 @@ use crate::wire::{self, clipboard_part, fail, filename, u64_read, u64_write};
 use std::{
     collections::HashSet,
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
-pub const MAX_CLIPBOARD_FILES: usize = 4096;
+pub const MAX_CLIPBOARD_FILES: usize = 65_536;
 pub const MAX_CLIPBOARD_TOTAL_BYTES: u64 = wire::MAX_FILE_BYTES;
 pub const MAX_CLIPBOARD_PATH_BYTES: usize = 1024;
-pub const MAX_CLIPBOARD_DEPTH: usize = 32;
+pub const MAX_CLIPBOARD_DEPTH: usize = 64;
+
+/// Metadata-only entry sent across the wire for virtual streaming transfers (zero pre-copying).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamEntry {
+    pub relative_path: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+pub fn write_stream_manifest(writer: &mut impl Write, entries: &[StreamEntry]) -> io::Result<()> {
+    if entries.is_empty() || entries.len() > MAX_CLIPBOARD_FILES {
+        return Err(fail("Invalid stream manifest entry count"));
+    }
+    u64_write(writer, entries.len() as u64)?;
+    for entry in entries {
+        relative_path(&entry.relative_path)?;
+        writer.write_all(&[u8::from(entry.is_dir)])?;
+        u64_write(writer, entry.relative_path.len() as u64)?;
+        writer.write_all(entry.relative_path.as_bytes())?;
+        u64_write(writer, if entry.is_dir { 0 } else { entry.size })?;
+    }
+    Ok(())
+}
+
+pub fn read_stream_manifest(reader: &mut impl Read) -> io::Result<Vec<StreamEntry>> {
+    let count = u64_read(reader)?;
+    if count == 0 || count > MAX_CLIPBOARD_FILES as u64 {
+        return Err(fail("Stream manifest entry count exceeds limit"));
+    }
+    let mut entries = Vec::with_capacity(count.min(1024) as usize);
+    let mut seen = HashSet::with_capacity(count.min(1024) as usize);
+    for _ in 0..count {
+        let mut kind = [0u8; 1];
+        reader.read_exact(&mut kind)?;
+        let is_dir = match kind[0] {
+            0 => false,
+            1 => true,
+            _ => return Err(fail("Unknown manifest entry kind")),
+        };
+        let rel = String::from_utf8(clipboard_part(reader, MAX_CLIPBOARD_PATH_BYTES)?)
+            .map_err(io::Error::other)?;
+        relative_path(&rel)?;
+        if !seen.insert(rel.to_ascii_lowercase()) {
+            return Err(fail("Duplicate path in stream manifest"));
+        }
+        let size = u64_read(reader)?;
+        if size > wire::MAX_FILE_BYTES {
+            return Err(fail("Entry size exceeds limit"));
+        }
+        entries.push(StreamEntry {
+            relative_path: rel,
+            is_dir,
+            size: if is_dir { 0 } else { size },
+        });
+    }
+    Ok(entries)
+}
 
 pub fn relative_path(path: &str) -> io::Result<()> {
     if path.is_empty()
@@ -214,59 +271,30 @@ pub fn write_collected_tree(
     entries: &[LocalTreeEntry],
     max_bytes: u64,
 ) -> io::Result<()> {
-    write_tree_from(writer, entries, max_bytes, 0).map(drop)
-}
-
-/// The cursor includes framing bytes. A disconnect in the middle of a UTF-8
-/// name or a length field must resume just as precisely as one inside a file.
-pub fn write_tree_from(
-    writer: &mut impl Write,
-    entries: &[LocalTreeEntry],
-    max_bytes: u64,
-    mut skip: u64,
-) -> io::Result<std::sync::Arc<crate::progress::CopyProgress>> {
     if entries.is_empty() {
         return Err(fail("Empty tree transfer"));
     }
-    let total = entries.iter().try_fold(0u64, |sum, e| {
-        sum.checked_add(e.size).filter(|n| *n <= max_bytes)
+    entries.iter().try_fold(0u64, |sum, e| {
+        sum.checked_add(e.size)
+            .filter(|n| *n <= max_bytes)
             .ok_or_else(|| fail("Transfer size exceeds limit"))
     })?;
-    let progress = crate::progress::CopyProgress::start(Some(total), entries.len());
-    let mut header = Vec::new();
-    u64_write(&mut header, entries.len() as u64)?;
+    u64_write(writer, entries.len() as u64)?;
     for entry in entries {
         relative_path(&entry.relative_path)?;
-        header.push(u8::from(entry.source.is_none()));
-        u64_write(&mut header, entry.relative_path.len() as u64)?;
-        header.extend_from_slice(entry.relative_path.as_bytes());
-        if entry.source.is_some() {
-            u64_write(&mut header, entry.size)?;
-        }
-        let prefix = skip.min(header.len() as u64);
-        writer.write_all(&header[prefix as usize..])?;
-        skip -= prefix;
-        header.clear();
+        writer.write_all(&[u8::from(entry.source.is_none())])?;
+        u64_write(writer, entry.relative_path.len() as u64)?;
+        writer.write_all(entry.relative_path.as_bytes())?;
         if let Some(path) = &entry.source {
             let mut file = open_safe_local_file(path)?;
             if file.metadata()?.len() != entry.size {
                 return Err(fail("File changed during transfer"));
             }
-            let offset = skip.min(entry.size);
-            if offset > 0 {
-                file.seek(SeekFrom::Start(offset))?;
-                progress.resume_bytes(offset);
-                skip -= offset;
-            }
-            progress.copy(&mut file, writer, entry.size - offset)?;
-        } else {
-            progress.finish_item();
+            u64_write(writer, entry.size)?;
+            wire::receive_file(&mut file, writer, entry.size)?;
         }
     }
-    if skip != 0 {
-        return Err(fail("Offset past end of tree"));
-    }
-    Ok(progress)
+    Ok(())
 }
 
 fn resolve_tree_target(
@@ -305,10 +333,6 @@ pub fn copy_collected_tree(
     }
     let mut top_names = Vec::new();
     let mut seen_paths = HashSet::with_capacity(entries.len());
-    let progress = crate::progress::CopyProgress::start(
-        Some(entries.iter().map(|e| e.size).sum()), entries.len(),
-    );
-    progress.phase("Preparing files");
     let mut copied_bytes = 0u64;
     for entry in entries {
         let target = resolve_tree_target(
@@ -318,10 +342,7 @@ pub fn copy_collected_tree(
             &mut seen_paths,
         )?;
         match &entry.source {
-            None => {
-                fs::create_dir_all(&target)?;
-                progress.finish_item();
-            }
+            None => fs::create_dir_all(&target)?,
             Some(path) => {
                 let mut source = open_safe_local_file(path)?;
                 let size = source.metadata()?.len();
@@ -338,7 +359,7 @@ pub fn copy_collected_tree(
                     .write(true)
                     .create_new(true)
                     .open(&target)?;
-                progress.copy(&mut source, &mut out, size)?;
+                wire::receive_file(&mut source, &mut out, size)?;
                 out.flush()?;
             }
         }
@@ -351,17 +372,6 @@ pub fn read_tree(
     destination: &Path,
     max_entries: usize,
     max_bytes: u64,
-    check_budget: impl FnMut(u64) -> io::Result<()>,
-) -> io::Result<Vec<String>> {
-    read_sized_tree(reader, destination, max_entries, max_bytes, None, check_budget)
-}
-
-pub fn read_sized_tree(
-    reader: &mut impl Read,
-    destination: &Path,
-    max_entries: usize,
-    max_bytes: u64,
-    expected: Option<u64>,
     mut check_budget: impl FnMut(u64) -> io::Result<()>,
 ) -> io::Result<Vec<String>> {
     let count = u64_read(reader)?;
@@ -369,7 +379,6 @@ pub fn read_sized_tree(
         return Err(fail("Tree entry count exceeds limit"));
     }
     let mut top_names = Vec::new();
-    let progress = crate::progress::CopyProgress::start(expected, count as usize);
     let mut seen_paths = HashSet::with_capacity(count as usize);
     let mut total_bytes = 0u64;
     for _ in 0..count {
@@ -385,7 +394,6 @@ pub fn read_sized_tree(
         let target = resolve_tree_target(destination, &rel, &mut top_names, &mut seen_paths)?;
         if is_dir {
             fs::create_dir_all(&target)?;
-            progress.finish_item();
         } else {
             let size = u64_read(reader)?;
             total_bytes = total_bytes
@@ -402,12 +410,9 @@ pub fn read_sized_tree(
                 .write(true)
                 .create_new(true)
                 .open(&target)?;
-            progress.copy(reader, &mut file, size)?;
+            wire::receive_file(reader, &mut file, size)?;
             file.flush()?;
         }
-    }
-    if expected.is_some_and(|bytes| bytes != total_bytes) {
-        return Err(fail("Incomplete transfer"));
     }
     Ok(top_names)
 }
@@ -436,23 +441,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resumes_every_byte_including_headers_and_multibyte_names() {
-        let root = std::env::temp_dir().join(format!("tree-resume-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("ação"), b"abc").unwrap();
-        fs::write(root.join("empty"), b"").unwrap();
-        fs::write(root.join("more"), b"defg").unwrap();
-        let (entries, _) = collect_local_tree(&[root.clone()], 8, 7).unwrap();
-        let mut data = Vec::new();
-        write_collected_tree(&mut data, &entries, 7).unwrap();
-        for i in 0..=data.len() {
-            let mut tail = Vec::new();
-            write_tree_from(&mut tail, &entries, 7, i as u64).unwrap();
-            assert_eq!(tail, data[i..]);
-        }
-        assert!(write_tree_from(&mut Vec::new(), &entries, 7, data.len() as u64 + 1).is_err());
-        assert!(write_tree_from(&mut Vec::new(), &entries, 6, 0).is_err());
-        fs::remove_dir_all(root).unwrap();
+    fn stream_manifest_round_trips_large_files_and_folders() {
+        let entries = vec![
+            StreamEntry {
+                relative_path: "Movies".into(),
+                is_dir: true,
+                size: 0,
+            },
+            StreamEntry {
+                relative_path: "Movies/4K Cut (ação).mkv".into(),
+                is_dir: false,
+                size: 25 * 1024 * 1024 * 1024, // 25 GiB
+            },
+        ];
+        let mut buf = Vec::new();
+        write_stream_manifest(&mut buf, &entries).unwrap();
+        let decoded = read_stream_manifest(&mut buf.as_slice()).unwrap();
+        assert_eq!(decoded, entries);
     }
 
     #[test]

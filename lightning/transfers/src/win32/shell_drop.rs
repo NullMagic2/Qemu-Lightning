@@ -28,6 +28,82 @@ use {
 pub const DROPFILES_HEADER_BYTES: usize = 20;
 pub const CF_HDROP_U16: u16 = 15;
 pub const SHELL_ID_LIST_FORMAT_NAME: &str = "Shell IDList Array";
+pub const FILE_GROUP_DESCRIPTOR_W_NAME: &str = "FileGroupDescriptorW";
+pub const FILE_CONTENTS_NAME: &str = "FileContents";
+pub const PREFERRED_DROP_EFFECT_NAME: &str = "Preferred DropEffect";
+
+const FD_ATTRIBUTES: u32 = 0x0000_0004;
+const FD_FILESIZE: u32 = 0x0000_0040;
+const FD_PROGRESSUI: u32 = 0x0000_4000;
+const FD_UNICODE: u32 = 0x8000_0000;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+
+/// Win32 `FILEDESCRIPTORW` layout (592 bytes on x86_64 Windows).
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FileDescriptorW {
+    pub flags: u32,
+    pub clsid: [u8; 16],
+    pub sizel: [i32; 2],
+    pub pointl: [i32; 2],
+    pub attributes: u32,
+    pub creation_time: [u32; 2],
+    pub last_access_time: [u32; 2],
+    pub last_write_time: [u32; 2],
+    pub file_size_high: u32,
+    pub file_size_low: u32,
+    pub file_name: [u16; 260],
+}
+
+const _: () = assert!(std::mem::size_of::<FileDescriptorW>() == 592);
+
+/// Encode a Win32 `FILEGROUPDESCRIPTORW` (`CFSTR_FILEDESCRIPTORW`) payload from
+/// `(relative_path_with_slashes, is_dir, size)` entries. Setting `FD_PROGRESSUI | FD_FILESIZE`
+/// instructs Windows Explorer to display its native copy progress dialog with accurate byte totals.
+pub fn encode_file_group_descriptor_w<'a, I>(entries: I) -> Vec<u8>
+where
+    I: IntoIterator<Item = (&'a str, bool, u64)>,
+{
+    let items: Vec<(&'a str, bool, u64)> = entries.into_iter().collect();
+    let mut out = Vec::with_capacity(4 + items.len() * std::mem::size_of::<FileDescriptorW>());
+    out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+    for (rel_path, is_dir, size) in items {
+        let mut desc = FileDescriptorW {
+            flags: if is_dir {
+                FD_ATTRIBUTES | FD_PROGRESSUI | FD_UNICODE
+            } else {
+                FD_ATTRIBUTES | FD_FILESIZE | FD_PROGRESSUI | FD_UNICODE
+            },
+            clsid: [0; 16],
+            sizel: [0, 0],
+            pointl: [0, 0],
+            attributes: if is_dir {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_NORMAL
+            },
+            creation_time: [0, 0],
+            last_access_time: [0, 0],
+            last_write_time: [0, 0],
+            file_size_high: if is_dir { 0 } else { (size >> 32) as u32 },
+            file_size_low: if is_dir { 0 } else { size as u32 },
+            file_name: [0; 260],
+        };
+        let win_path = rel_path.replace('/', "\\");
+        for (slot, unit) in desc.file_name[..259].iter_mut().zip(win_path.encode_utf16()) {
+            *slot = unit;
+        }
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&desc as *const FileDescriptorW).cast::<u8>(),
+                std::mem::size_of::<FileDescriptorW>(),
+            )
+        };
+        out.extend_from_slice(bytes);
+    }
+    out
+}
 
 /// Build a Win32 UTF-16 `DROPFILES` (`CF_HDROP`) buffer from UTF-16 path slices.
 pub fn encode_drop_files_wide<I, S>(paths: I) -> Vec<u8>
@@ -332,5 +408,57 @@ mod tests {
         assert!(!is_valid_local_dos_wide_path(&w(r"relative\path.txt")));
         assert!(!is_valid_local_dos_wide_path(&w(r"C:")));
         assert!(!is_valid_local_dos_wide_path(&w("")));
+    }
+
+    #[test]
+    fn file_group_descriptor_encodes_64bit_sizes_and_windows_separators() {
+        let size_25_gib: u64 = 25 * 1024 * 1024 * 1024 + 12345;
+        let bytes = encode_file_group_descriptor_w([
+            ("big/folder", true, 0),
+            ("big/folder/video.mkv", false, size_25_gib),
+        ]);
+        let item_size = std::mem::size_of::<FileDescriptorW>();
+        assert_eq!(item_size, 592);
+        assert_eq!(bytes.len(), 4 + 2 * item_size);
+        let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        assert_eq!(count, 2);
+
+        let read_desc = |index: usize| -> FileDescriptorW {
+            let start = 4 + index * item_size;
+            let mut desc = unsafe { std::mem::zeroed::<FileDescriptorW>() };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes[start..].as_ptr(),
+                    (&mut desc as *mut FileDescriptorW).cast::<u8>(),
+                    item_size,
+                );
+            }
+            desc
+        };
+
+        let dir = read_desc(0);
+        assert_eq!(dir.attributes, FILE_ATTRIBUTE_DIRECTORY);
+        let dir_name: String = dir
+            .file_name
+            .iter()
+            .take_while(|&&ch| ch != 0)
+            .map(|&ch| char::from_u32(ch as u32).unwrap())
+            .collect();
+        assert_eq!(dir_name, r"big\folder");
+
+        let file = read_desc(1);
+        assert_eq!(file.attributes, FILE_ATTRIBUTE_NORMAL);
+        assert_eq!(file.flags & FD_PROGRESSUI, FD_PROGRESSUI);
+        assert_eq!(
+            ((file.file_size_high as u64) << 32) | file.file_size_low as u64,
+            size_25_gib
+        );
+        let file_name: String = file
+            .file_name
+            .iter()
+            .take_while(|&&ch| ch != 0)
+            .map(|&ch| char::from_u32(ch as u32).unwrap())
+            .collect();
+        assert_eq!(file_name, r"big\folder\video.mkv");
     }
 }

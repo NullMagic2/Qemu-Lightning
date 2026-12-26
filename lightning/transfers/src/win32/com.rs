@@ -8,11 +8,13 @@
 
 use super::{ffi, shell::HdropRef, GlobalBuffer, Hwnd};
 use std::{
+    cell::RefCell,
     ffi::c_void,
     io,
     marker::PhantomData,
+    mem::ManuallyDrop,
     ptr,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 pub use ffi::{Guid, Hr};
@@ -21,9 +23,22 @@ pub const DROPEFFECT_COPY: u32 = 1;
 const CF_HDROP: u16 = 15;
 
 const IID_IUNKNOWN: Guid = Guid::ole_iid(0);
+const IID_ISTREAM: Guid = Guid::ole_iid(0x0000_000c);
+const IID_ISEQUENTIALSTREAM: Guid = Guid::new(
+    0x0c73_3a30,
+    0x2a1c,
+    0x11ce,
+    [0xad, 0xe5, 0x00, 0xaa, 0x00, 0x44, 0x77, 0x3d],
+);
 const IID_IDATAOBJECT: Guid = Guid::ole_iid(0x10e);
 const IID_IDROPSOURCE: Guid = Guid::ole_iid(0x121);
 const IID_IDROPTARGET: Guid = Guid::ole_iid(0x122);
+const IID_IDATAOBJECTASYNCCAPABILITY: Guid = Guid::new(
+    0x3d8b_0590,
+    0xf691,
+    0x11d2,
+    [0x8e, 0xa9, 0x00, 0x60, 0x97, 0xdf, 0x5b, 0xd4],
+);
 
 pub fn check_hr(hr: Hr) -> io::Result<()> {
     if hr < 0 {
@@ -140,6 +155,12 @@ impl ComPtr {
 
     pub(crate) fn as_raw(&self) -> ffi::Handle {
         self.raw
+    }
+
+    pub(crate) fn into_raw(self) -> ffi::Handle {
+        let raw = self.raw;
+        let _ = ManuallyDrop::new(self);
+        raw
     }
 
     pub(crate) unsafe fn vtable<T>(&self) -> &T {
@@ -646,6 +667,603 @@ pub fn do_drag_drop(data: &ComPtr, source: &ComPtr, allowed_effects: u32) -> (Hr
 
 pub fn is_drop_succeeded(status: Hr, effect: u32) -> bool {
     status == ffi::DRAGDROP_S_DROP && (effect & DROPEFFECT_COPY) != 0
+}
+
+pub fn ole_set_clipboard(data: &ComPtr) -> io::Result<()> {
+    check_hr(unsafe { ffi::OleSetClipboard(data.as_raw()) })
+}
+
+#[repr(C)]
+struct IShellFolderVtable {
+    base: UnknownVtable,
+    before_create_view: [usize; 5],
+    create_view_object:
+        unsafe extern "system" fn(ffi::Handle, ffi::Handle, *const Guid, ffi::OutHandle) -> Hr,
+}
+
+/// Drop `data` directly onto the Windows Desktop shell folder via its COM `IDropTarget`.
+/// Windows Explorer immediately opens its native async copy progress dialog with zero synthetic clicks.
+pub fn drop_on_desktop(data: &ComPtr, point: ffi::Point) -> io::Result<()> {
+    let desktop_folder = ComPtr::create(|out| unsafe { ffi::SHGetDesktopFolder(out) })?;
+    let drop_target = ComPtr::create(|out| unsafe {
+        (desktop_folder.vtable::<IShellFolderVtable>().create_view_object)(
+            desktop_folder.as_raw(),
+            ptr::null_mut(),
+            &IID_IDROPTARGET,
+            out,
+        )
+    })?;
+    let mut effect = DROPEFFECT_COPY;
+    check_hr(unsafe {
+        (drop_target.vtable::<DropTargetVtable>().enter)(
+            drop_target.as_raw(),
+            data.as_raw(),
+            1, // MK_LBUTTON
+            point,
+            &mut effect,
+        )
+    })?;
+    if effect == 0 {
+        unsafe {
+            (drop_target.vtable::<DropTargetVtable>().leave)(drop_target.as_raw());
+        }
+        return Err(io::Error::other("Windows Desktop rejected virtual drop"));
+    }
+    effect = DROPEFFECT_COPY;
+    check_hr(unsafe {
+        (drop_target.vtable::<DropTargetVtable>().drop)(
+            drop_target.as_raw(),
+            data.as_raw(),
+            1,
+            point,
+            &mut effect,
+        )
+    })?;
+    Ok(())
+}
+
+// ============================================================================
+// Streaming COM IStream & Virtual IDataObject + IDataObjectAsyncCapability
+// ============================================================================
+
+/// Safe Rust trait backing a read-only Win32 COM `IStream` for on-demand host file streaming.
+pub trait StreamReader: 'static {
+    fn size(&self) -> u64;
+    fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+    fn seek_to(&mut self, pos: u64) -> io::Result<u64>;
+    fn position(&self) -> u64;
+}
+
+#[repr(C)]
+struct StreamBox {
+    header: ComHeader,
+    reader: RefCell<Box<dyn StreamReader>>,
+}
+
+#[repr(C)]
+struct IStreamVtable {
+    query: unsafe extern "system" fn(ffi::Handle, *const Guid, *mut ffi::Handle) -> Hr,
+    add: unsafe extern "system" fn(ffi::Handle) -> u32,
+    release: unsafe extern "system" fn(ffi::Handle) -> u32,
+    read: unsafe extern "system" fn(ffi::Handle, *mut u8, u32, *mut u32) -> Hr,
+    write: unsafe extern "system" fn(ffi::Handle, *const u8, u32, *mut u32) -> Hr,
+    seek: unsafe extern "system" fn(ffi::Handle, i64, u32, *mut u64) -> Hr,
+    set_size: unsafe extern "system" fn(ffi::Handle, u64) -> Hr,
+    copy_to: unsafe extern "system" fn(ffi::Handle, ffi::Handle, u64, *mut u64, *mut u64) -> Hr,
+    commit: unsafe extern "system" fn(ffi::Handle, u32) -> Hr,
+    revert: unsafe extern "system" fn(ffi::Handle) -> Hr,
+    lock_region: unsafe extern "system" fn(ffi::Handle, u64, u64, u32) -> Hr,
+    unlock_region: unsafe extern "system" fn(ffi::Handle, u64, u64, u32) -> Hr,
+    stat: unsafe extern "system" fn(ffi::Handle, *mut ffi::StatStg, u32) -> Hr,
+    clone_stream: unsafe extern "system" fn(ffi::Handle, *mut ffi::Handle) -> Hr,
+}
+
+unsafe extern "system" fn stream_query(
+    this: ffi::Handle,
+    id: *const Guid,
+    out: *mut ffi::Handle,
+) -> Hr {
+    if out.is_null() || id.is_null() {
+        return ffi::E_POINTER;
+    }
+    *out = ptr::null_mut();
+    if *id != IID_IUNKNOWN && *id != IID_ISEQUENTIALSTREAM && *id != IID_ISTREAM {
+        return ffi::E_NOINTERFACE;
+    }
+    *out = this;
+    com_add_ref(this);
+    ffi::S_OK
+}
+
+unsafe extern "system" fn stream_read(
+    this: ffi::Handle,
+    pv: *mut u8,
+    cb: u32,
+    pcb_read: *mut u32,
+) -> Hr {
+    if pv.is_null() && cb > 0 {
+        return ffi::E_POINTER;
+    }
+    if !pcb_read.is_null() {
+        *pcb_read = 0;
+    }
+    if cb == 0 {
+        return ffi::S_OK;
+    }
+    let obj = &*(this as *const StreamBox);
+    let mut reader = obj.reader.borrow_mut();
+    let slice = std::slice::from_raw_parts_mut(pv, cb as usize);
+    let mut total = 0usize;
+    while total < slice.len() {
+        match reader.read_bytes(&mut slice[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(_) => return ffi::STG_E_READFAULT,
+        }
+    }
+    if !pcb_read.is_null() {
+        *pcb_read = total as u32;
+    }
+    if total < cb as usize {
+        ffi::S_FALSE
+    } else {
+        ffi::S_OK
+    }
+}
+
+unsafe extern "system" fn stream_write(
+    _this: ffi::Handle,
+    _pv: *const u8,
+    _cb: u32,
+    _written: *mut u32,
+) -> Hr {
+    ffi::STG_E_ACCESSDENIED
+}
+
+unsafe extern "system" fn stream_seek(
+    this: ffi::Handle,
+    offset: i64,
+    origin: u32,
+    new_pos: *mut u64,
+) -> Hr {
+    let obj = &*(this as *const StreamBox);
+    let mut reader = obj.reader.borrow_mut();
+    let base: i128 = match origin {
+        ffi::STREAM_SEEK_SET => 0,
+        ffi::STREAM_SEEK_CUR => i128::from(reader.position()),
+        ffi::STREAM_SEEK_END => i128::from(reader.size()),
+        _ => return ffi::STG_E_INVALIDFUNCTION,
+    };
+    let target = base + i128::from(offset);
+    if target < 0 || target > i128::from(u64::MAX) {
+        return ffi::STG_E_INVALIDFUNCTION;
+    }
+    match reader.seek_to(target as u64) {
+        Ok(pos) => {
+            if !new_pos.is_null() {
+                *new_pos = pos;
+            }
+            ffi::S_OK
+        }
+        Err(_) => ffi::STG_E_READFAULT,
+    }
+}
+
+unsafe extern "system" fn stream_set_size(_this: ffi::Handle, _size: u64) -> Hr {
+    ffi::STG_E_ACCESSDENIED
+}
+
+unsafe extern "system" fn stream_copy_to(
+    this: ffi::Handle,
+    dest: ffi::Handle,
+    cb: u64,
+    pcb_read: *mut u64,
+    pcb_written: *mut u64,
+) -> Hr {
+    if dest.is_null() {
+        return ffi::E_POINTER;
+    }
+    let obj = &*(this as *const StreamBox);
+    let mut reader = obj.reader.borrow_mut();
+    let dest_vtable = &**(dest as *const *const IStreamVtable);
+    let mut remaining = cb;
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut total_read = 0u64;
+    let mut total_written = 0u64;
+    while remaining > 0 {
+        let want = remaining.min(buf.len() as u64) as usize;
+        let n = match reader.read_bytes(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => return ffi::STG_E_READFAULT,
+        };
+        total_read += n as u64;
+        let mut written = 0u32;
+        let hr = (dest_vtable.write)(dest, buf.as_ptr(), n as u32, &mut written);
+        total_written += u64::from(written);
+        if hr < 0 {
+            if !pcb_read.is_null() {
+                *pcb_read = total_read;
+            }
+            if !pcb_written.is_null() {
+                *pcb_written = total_written;
+            }
+            return hr;
+        }
+        remaining -= n as u64;
+    }
+    if !pcb_read.is_null() {
+        *pcb_read = total_read;
+    }
+    if !pcb_written.is_null() {
+        *pcb_written = total_written;
+    }
+    ffi::S_OK
+}
+
+unsafe extern "system" fn stream_commit(_this: ffi::Handle, _flags: u32) -> Hr {
+    ffi::S_OK
+}
+
+unsafe extern "system" fn stream_revert(_this: ffi::Handle) -> Hr {
+    ffi::E_NOTIMPL
+}
+
+unsafe extern "system" fn stream_lock(_this: ffi::Handle, _off: u64, _cb: u64, _kind: u32) -> Hr {
+    ffi::STG_E_INVALIDFUNCTION
+}
+
+unsafe extern "system" fn stream_stat(
+    this: ffi::Handle,
+    out: *mut ffi::StatStg,
+    _flags: u32,
+) -> Hr {
+    if out.is_null() {
+        return ffi::E_POINTER;
+    }
+    let obj = &*(this as *const StreamBox);
+    let size = obj.reader.borrow().size();
+    *out = ffi::StatStg {
+        name: ptr::null_mut(),
+        kind: ffi::STGTY_STREAM,
+        _pad0: 0,
+        size,
+        mtime: [0, 0],
+        ctime: [0, 0],
+        atime: [0, 0],
+        mode: 0, // STGM_READ
+        locks_supported: 0,
+        clsid: Guid::new(0, 0, 0, [0; 8]),
+        state_bits: 0,
+        reserved: 0,
+    };
+    ffi::S_OK
+}
+
+unsafe extern "system" fn stream_clone(_this: ffi::Handle, out: *mut ffi::Handle) -> Hr {
+    if !out.is_null() {
+        *out = ptr::null_mut();
+    }
+    ffi::E_NOTIMPL
+}
+
+static ISTREAM_VTABLE: IStreamVtable = IStreamVtable {
+    query: stream_query,
+    add: com_add_ref,
+    release: com_release::<StreamBox>,
+    read: stream_read,
+    write: stream_write,
+    seek: stream_seek,
+    set_size: stream_set_size,
+    copy_to: stream_copy_to,
+    commit: stream_commit,
+    revert: stream_revert,
+    lock_region: stream_lock,
+    unlock_region: stream_lock,
+    stat: stream_stat,
+    clone_stream: stream_clone,
+};
+
+pub fn create_istream<R: StreamReader>(reader: R) -> ComPtr {
+    let raw = Box::into_raw(Box::new(StreamBox {
+        header: ComHeader {
+            vtable: &ISTREAM_VTABLE as *const _ as *const c_void,
+            refs: AtomicU32::new(1),
+        },
+        reader: RefCell::new(Box::new(reader)),
+    })) as ffi::Handle;
+    ComPtr { raw }
+}
+
+/// Safe Rust provider for a virtual Shell `IDataObject` + `IDataObjectAsyncCapability`.
+/// Serves `CFSTR_FILEDESCRIPTORW` (`HGLOBAL`), `CFSTR_FILECONTENTS` (`IStream`),
+/// `Preferred DropEffect` (`HGLOBAL`), and any optional clipboard formats.
+pub trait VirtualDataProvider: 'static {
+    fn file_contents_format(&self) -> u16;
+    fn entry_count(&self) -> usize;
+    fn hglobal_formats(&self) -> Vec<u16>;
+    fn render_hglobal(&self, format: u16) -> Option<Vec<u8>>;
+    fn open_file_stream(&self, index: usize) -> Option<ComPtr>;
+    fn on_end_operation(&self) {}
+}
+
+#[repr(C)]
+struct AsyncCapVtable {
+    query: unsafe extern "system" fn(ffi::Handle, *const Guid, *mut ffi::Handle) -> Hr,
+    add: unsafe extern "system" fn(ffi::Handle) -> u32,
+    release: unsafe extern "system" fn(ffi::Handle) -> u32,
+    set_async_mode: unsafe extern "system" fn(ffi::Handle, i32) -> Hr,
+    get_async_mode: unsafe extern "system" fn(ffi::Handle, *mut i32) -> Hr,
+    start_operation: unsafe extern "system" fn(ffi::Handle, ffi::Handle) -> Hr,
+    in_operation: unsafe extern "system" fn(ffi::Handle, *mut i32) -> Hr,
+    end_operation: unsafe extern "system" fn(ffi::Handle, Hr, ffi::Handle, u32) -> Hr,
+}
+
+#[repr(C)]
+struct VirtualDataBox {
+    data_vtable: *const DataObjectVtable,
+    async_vtable: *const AsyncCapVtable,
+    refs: AtomicU32,
+    async_mode: AtomicBool,
+    in_operation: AtomicBool,
+    provider: Box<dyn VirtualDataProvider>,
+}
+
+const ASYNC_VTABLE_OFFSET: usize = std::mem::size_of::<*const DataObjectVtable>();
+
+unsafe fn vdata_from_async(this: ffi::Handle) -> *mut VirtualDataBox {
+    (this as *mut u8).sub(ASYNC_VTABLE_OFFSET) as *mut VirtualDataBox
+}
+
+unsafe fn vdata_query_inner(
+    obj: *mut VirtualDataBox,
+    id: *const Guid,
+    out: *mut ffi::Handle,
+) -> Hr {
+    if out.is_null() || id.is_null() {
+        return ffi::E_POINTER;
+    }
+    *out = ptr::null_mut();
+    if *id == IID_IUNKNOWN || *id == IID_IDATAOBJECT {
+        *out = obj as ffi::Handle;
+        (*obj).refs.fetch_add(1, Ordering::Relaxed);
+        return ffi::S_OK;
+    }
+    if *id == IID_IDATAOBJECTASYNCCAPABILITY {
+        *out = &mut (*obj).async_vtable as *mut _ as ffi::Handle;
+        (*obj).refs.fetch_add(1, Ordering::Relaxed);
+        return ffi::S_OK;
+    }
+    ffi::E_NOINTERFACE
+}
+
+unsafe fn vdata_add_inner(obj: *mut VirtualDataBox) -> u32 {
+    (*obj).refs.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+unsafe fn vdata_release_inner(obj: *mut VirtualDataBox) -> u32 {
+    let count = (*obj).refs.fetch_sub(1, Ordering::AcqRel) - 1;
+    if count == 0 {
+        drop(Box::from_raw(obj));
+    }
+    count
+}
+
+unsafe extern "system" fn vdata_query(
+    this: ffi::Handle,
+    id: *const Guid,
+    out: *mut ffi::Handle,
+) -> Hr {
+    vdata_query_inner(this as *mut VirtualDataBox, id, out)
+}
+
+unsafe extern "system" fn vdata_add(this: ffi::Handle) -> u32 {
+    vdata_add_inner(this as *mut VirtualDataBox)
+}
+
+unsafe extern "system" fn vdata_release(this: ffi::Handle) -> u32 {
+    vdata_release_inner(this as *mut VirtualDataBox)
+}
+
+unsafe extern "system" fn vdata_query_get(this: ffi::Handle, format: *const ffi::FormatEtc) -> Hr {
+    if format.is_null() {
+        return ffi::E_POINTER;
+    }
+    let obj = &*(this as *const VirtualDataBox);
+    let fmt = *format;
+    if fmt.aspect != 1 || fmt.format == 0 {
+        return ffi::DV_E_FORMATETC;
+    }
+    let fc = obj.provider.file_contents_format();
+    if fc != 0 && fmt.format == fc {
+        if fmt.medium & ffi::TYMED_ISTREAM == 0 {
+            return ffi::DV_E_FORMATETC;
+        }
+        if fmt.index != -1 && (fmt.index < 0 || (fmt.index as usize) >= obj.provider.entry_count()) {
+            return ffi::DV_E_LINDEX;
+        }
+        return ffi::S_OK;
+    }
+    if fmt.medium & ffi::TYMED_HGLOBAL != 0 && obj.provider.hglobal_formats().contains(&fmt.format)
+    {
+        ffi::S_OK
+    } else {
+        ffi::DV_E_FORMATETC
+    }
+}
+
+unsafe extern "system" fn vdata_get(
+    this: ffi::Handle,
+    format: *const ffi::FormatEtc,
+    medium: *mut ffi::StgMediumRaw,
+) -> Hr {
+    let status = vdata_query_get(this, format);
+    if status < 0 {
+        return status;
+    }
+    if medium.is_null() {
+        return ffi::E_POINTER;
+    }
+    let obj = &*(this as *const VirtualDataBox);
+    let fmt = *format;
+    let fc = obj.provider.file_contents_format();
+    if fc != 0 && fmt.format == fc {
+        let index = if fmt.index < 0 { 0 } else { fmt.index as usize };
+        let Some(stream) = obj.provider.open_file_stream(index) else {
+            return ffi::DV_E_LINDEX;
+        };
+        *medium = ffi::StgMediumRaw {
+            kind: ffi::TYMED_ISTREAM,
+            handle: stream.into_raw(),
+            owner: ptr::null_mut(),
+        };
+        return ffi::S_OK;
+    }
+    let Some(bytes) = obj.provider.render_hglobal(fmt.format) else {
+        return ffi::DV_E_FORMATETC;
+    };
+    let Ok(buffer) = GlobalBuffer::from_bytes_zeroinit(&bytes) else {
+        return ffi::E_OUTOFMEMORY;
+    };
+    *medium = ffi::StgMediumRaw {
+        kind: ffi::TYMED_HGLOBAL,
+        handle: buffer.into_raw(),
+        owner: ptr::null_mut(),
+    };
+    ffi::S_OK
+}
+
+unsafe extern "system" fn vdata_enum_formats(
+    this: ffi::Handle,
+    direction: u32,
+    out: *mut ffi::Handle,
+) -> Hr {
+    if direction != 1 {
+        return ffi::E_NOTIMPL;
+    }
+    let obj = &*(this as *const VirtualDataBox);
+    let mut formats: Vec<ffi::FormatEtc> = obj
+        .provider
+        .hglobal_formats()
+        .into_iter()
+        .filter(|&fmt| fmt != 0)
+        .map(|fmt| ffi::FormatEtc {
+            format: fmt,
+            target: ptr::null_mut(),
+            aspect: 1,
+            index: -1,
+            medium: ffi::TYMED_HGLOBAL,
+        })
+        .collect();
+    let fc = obj.provider.file_contents_format();
+    if fc != 0 {
+        formats.push(ffi::FormatEtc {
+            format: fc,
+            target: ptr::null_mut(),
+            aspect: 1,
+            index: -1,
+            medium: ffi::TYMED_ISTREAM,
+        });
+    }
+    ffi::SHCreateStdEnumFmtEtc(formats.len() as u32, formats.as_ptr(), out)
+}
+
+static VIRTUAL_DATA_VTABLE: DataObjectVtable = DataObjectVtable {
+    base: IDataObjectGetVtable {
+        query: vdata_query,
+        add: vdata_add,
+        release: vdata_release,
+        get: vdata_get,
+    },
+    here: data_not_impl_here,
+    query_get: vdata_query_get,
+    canonical: data_canonical,
+    set: data_not_impl_set,
+    enum_formats: vdata_enum_formats,
+    advise: data_advise,
+    unadvise: data_unadvise,
+    enum_advise: data_enum_advise,
+};
+
+unsafe extern "system" fn vasync_query(
+    this: ffi::Handle,
+    id: *const Guid,
+    out: *mut ffi::Handle,
+) -> Hr {
+    vdata_query_inner(vdata_from_async(this), id, out)
+}
+
+unsafe extern "system" fn vasync_add(this: ffi::Handle) -> u32 {
+    vdata_add_inner(vdata_from_async(this))
+}
+
+unsafe extern "system" fn vasync_release(this: ffi::Handle) -> u32 {
+    vdata_release_inner(vdata_from_async(this))
+}
+
+unsafe extern "system" fn vasync_set_mode(this: ffi::Handle, is_async: i32) -> Hr {
+    let obj = &*vdata_from_async(this);
+    obj.async_mode.store(is_async != 0, Ordering::Release);
+    ffi::S_OK
+}
+
+unsafe extern "system" fn vasync_get_mode(this: ffi::Handle, out: *mut i32) -> Hr {
+    if out.is_null() {
+        return ffi::E_POINTER;
+    }
+    let obj = &*vdata_from_async(this);
+    *out = i32::from(obj.async_mode.load(Ordering::Acquire));
+    ffi::S_OK
+}
+
+unsafe extern "system" fn vasync_start(this: ffi::Handle, _reserved: ffi::Handle) -> Hr {
+    let obj = &*vdata_from_async(this);
+    obj.in_operation.store(true, Ordering::Release);
+    ffi::S_OK
+}
+
+unsafe extern "system" fn vasync_in_op(this: ffi::Handle, out: *mut i32) -> Hr {
+    if out.is_null() {
+        return ffi::E_POINTER;
+    }
+    let obj = &*vdata_from_async(this);
+    *out = i32::from(obj.in_operation.load(Ordering::Acquire));
+    ffi::S_OK
+}
+
+unsafe extern "system" fn vasync_end(
+    this: ffi::Handle,
+    _result: Hr,
+    _reserved: ffi::Handle,
+    _effects: u32,
+) -> Hr {
+    let obj = &*vdata_from_async(this);
+    obj.in_operation.store(false, Ordering::Release);
+    obj.provider.on_end_operation();
+    ffi::S_OK
+}
+
+static ASYNC_CAP_VTABLE: AsyncCapVtable = AsyncCapVtable {
+    query: vasync_query,
+    add: vasync_add,
+    release: vasync_release,
+    set_async_mode: vasync_set_mode,
+    get_async_mode: vasync_get_mode,
+    start_operation: vasync_start,
+    in_operation: vasync_in_op,
+    end_operation: vasync_end,
+};
+
+pub fn create_virtual_data_object<P: VirtualDataProvider>(provider: P) -> ComPtr {
+    let raw = Box::into_raw(Box::new(VirtualDataBox {
+        data_vtable: &VIRTUAL_DATA_VTABLE,
+        async_vtable: &ASYNC_CAP_VTABLE,
+        refs: AtomicU32::new(1),
+        async_mode: AtomicBool::new(true),
+        in_operation: AtomicBool::new(false),
+        provider: Box::new(provider),
+    })) as ffi::Handle;
+    ComPtr { raw }
 }
 
 // ============================================================================

@@ -277,14 +277,17 @@ pub fn run_message_loop() {
     }
 }
 
-pub fn pump_pending_messages() {
+pub fn pump_pending_messages() -> bool {
     let mut message: ffi::Msg = unsafe { mem::zeroed() };
+    let mut pumped = false;
     while unsafe { ffi::PeekMessageW(&mut message, ptr::null_mut(), 0, 0, 1) } != 0 {
+        pumped = true;
         unsafe {
             ffi::TranslateMessage(&message);
             ffi::DispatchMessageW(&message);
         }
     }
+    pumped
 }
 
 pub fn message_box(title: &str, text: &str, flags: u32) -> i32 {
