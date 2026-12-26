@@ -557,7 +557,7 @@ fn render_unscaled(source: &Source, placed: Area, target: Target, band: Area) ->
     // SAFETY: all `count` pixels were initialized by the loop above.
     unsafe { pixels.set_len(count) };
 
-    round(&mut pixels, band, target);
+    round(&mut pixels, band, placed, target.radius);
     let surface = surface_from_pixels(size, &pixels)?;
     Some(Strip {
         area: band,
@@ -825,7 +825,7 @@ fn render_scaled(
     // SAFETY: all `count` pixels were initialized by the loop above.
     unsafe { pixels.set_len(count) };
 
-    round(&mut pixels, band, target);
+    round(&mut pixels, band, placed, target.radius);
     let surface = surface_from_pixels(size, &pixels)?;
     Some(Strip {
         area: band,
@@ -845,11 +845,13 @@ fn surface_from_pixels(size: PixelDimensions, pixels: &[RgbaPixel]) -> Option<Cp
     Some(surface)
 }
 
-/// Fade the pixels outside the target's rounded corners.
-fn round(pixels: &mut [RgbaPixel], band: Area, target: Target) {
-    if target.radius == 0 {
+/// Round the picture itself, including frames inset on either axis.
+fn round(pixels: &mut [RgbaPixel], band: Area, placed: Area, radius: u32) {
+    if radius == 0 {
         return;
     }
+    let band = Area { x: band.x - placed.x, y: band.y - placed.y, ..band };
+    let target = Target { width: placed.width, height: placed.height, radius, ..Target::default() };
     // Skip strips that do not intersect either the top or bottom corner rows.
     let bottom_start = target.height.saturating_sub(target.radius);
     if band.y >= target.radius && band.y + band.height <= bottom_start {

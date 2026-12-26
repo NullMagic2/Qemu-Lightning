@@ -21,6 +21,7 @@ use hextk::{
     geometry::PixelRect,
     surface::RgbaPixel,
     widget::WidgetDrawContext,
+    widget_box::WidgetBox,
     DmabufFrame, DmabufSurface, GdkRectangle,
 };
 use std::{
@@ -45,6 +46,9 @@ type Send = Rc<dyn Fn(Input)>;
 pub struct Screen(Rc<Inner>);
 
 struct Inner {
+    // The unconstrained space supplies resize hints. The actual native
+    // console and its input region occupy only the fitted guest picture.
+    slot: WidgetBox,
     area: DmabufSurface,
     strips: RefCell<BTreeMap<u32, Tile>>,
     /// The guest's own buffer, shown instead of strips.
@@ -75,6 +79,7 @@ struct Inner {
 impl Screen {
     pub fn new() -> UiResult<Self> {
         let screen = Self(Rc::new(Inner {
+            slot: widgets::column(0),
             area: DmabufSurface::new(),
             strips: RefCell::default(),
             live: RefCell::default(),
@@ -88,7 +93,7 @@ impl Screen {
             covered: Cell::new(false),
             held: RefCell::default(),
             buttons: Cell::new(0),
-            released: Cell::new(false),
+            released: Cell::new(true),
             wheel: Cell::default(),
             pointer: Cell::new(None),
             hovered: Cell::new(false),
@@ -124,6 +129,29 @@ impl Screen {
         Ok(screen)
     }
 
+    pub fn slot(&self) -> WidgetBox {
+        self.0.slot.clone()
+    }
+
+    pub fn fit_panel(&self, panel: &widgets::Panel) -> UiResult {
+        let frame = panel.widget();
+        let weak = Rc::downgrade(&self.0);
+        self.0.slot.widget().connect_size_allocate(move |area| {
+            if let Some(inner) = weak.upgrade() {
+                report(
+                    frame
+                        .size_allocate(Screen(inner).frame(*area))
+                        .map_err(Into::into),
+                );
+            }
+        })?;
+        Ok(())
+    }
+
+    pub fn frame(&self, slot: GdkRectangle) -> GdkRectangle {
+        frame_bounds(slot, self.0.placed.get(), self.scale())
+    }
+
     pub fn area(&self) -> DmabufSurface {
         self.0.area.clone()
     }
@@ -139,7 +167,7 @@ impl Screen {
         let screen = self.clone();
         let app = app.clone();
         let last = Cell::new((0, 0));
-        widget.connect_size_allocate(move |area| {
+        self.0.slot.widget().connect_size_allocate(move |area| {
             let empty_target = {
                 let current = screen.0.target.get();
                 current.width == 0 || current.height == 0
@@ -158,9 +186,9 @@ impl Screen {
         tiles::scale(&self.0.area.widget())
     }
 
-    /// The area's size in physical pixels.
+    /// Always measure the available space, never feed a fitted size back to QEMU.
     fn measure(&self) -> Target {
-        let widget = self.0.area.widget();
+        let widget = self.0.slot.widget();
         let area = widget.allocation();
         let (above, below) = self.scale();
         let physical = |value: i32| value.max(0) as u32 * above / below;
@@ -233,7 +261,7 @@ impl Screen {
                 engine.set_covered(covered);
             }
             if covered {
-                self.release_held();
+                self.disarm();
             } else {
                 self.0.area.widget().queue_draw()?;
             }
@@ -244,7 +272,7 @@ impl Screen {
 
     pub fn set_visible(&self, visible: bool) {
         if !visible {
-            self.release_held();
+            self.disarm();
         }
         if visible {
             self.resized();
@@ -277,7 +305,7 @@ impl Screen {
         if Weak::ptr_eq(&self.0.engine.borrow(), &next) {
             return;
         }
-        self.0.released.set(false);
+        self.disarm();
         *self.0.engine.borrow_mut() = next;
         if self.0.covered.get() {
             engine.set_covered(true);
@@ -289,7 +317,7 @@ impl Screen {
         self.0.strips.borrow_mut().clear();
         self.0.live.take();
         self.0.imported.set(None);
-        self.release_held();
+        self.disarm();
         self.0.placed.set(Area::default());
         self.0.hovered.set(false);
         self.0.cursor.borrow_mut().take();
@@ -483,9 +511,13 @@ impl Screen {
         }
     }
 
-    pub fn release_input(&self) {
+    fn disarm(&self) {
         self.0.released.set(true);
         self.release_held();
+    }
+
+    pub fn release_input(&self) {
+        self.disarm();
         if self.0.area.widget().is_focus() {
             if let Some(app) = self.0.app.borrow().clone() {
                 report(app.window().set_focus(None).map_err(Into::into));
@@ -533,7 +565,13 @@ impl Screen {
 
     /// Move the guest pointer while a host file drag hovers over the display.
     pub fn hover(&self, position: GdkEventPoint) {
-        self.point(position);
+        // File drag coordinates are needed even before the first click.
+        // Do not focus the console or arm keyboard input for a drop.
+        if !self.0.covered.get() {
+            if let Some((x, y)) = self.guest_position(position) {
+                self.send(Input::Pointer { x, y });
+            }
+        }
     }
 
     fn point(&self, position: GdkEventPoint) {
@@ -603,7 +641,7 @@ impl Screen {
                 return self.key(*state, *keyval, *hardware_keycode, down);
             }
             GdkEventPayload::Focus { in_: false } | GdkEventPayload::GrabBroken { .. } => {
-                self.release_held();
+                self.disarm();
                 return false;
             }
             GdkEventPayload::Crossing { .. } if kind == GdkEventType::EnterNotify => {
@@ -689,20 +727,35 @@ impl Screen {
     }
 }
 
-impl Inner {
-    /// A physical area in logical units. One that ends at the display's edge ends there exactly.
-    fn logical(&self, area: Area) -> GdkRectangle {
-        let widget = self.area.widget();
-        let (target, whole) = (self.target.get(), widget.allocation());
-        let mut place = tiles::logical(area, tiles::scale(&widget));
+/// The display thread fits and snaps the frame once, in physical pixels.
+/// Keep the rest of the slot transparent and outside the console hit area.
+fn frame_bounds(slot: GdkRectangle, placed: Area, scale: Scale) -> GdkRectangle {
+    if placed.is_empty() || slot.width <= 0 || slot.height <= 0 {
+        return slot;
+    }
+    let fit = tiles::logical(placed, scale);
+    let width = fit.width.min(slot.width);
+    let height = fit.height.min(slot.height);
+    GdkRectangle {
+        x: slot.x + fit.x.min(slot.width - width),
+        y: slot.y + fit.y.min(slot.height - height),
+        width,
+        height,
+    }
+}
 
-        if area.x + area.width == target.width {
-            place.width = whole.width - place.x;
-        }
-        if area.y + area.height == target.height {
-            place.height = whole.height - place.y;
-        }
-        place
+impl Inner {
+    /// Damage, tiles and pointer coordinates are local to the fitted widget.
+    fn logical(&self, area: Area) -> GdkRectangle {
+        let placed = self.placed.get();
+        tiles::logical(
+            Area {
+                x: area.x.saturating_sub(placed.x),
+                y: area.y.saturating_sub(placed.y),
+                ..area
+            },
+            tiles::scale(&self.area.widget()),
+        )
     }
 
     fn draw(&self, context: &WidgetDrawContext) -> UiResult {
@@ -742,9 +795,7 @@ impl Inner {
             place.width.max(0) as u32,
             place.height.max(0) as u32,
         )?;
-        // Bars beside the picture take up part of the display's corners.
-        let bar = place.x.max(place.y).max(0) as u32;
-        let radius = self.radius.get().saturating_sub(bar) as f32;
+        let radius = self.radius.get() as f32;
         let linear = self.area.linear_filter();
         if radius == 0.0 {
             context.paint_dmabuf(frame, area, linear)?;
@@ -801,6 +852,89 @@ mod release_tests {
     }
 
     #[test]
+    fn fitted_frame_tracks_resolution_and_scale_without_moving_its_input_origin() {
+        let slot = GdkRectangle {
+            x: 205,
+            y: 208,
+            width: 1060,
+            height: 556,
+        };
+        let s = Screen::new().unwrap();
+        assert_eq!(s.frame(slot), slot);
+        for (width, height) in [
+            (1920, 1080),
+            (720, 400),
+            (640, 480),
+            (1080, 1920),
+            (2560, 720),
+        ] {
+            for (above, below) in [(1, 1), (3, 2), (2, 1)] {
+                let target = Target {
+                    width: slot.width as u32 * above / below,
+                    height: slot.height as u32 * above / below,
+                    step: above,
+                    ..Target::default()
+                };
+                let placed = picture::place(width, height, target);
+                let frame = frame_bounds(slot, placed, (above, below));
+                assert!(frame.x >= slot.x && frame.y >= slot.y);
+                assert!(frame.width == slot.width || frame.height == slot.height);
+                assert!(
+                    (frame.width * height as i32 - frame.height * width as i32).abs()
+                        <= width.max(height) as i32
+                );
+                if above == 1 {
+                    s.0.placed.set(placed);
+                    assert_eq!(s.guest_position(GdkEventPoint::default()), Some((0, 0)));
+                    assert_eq!(
+                        s.guest_position(GdkEventPoint {
+                            x: f64::from(frame.width - 1),
+                            y: f64::from(frame.height - 1)
+                        }),
+                        Some((COORDINATES, COORDINATES))
+                    );
+                    if (width, height) == (1920, 1080) {
+                        assert_eq!(
+                            (frame.x, frame.y, frame.width, frame.height),
+                            (241, 208, 988, 556)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn start_and_focus_loss_require_a_fresh_click() {
+        let s = Screen::new().unwrap();
+        for _ in 0..2 {
+            assert!(!key(&s, 30, 97, 0, true));
+            assert!(!s.event(
+                &GdkEventPayload::Motion {
+                    pointer: Default::default(),
+                    is_hint: false,
+                },
+                GdkEventType::MotionNotify
+            ));
+            assert!(!s.0.hovered.get());
+            assert!(s.event(
+                &GdkEventPayload::Button {
+                    pointer: Default::default(),
+                    button: PRIMARY,
+                },
+                GdkEventType::ButtonPress
+            ));
+            assert!(key(&s, 30, 97, 0, true));
+            s.event(
+                &GdkEventPayload::Focus { in_: false },
+                GdkEventType::FocusChange,
+            );
+            assert!(s.0.held.borrow().is_empty());
+            assert!(s.dragging().is_none());
+        }
+    }
+
+    #[test]
     fn shortcut_releases_buttons_keys_and_drag_until_click() {
         let s = Screen::new().unwrap();
         let sent = Rc::new(RefCell::new(Vec::new()));
@@ -851,6 +985,13 @@ mod release_tests {
     #[test]
     fn plain_modifiers_and_ctrl_alt_g_do_not_release() {
         let s = Screen::new().unwrap();
+        assert!(s.event(
+            &GdkEventPayload::Button {
+                pointer: Default::default(),
+                button: PRIMARY,
+            },
+            GdkEventType::ButtonPress
+        ));
         for g in [false, true] {
             key(&s, 29, keys::value::CONTROL_LEFT, 0, true);
             key(&s, 56, keys::value::ALT_LEFT, CONTROL, true);

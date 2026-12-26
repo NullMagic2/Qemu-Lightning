@@ -104,6 +104,9 @@ impl Display {
             OwnedWidget::new(expand.clone()),
         ])?;
         let panel = widgets::panel(layers, "ql-screen")?;
+        let slot = screen.slot();
+        widgets::grow(&slot, panel.clone())?;
+        screen.fit_panel(&panel)?;
         Ok(Self(Rc::new(Inner {
             panel,
             screen,
@@ -185,7 +188,7 @@ impl Display {
 
     /// The display's widget, taken from the window that is being replaced.
     pub fn detached(&self) -> UiResult<OwnedWidget> {
-        let widget = OwnedWidget::new(self.0.panel.clone());
+        let widget = OwnedWidget::new(self.0.screen.slot());
 
         if widget.widget_state().has_container_parent() {
             widget.remove_from_parent()?;
@@ -219,6 +222,19 @@ impl Display {
         self.0.shown.set(false);
         self.0.sound.set(false);
         self.0.screen.clear();
+        self.fit_frame();
+    }
+
+    // Resolution changes can arrive without a window allocation. Move the
+    // panel, its overlays and the drop surface together and erase old edges.
+    fn fit_frame(&self) {
+        let slot = self.0.screen.slot().widget();
+        let panel = self.0.panel.widget();
+        let frame = self.0.screen.frame(slot.allocation());
+        if frame.width > 0 && frame.height > 0 && frame != panel.allocation() {
+            report(panel.size_allocate(frame).map_err(Into::into));
+            report(slot.queue_draw().map_err(Into::into));
+        }
     }
 
     pub fn failed(&self, id: Uuid, message: &str) {
@@ -347,6 +363,9 @@ impl Display {
                 .show(outbox.placed, outbox.strips, outbox.direct),
         );
 
+        if outbox.placed.is_some() || outbox.blank {
+            self.fit_frame();
+        }
         if let Some(cursor) = outbox.cursor {
             self.0.screen.set_cursor(cursor);
         }

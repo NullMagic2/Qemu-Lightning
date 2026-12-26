@@ -476,6 +476,8 @@ pub enum Action {
 pub enum Request {
     /// Stop workspace guests while keeping the management session available.
     PowerOffWorkspace,
+    /// Send ACPI without blocking the UI worker. None targets only owned VMs.
+    BeginShutdown(Option<Uuid>),
     CloseWorkspace {
         force: bool,
     },
@@ -585,6 +587,8 @@ pub enum Reply {
     UsbDevices {
         machine: Machine,
         devices: Vec<UsbDevice>,
+        #[serde(default)]
+        reserved: Vec<String>,
         running: bool,
     },
     Machines(Vec<View>),

@@ -1081,7 +1081,17 @@ impl Runtime {
             pair("-tpmdev", "emulator,id=tpm0,chardev=chrtpm".into());
             pair("-device", "tpm-tis,tpmdev=tpm0".into());
         }
+        // Old profiles and advanced configuration can bypass the USB page.
+        // Never forward a keyboard, mouse or unverifiable device on startup.
+        let host = if machine.usb_devices.is_empty() {
+            Vec::new()
+        } else {
+            crate::usb::scan().unwrap_or_default()
+        };
         for device in &machine.usb_devices {
+            if crate::usb::check(&host, device).is_err() {
+                continue;
+            }
             pair(
                 "-device",
                 format!(

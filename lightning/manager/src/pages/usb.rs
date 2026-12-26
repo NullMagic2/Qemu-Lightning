@@ -12,7 +12,11 @@ use crate::{
     state::UsbList,
     widgets::{self, Panel, UiResult},
 };
-use hextk::{switch::Switch, widget_box::WidgetBox, widget_object::OwnedWidget};
+use hextk::{
+    switch::{Switch, SwitchChangeKind},
+    widget_box::WidgetBox,
+    widget_object::OwnedWidget,
+};
 
 pub fn fill(app: &App, page: &WidgetBox) -> UiResult {
     heading(page, "USB devices")?;
@@ -51,33 +55,31 @@ fn row(app: &App, list: &UsbList, device: UsbDevice) -> UiResult<Panel> {
         "{:04x}:{:04x} · bus {} / {}",
         device.vendor, device.product, device.bus, device.address
     );
-    let toggle = Switch::new();
-    toggle.set_active(attached)?;
-    widgets::name(&toggle, &device.name)?;
-    let app = app.clone();
-    let machine = list.machine.clone();
-    let running = list.running;
-    let target = device.clone();
-    toggle.on_changed(move |_| {
-        // The page is rebuilt from the backend's answer, so this only sends the opposite state.
-        if running {
+    let reserved = list.reserved.contains(&usb_id(&device));
+    let detail = if reserved {
+        format!("{detail} · {}", tr("Reserved for host input"))
+    } else {
+        detail
+    };
+    let control = if reserved && !attached {
+        None
+    } else {
+        // Allow a saved keyboard or pointer to be deselected on older profiles.
+        let toggle = Switch::new();
+        toggle.set_active(attached)?;
+        widgets::name(&toggle, &device.name)?;
+        let app = app.clone();
+        let id = list.machine.id;
+        let target = device.clone();
+        connect_toggle(&toggle, move |capture| {
             app.request(Request::CaptureUsb {
-                id: machine.id,
+                id,
                 device: target.clone(),
-                capture: !attached,
+                capture,
             });
-            return;
-        }
-        let mut machine = machine.clone();
-        machine
-            .usb_devices
-            .retain(|saved| usb_id(saved) != usb_id(&target));
-
-        if !attached {
-            machine.usb_devices.push(target.clone());
-        }
-        app.save(machine);
-    });
+        });
+        Some(OwnedWidget::new(toggle))
+    };
     widgets::setting(
         Some(Glyph::Usb),
         if device.name.is_empty() {
@@ -86,6 +88,39 @@ fn row(app: &App, list: &UsbList, device: UsbDevice) -> UiResult<Panel> {
             &device.name
         },
         &detail,
-        Some(OwnedWidget::new(toggle)),
+        control,
     )
+}
+
+// HexTk also emits visual, animation and destruction notifications. Rebuilding
+// or leaving this page must never change a machine's startup selections.
+fn connect_toggle(toggle: &Switch, set: impl Fn(bool) + 'static) {
+    toggle.on_changed(move |change| {
+        if change.kind == SwitchChangeKind::Active {
+            set(change.current.active);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn rebuilding_a_usb_row_does_not_capture_or_release() {
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        for clicked in [false, true] {
+            let toggle = Switch::new();
+            toggle.set_active(true).unwrap();
+            let log = changes.clone();
+            connect_toggle(&toggle, move |active| log.borrow_mut().push(active));
+            if clicked {
+                toggle.set_active(false).unwrap();
+            }
+            toggle.widget().destroy();
+            assert_eq!(changes.borrow().len(), usize::from(clicked));
+        }
+        assert_eq!(&*changes.borrow(), &[false]);
+    }
 }

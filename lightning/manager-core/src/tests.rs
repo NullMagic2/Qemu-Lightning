@@ -1461,3 +1461,38 @@ fn concurrent_audio_and_hardware_edits_merge_on_one_vm() {
     assert!(second.edit_machine(id, |_| Ok(())).is_err());
     assert!(Store::open(dir.path()).unwrap().catalog.machines.is_empty());
 }
+
+#[test]
+fn closing_a_window_skips_a_live_guest_owned_by_another_manager() {
+    let root = tempfile::tempdir().unwrap();
+    let mut backend = Backend::new(root.path(), root.path().into()).unwrap();
+    let machine = Machine::new("Other manager".into());
+    backend.store.save(machine.clone()).unwrap();
+    // A live identity with no QMP server. Window close must never send it ACPI.
+    let dir = backend.runtime.directory(&machine);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("process.json");
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let start = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(19).unwrap();
+    let identity = json!({"pid":std::process::id(),"start":start});
+    std::fs::write(&file, identity.to_string()).unwrap();
+    assert!(backend.runtime.alive(&machine).unwrap());
+    assert!(matches!(backend.handle(Request::BeginShutdown(None)).unwrap(), Reply::Done(_)));
+    std::fs::remove_file(file).unwrap();
+    assert!(matches!(backend.handle(Request::BeginShutdown(Some(machine.id))).unwrap(), Reply::Done(_)));
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn launch_skips_unverified_saved_usb_and_preserves_the_virtual_pointer() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = Runtime::new(root.path().into(), root.path()).unwrap();
+    let mut vm = Machine::new("Old USB profile".into());
+    vm.firmware = Firmware::Bios;
+    vm.usb_devices.push(UsbDevice {
+        vendor: 1008, product: 35146, bus: 255, address: 255, name: "Mouse".into(),
+    });
+    let args = runtime.arguments(&vm, root.path()).unwrap();
+    assert!(!args.iter().any(|a| a.starts_with("usb-host,")));
+    assert!(args.iter().any(|a| a.starts_with("usb-tablet,")));
+}

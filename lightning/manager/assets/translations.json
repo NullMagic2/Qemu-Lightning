@@ -379,6 +379,11 @@
     "Συσκευές VirtIO · Τα Windows χρειάζονται τα αντίστοιχα προγράμματα οδήγησης.",
     "Dispositivos VirtIO · Windows necesita los controladores correspondientes."
   ],
+  "Reserved for host input": [
+    "Reservado para entrada no computador anfitrião",
+    "Δεσμευμένο για είσοδο στον κεντρικό υπολογιστή",
+    "Reservado para la entrada del equipo anfitrión"
+  ],
   "USB devices": [
     "Dispositivos USB",
     "Συσκευές USB",
@@ -758,31 +763,6 @@
     "Desligando…",
     "Τερματισμός…",
     "Apagando…"
-  ],
-  "Powering off…": [
-    "Desligando à força…",
-    "Άμεσος τερματισμός…",
-    "Forzando el apagado…"
-  ],
-  "Waiting for QEMU and its helper processes to exit.": [
-    "Aguardando o encerramento do QEMU e de seus processos auxiliares.",
-    "Αναμονή για τον τερματισμό του QEMU και των βοηθητικών διεργασιών του.",
-    "Esperando a que QEMU y sus procesos auxiliares terminen."
-  ],
-  "Waiting for the guest to shut down (up to {seconds} seconds). If it does not respond, a power-off choice will appear.": [
-    "Aguardando o desligamento do sistema convidado (até {seconds} segundos). Se ele não responder, aparecerá uma opção para forçar o desligamento.",
-    "Αναμονή για τον τερματισμό του συστήματος επισκέπτη (έως {seconds} δευτερόλεπτα). Αν δεν ανταποκριθεί, θα εμφανιστεί επιλογή άμεσου τερματισμού.",
-    "Esperando a que el sistema invitado se apague (hasta {seconds} segundos). Si no responde, aparecerá una opción para forzar el apagado."
-  ],
-  "Guest did not shut down": [
-    "O sistema convidado não desligou",
-    "Το σύστημα επισκέπτη δεν τερματίστηκε",
-    "El sistema invitado no se apagó"
-  ],
-  "The guest did not respond to normal shutdown. Recovery environments may ignore the power button. Power-off stops this VM immediately and can lose unsaved guest data.": [
-    "O sistema convidado não respondeu ao desligamento normal. Ambientes de recuperação podem ignorar o botão de energia. Forçar o desligamento interrompe esta VM imediatamente e pode causar perda de dados não salvos.",
-    "Το σύστημα επισκέπτη δεν ανταποκρίθηκε στον κανονικό τερματισμό. Τα περιβάλλοντα αποκατάστασης μπορεί να αγνοούν το κουμπί τροφοδοσίας. Ο άμεσος τερματισμός σταματά αυτή τη VM και μπορεί να χάσει μη αποθηκευμένα δεδομένα.",
-    "El sistema invitado no respondió al apagado normal. Los entornos de recuperación pueden ignorar el botón de encendido. Forzar el apagado detiene esta VM inmediatamente y puede perder datos sin guardar."
   ],
   "Power off": [
     "Forçar desligamento",

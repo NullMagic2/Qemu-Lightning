@@ -165,6 +165,20 @@ fn rounded_corners_are_clear() {
 }
 
 #[test]
+fn fitted_picture_rounds_its_own_corners_on_either_axis() {
+    let bytes = rows();
+    for (width, height) in [(WIDTH + 60, HEIGHT), (WIDTH, HEIGHT + 60)] {
+        let size = Target { radius: 3, ..target(width, height) };
+        let made = strips(&source(&bytes, Order::Red, false), ALL, size);
+        let first = made.first().unwrap().pixels.surface();
+        let last = made.last().unwrap();
+        assert_eq!(first.pixel(0, 0).unwrap().alpha, 0);
+        assert_eq!(last.pixels.surface().pixel(WIDTH - 1, last.area.height - 1).unwrap().alpha, 0);
+        assert_eq!(first.pixel(4, 0).unwrap().alpha, u8::MAX);
+    }
+}
+
+#[test]
 fn damage_is_merged_and_clipped() {
     let one = Area {
         x: 1,

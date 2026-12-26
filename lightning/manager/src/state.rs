@@ -93,7 +93,7 @@ impl Power {
 pub struct UsbList {
     pub machine: Machine,
     pub devices: Vec<UsbDevice>,
-    pub running: bool,
+    pub reserved: Vec<String>,
 }
 
 #[derive(Default)]

@@ -75,7 +75,7 @@ buttonbox.ql-slider { border-radius: 19px; border: 1px solid shade(@ql_accent, .
 .ql button.ql-tab.selected:hover { background-color: transparent; }
 
 /* Display */
-.ql buttonbox.ql-screen { border-radius: 13px; border: 1px solid @ql_glass80; background-color: #211f3b; box-shadow: 0 0 0 1px alpha(#ffffff, .84), 0 3px 9px alpha(#372e6c, .10); }
+.ql buttonbox.ql-screen { border-radius: 12px; border-width: 0; background-color: #211f3b; box-shadow: 0 0 0 1px alpha(#ffffff, .84), 0 3px 9px alpha(#372e6c, .10); }
 .ql buttonbox.ql-screen.expanded { border-width: 0; border-radius: 20px; box-shadow: none; }
 .ql button.ql-expand { min-width: 38px; min-height: 36px; border-radius: 9px; background-color: alpha(#162349, .66); }
 .ql button.ql-expand:hover { background-color: alpha(#15254a, .85); }

@@ -62,7 +62,7 @@ struct Inner {
     seamless: Seamless,
     layers: RefCell<Vec<Layer>>,
     serial: Cell<u64>,
-    progress: Cell<Option<u64>>,
+    close_requested: Cell<Option<Instant>>,
     rendering: Cell<bool>,
     closing: Cell<bool>,
     close_confirm: Cell<Option<u64>>,
@@ -101,7 +101,7 @@ impl App {
             display: parts.display,
             layers: RefCell::default(),
             serial: Cell::new(0),
-            progress: Cell::new(None),
+            close_requested: Cell::new(None),
             rendering: Cell::new(false),
             closing: Cell::new(false),
             close_confirm: Cell::new(None),
@@ -291,19 +291,16 @@ impl App {
         if !matches!(request, Request::List | Request::Applications { .. }) {
             self.flush_volume();
         }
-        match Origin::of(&request) {
-            Origin::Shutdown(_) | Origin::PowerOffAll => {
-                let force = !matches!(
-                    request,
-                    Request::Action {
-                        action: Action::Shutdown,
-                        ..
-                    }
-                );
-                self.show_progress(force);
+        // Keep the display, input and ordinary power menu usable during
+        // shutdown. The agent's synchronous shutdown API remains unchanged.
+        let request = match request {
+            Request::Action { id, action: Action::Shutdown } => Request::BeginShutdown(Some(id)),
+            Request::Action { action: Action::Start, .. } => {
+                self.0.close_requested.set(None);
+                request
             }
-            _ => {}
-        }
+            _ => request,
+        };
         self.command(Command::Run(request));
     }
 
@@ -316,30 +313,9 @@ impl App {
     }
 
     fn worker_stopped(&self) {
-        self.clear_progress();
+        self.0.close_requested.set(None);
         self.0.closing.set(false);
         self.error("The management worker has stopped.");
-    }
-
-    fn show_progress(&self, force: bool) {
-        self.clear_progress();
-        let (title, detail) = if force {
-            (
-                "Powering off…",
-                tr("Waiting for QEMU and its helper processes to exit.").to_owned(),
-            )
-        } else {
-            const WAITING: &str = "Waiting for the guest to shut down (up to {seconds} seconds). If it does not respond, a power-off choice will appear.";
-            let seconds = model::SHUTDOWN_GRACE_SECONDS.to_string();
-            ("Shutting down…", tr(WAITING).replace("{seconds}", &seconds))
-        };
-        self.0.progress.set(self.progress(title, &detail));
-    }
-
-    fn clear_progress(&self) {
-        if let Some(serial) = self.0.progress.take() {
-            self.close_modal(serial);
-        }
     }
 
     pub fn action(&self, action: Action) {
@@ -445,7 +421,12 @@ impl App {
         if !ready || self.0.closing.get() {
             return;
         }
-        if self.0.refreshed.get().elapsed() >= REFRESH {
+        let refresh = if self.0.close_requested.get().is_some() {
+            Duration::from_millis(500)
+        } else {
+            REFRESH
+        };
+        if self.0.refreshed.get().elapsed() >= refresh {
             self.0.refreshed.set(Instant::now());
             self.request(Request::List);
         } else if self.0.applications.get().elapsed() >= APPLICATIONS {
@@ -492,13 +473,14 @@ impl App {
             Reply::UsbDevices {
                 machine,
                 devices,
-                running,
+                reserved,
+                ..
             } => self.update(|state| {
                 if state.selected == Some(machine.id) {
                     state.usb = Some(UsbList {
                         machine,
                         devices,
-                        running,
+                        reserved,
                     });
                 }
             }),
@@ -531,6 +513,16 @@ impl App {
     }
 
     fn machines(&self, views: Vec<View>) {
+        // A guest can ignore ACPI. Stop waiting quietly instead of forcing an
+        // exit or unexpectedly closing the window on a much later shutdown.
+        if let Some(started) = self.0.close_requested.get() {
+            if started.elapsed().as_secs() >= model::SHUTDOWN_GRACE_SECONDS {
+                self.0.close_requested.set(None);
+            } else if !views.iter().any(|v| v.owned && Power::of(v) != Power::Off) {
+                self.finish_close();
+                return;
+            }
+        }
         if let Some(id) = self.0.seamless.machine() {
             if !views.iter().any(|v| v.machine.id == id && v.owned
                 && v.machine.file_transfers && Power::of(v) != Power::Off) {
@@ -562,8 +554,8 @@ impl App {
                 self.notice(heading, body);
             }
         }
-        if matches!(origin, Origin::Shutdown(_) | Origin::PowerOffAll) {
-            self.clear_progress();
+        if matches!(origin, Origin::ClosingGuests) {
+            self.0.close_requested.set(Some(Instant::now()));
         }
         // Lists on the open page may have changed with this operation.
         self.update(|state| {
@@ -574,29 +566,14 @@ impl App {
     }
 
     fn failed(&self, origin: Origin, message: &str) {
-        let app = self.clone();
-
         match origin {
-            Origin::Close => {
-                self.clear_progress();
+            Origin::Close | Origin::ClosingGuests => {
+                self.0.close_requested.set(None);
                 self.0.closing.set(false);
-
-                if message.starts_with(model::CLOSE_BLOCKED) {
-                    self.confirm("Power off VMs?", "Some guests did not respond to normal shutdown. Powering them off immediately can lose unsaved guest data. Cancel keeps the manager open.", "Power off", move || app.close(true));
-                    self.request(Request::List);
-                } else {
+                if !message.starts_with(model::CLOSE_BLOCKED) {
                     self.error(message);
                 }
-            }
-            Origin::Shutdown(id) => {
-                self.clear_progress();
-
-                if message.starts_with(model::SHUTDOWN_BLOCKED) {
-                    self.confirm("Guest did not shut down", "The guest did not respond to normal shutdown. Recovery environments may ignore the power button. Power-off stops this VM immediately and can lose unsaved guest data.", "Power off", move || app.request(Request::Action { id, action: Action::PowerOff }));
-                    self.request(Request::List);
-                } else {
-                    self.error(message);
-                }
+                self.request(Request::List);
             }
             Origin::Applications(id) => {
                 if self.0.seamless.failed(id, message) {
@@ -615,13 +592,11 @@ impl App {
                 }
             }
             _ if message.starts_with(model::LIBRARY_BUSY) => {
-                self.clear_progress();
                 let owner = &message[model::LIBRARY_BUSY.len()..];
                 self.error(&format!("{}{owner}", tr(model::LIBRARY_BUSY)));
             }
             _ if message.starts_with(model::DISK_IN_USE) => self.disk_conflict(message),
             _ => {
-                self.clear_progress();
                 self.error(tr(message));
             }
         }
@@ -644,15 +619,14 @@ impl App {
         );
     }
 
-    /// Ordinary close always requests a graceful exit. Only the separate
-    /// confirmation after a timeout may send a forced close.
+    /// Closing the manager only requests a graceful exit.
     pub fn request_close(&self) {
-        if self.0.closing.get() || self.0.close_confirm.get().is_some() {
+        if self.0.closing.get() || self.0.close_confirm.get().is_some() || self.0.close_requested.get().is_some() {
             return;
         }
         if matches!(
             self.0.session.borrow().pending(),
-            Some(Origin::User | Origin::Shutdown(_) | Origin::PowerOffAll)
+            Some(Origin::User | Origin::Shutdown | Origin::ClosingGuests | Origin::PowerOffAll)
         ) {
             self.error("Wait for the current operation to finish before closing.");
             return;
@@ -663,21 +637,19 @@ impl App {
                 "Shut down and close?",
                 "Ask the VMs started by this window to shut down before closing the manager?",
                 "Shut down",
-                move || app.close(false),
+                move || app.request(Request::BeginShutdown(None)),
             );
             self.0.close_confirm.set(serial);
         } else {
-            self.close(false);
+            self.finish_close();
         }
     }
 
-    fn close(&self, force: bool) {
+    fn finish_close(&self) {
+        self.0.close_requested.set(None);
         self.0.session.borrow_mut().clear();
-        if force || self.read(State::any_active) {
-            self.show_progress(force);
-        }
         self.flush_volume();
-        self.command(Command::Run(Request::CloseWorkspace { force }));
+        self.command(Command::Run(Request::CloseWorkspace { force: false }));
         self.0.closing.set(true);
     }
 

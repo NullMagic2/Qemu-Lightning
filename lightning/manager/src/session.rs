@@ -21,7 +21,8 @@ pub enum Origin {
     Refresh,
     Applications(Uuid),
     Console(Uuid),
-    Shutdown(Uuid),
+    Shutdown,
+    ClosingGuests,
     PowerOffAll,
     Close,
     Snapshots(Uuid),
@@ -35,10 +36,10 @@ impl Origin {
             Request::List => Self::Refresh,
             Request::Applications { id, .. } => Self::Applications(*id),
             Request::Console(id) => Self::Console(*id),
-            Request::Action {
-                id,
-                action: Action::Shutdown | Action::PowerOff,
-            } => Self::Shutdown(*id),
+            Request::BeginShutdown(None) => Self::ClosingGuests,
+            Request::BeginShutdown(Some(_)) | Request::Action {
+                action: Action::Shutdown | Action::PowerOff, ..
+            } => Self::Shutdown,
             Request::PowerOffWorkspace => Self::PowerOffAll,
             Request::CloseWorkspace { .. } => Self::Close,
             Request::Snapshots(id) => Self::Snapshots(*id),

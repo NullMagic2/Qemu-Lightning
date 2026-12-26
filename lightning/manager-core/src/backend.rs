@@ -165,7 +165,7 @@ impl Backend {
         // Start can update guest tools and media, so it still needs preflight.
         match &request {
             Request::List | Request::Console(_) | Request::Logs(_) | Request::CloseWorkspace { .. }
-            | Request::PowerOffWorkspace
+            | Request::BeginShutdown(_) | Request::PowerOffWorkspace
             | Request::Action {
                 action: Action::Pause | Action::Resume | Action::Shutdown | Action::Reset | Action::PowerOff,
                 ..
@@ -176,6 +176,18 @@ impl Backend {
             _ => self.store.reload_for_update()?,
         }
         match request {
+            Request::BeginShutdown(id) => {
+                let machines = match id {
+                    Some(id) => vec![self.machine(id)?],
+                    None => self.owned_machines(),
+                };
+                for machine in &machines {
+                    if self.runtime.alive(machine)? {
+                        self.request_power(machine, false)?;
+                    }
+                }
+                Ok(Reply::Done("Shutdown requested.".into()))
+            }
             Request::PowerOffWorkspace => {
                 self.close_workspace(true, false)?;
                 Ok(Reply::Done("VMs powered off.".into()))
@@ -197,19 +209,20 @@ impl Backend {
                 device,
                 capture,
             } => {
-                let mut machine = self.machine(id)?;
+                let machine = self.machine(id)?;
                 let running = self.runtime.alive(&machine)?;
-                machine
-                    .usb_devices
-                    .retain(|old| usb_id(old) != usb_id(&device));
-                if capture {
-                    machine.usb_devices.push(device.clone());
-                }
-                machine.validate()?;
+                let update = |machine: &mut Machine| {
+                    machine.usb_devices.retain(|old| usb_id(old) != usb_id(&device));
+                    if capture {
+                        machine.usb_devices.push(device.clone());
+                    }
+                    machine.validate()
+                };
                 if capture {
                     validate_usb_access(&device)?;
                 }
                 if running {
+                    update(&mut machine.clone())?;
                     let mut qmp = self.runtime.qmp(&machine)?;
 
                     if capture {
@@ -225,10 +238,18 @@ impl Backend {
                             }),
                         )?;
                     } else {
-                        qmp.execute("device_del", json!({"id":usb_id(&device)}))?;
+                        // Startup skips unplugged and reserved devices. These
+                        // selections can still be removed while running.
+                        let children = qmp.execute("qom-list", json!({"path":"/machine/peripheral"}))?;
+                        let key = usb_id(&device);
+                        if children.as_array().context("Invalid QOM list")?.iter()
+                            .any(|child| child["name"] == key)
+                        {
+                            qmp.execute("device_del", json!({"id":key}))?;
+                        }
                     }
                 }
-                self.store.save(machine)?;
+                self.store.edit_machine(id, update)?;
                 Ok(Reply::Done(
                     if running {
                         if capture {
@@ -431,31 +452,12 @@ impl Backend {
                 let machine = self.machine(id)?;
                 let running = self.runtime.alive(&machine)?;
                 let mut devices = Vec::new();
-
-                for entry in fs::read_dir("/sys/bus/usb/devices")? {
-                    let path = entry?.path();
-                    let read = |name: &str| {
-                        fs::read_to_string(path.join(name)).map(|s| s.trim().to_owned())
-                    };
-
-                    if let (Ok(vendor), Ok(product), Ok(bus), Ok(address)) = (
-                        read("idVendor"),
-                        read("idProduct"),
-                        read("busnum"),
-                        read("devnum"),
-                    ) {
-                        if read("bDeviceClass").ok().as_deref() == Some("09") {
-                            continue;
-                        }
-                        devices.push(UsbDevice {
-                            vendor: u16::from_str_radix(&vendor, 16)?,
-                            product: u16::from_str_radix(&product, 16)?,
-                            bus: bus.parse()?,
-                            address: address.parse()?,
-                            name: read("product")
-                                .unwrap_or_else(|_| format!("USB {vendor}:{product}")),
-                        });
+                let mut reserved = Vec::new();
+                for host in crate::usb::scan()? {
+                    if host.reserved {
+                        reserved.push(usb_id(&host.device));
                     }
+                    devices.push(host.device);
                 }
                 for configured in &machine.usb_devices {
                     if !devices
@@ -468,6 +470,7 @@ impl Backend {
                 Ok(Reply::UsbDevices {
                     machine,
                     devices,
+                    reserved,
                     running,
                 })
             }
@@ -810,49 +813,55 @@ impl Backend {
         Ok(line)
     }
 
+    fn owned_machines(&self) -> Vec<Machine> {
+        self.store.catalog.machines.iter()
+            .filter(|machine| self.runtime.owns(machine.id))
+            .cloned().collect()
+    }
+
+    fn request_power(&self, machine: &Machine, force: bool) -> Result<()> {
+        let shutdown = (|| -> Result<()> {
+            let mut qmp = self.runtime.qmp(machine)?;
+            ensure!(
+                qmp.execute("query-uuid", json!({}))?["UUID"] == machine.id.to_string(),
+                "VM identity mismatch"
+            );
+            if force {
+                qmp.power_off()?;
+            } else {
+                match qmp.execute("query-status", json!({}))?["status"].as_str() {
+                    Some("shutdown") => return Ok(()),
+                    Some("paused") => {
+                        qmp.execute("cont", json!({}))?;
+                    }
+                    _ => {}
+                }
+                qmp.execute("system_powerdown", json!({}))?;
+            }
+            Ok(())
+        })();
+        // QMP can disappear just before the guest process exits. Wait for
+        // the process below instead of reporting a failed graceful shutdown.
+        if let Err(error) = shutdown {
+            if force || !is_qmp_disconnect(&error) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// Never let the desktop disappear until its guests have stopped and owned helpers exited.
     /// A normal shutdown timeout leaves the workspace open; force requires a separate UI choice.
     /// When `owned_only` is true, VMs launched by other manager sessions are left untouched.
     fn close_workspace(&mut self, force: bool, owned_only: bool) -> Result<Reply> {
-        let machines: Vec<_> = self
-            .store
-            .catalog
-            .machines
-            .iter()
-            .filter(|machine| !owned_only || self.runtime.owns(machine.id))
-            .cloned()
-            .collect();
-
+        let machines = if owned_only {
+            self.owned_machines()
+        } else {
+            self.store.catalog.machines.clone()
+        };
         for machine in &machines {
-            if !self.runtime.alive(machine)? {
-                continue;
-            }
-            let shutdown = (|| -> Result<()> {
-                let mut qmp = self.runtime.qmp(machine)?;
-                ensure!(
-                    qmp.execute("query-uuid", json!({}))?["UUID"] == machine.id.to_string(),
-                    "VM identity mismatch"
-                );
-                if force {
-                    qmp.power_off()?;
-                } else {
-                    match qmp.execute("query-status", json!({}))?["status"].as_str() {
-                        Some("shutdown") => return Ok(()),
-                        Some("paused") => {
-                            qmp.execute("cont", json!({}))?;
-                        }
-                        _ => {}
-                    }
-                    qmp.execute("system_powerdown", json!({}))?;
-                }
-                Ok(())
-            })();
-            // QMP can disappear just before the guest process exits. Wait for
-            // the process below instead of reporting a failed graceful shutdown.
-            if let Err(error) = shutdown {
-                if force || !is_qmp_disconnect(&error) {
-                    return Err(error);
-                }
+            if self.runtime.alive(machine)? {
+                self.request_power(machine, force)?;
             }
         }
         let deadline = Instant::now()
@@ -1050,35 +1059,7 @@ pub fn ssh_command(host: &str, executable: &str, directory: &str) -> Result<Comm
 /// Recheck enumeration immediately before capture to avoid selecting a replacement
 /// device at a recycled USB address. Opening the node does not claim an interface.
 fn validate_usb_access(device: &UsbDevice) -> Result<()> {
-    let mut matching = false;
-
-    for entry in fs::read_dir("/sys/bus/usb/devices")? {
-        let path = entry?.path();
-        let read =
-            |name: &str| fs::read_to_string(path.join(name)).map(|text| text.trim().to_owned());
-
-        if read("busnum").ok().and_then(|v| v.parse::<u8>().ok()) == Some(device.bus)
-            && read("devnum").ok().and_then(|v| v.parse::<u8>().ok()) == Some(device.address)
-        {
-            ensure!(
-                read("idVendor")
-                    .ok()
-                    .and_then(|v| u16::from_str_radix(&v, 16).ok())
-                    == Some(device.vendor)
-                    && read("idProduct")
-                        .ok()
-                        .and_then(|v| u16::from_str_radix(&v, 16).ok())
-                        == Some(device.product),
-                "The USB device at this address changed. Reopen USB and select it again."
-            );
-            matching = true;
-            break;
-        }
-    }
-    ensure!(
-        matching,
-        "This USB device is disconnected. Reconnect it and reopen USB."
-    );
+    crate::usb::check(&crate::usb::scan()?, device)?;
     let node = format!("/dev/bus/usb/{:03}/{:03}", device.bus, device.address);
     fs::OpenOptions::new().read(true).write(true).open(&node)
         .with_context(|| format!("USB access denied for {node}. Reinstall the qemu-lightning package (udev rule 60-qemu-lightning-usb.rules) or grant your account access to this device, then retry"))?;

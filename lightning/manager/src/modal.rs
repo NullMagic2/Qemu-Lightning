@@ -64,7 +64,6 @@ impl Choice {
 pub struct Layer {
     id: OverlayChildId,
     serial: u64,
-    closable: bool,
     accept: Option<Rc<dyn Fn() -> bool>>,
 }
 
@@ -74,8 +73,6 @@ pub struct Modal {
     pub body: OwnedWidget,
     pub choices: Vec<Choice>,
     pub focus: Option<OwnedWidget>,
-    /// Progress has no way out until the backend answers.
-    pub closable: bool,
 }
 
 impl Modal {
@@ -86,7 +83,6 @@ impl Modal {
             body: OwnedWidget::new(body),
             choices,
             focus: None,
-            closable: true,
         }
     }
 
@@ -122,18 +118,16 @@ impl App {
             widgets::paragraph(&modal.title, "ql-h1", TEXT_CHARACTERS)?,
         )?;
 
-        if modal.closable {
-            let cross = widgets::icon_button(
-                Glyph::Close,
-                CROSS_ICON,
-                Ink::Normal,
-                tr("Close"),
-                "ql-round ql-close",
-            )?;
-            let app = self.clone();
-            cross.connect_clicked(move |_| app.close_modal(serial))?;
-            widgets::add_end(&head, cross)?;
-        }
+        let cross = widgets::icon_button(
+            Glyph::Close,
+            CROSS_ICON,
+            Ink::Normal,
+            tr("Close"),
+            "ql-round ql-close",
+        )?;
+        let app = self.clone();
+        cross.connect_clicked(move |_| app.close_modal(serial))?;
+        widgets::add_end(&head, cross)?;
         widgets::add(&content, head)?;
         content.pack_start(modal.body, true, true, 0)?;
         let mut accept = None;
@@ -184,7 +178,6 @@ impl App {
         self.push_layer(Layer {
             id,
             serial,
-            closable: modal.closable,
             accept,
         });
         self.display().set_covered(true)?;
@@ -224,14 +217,10 @@ impl App {
 
     /// Escape closes the top dialog. Returns false when there is none.
     pub fn dismiss_modal(&self) -> bool {
-        let Some((serial, closable)) = self.top_layer(|layer| (layer.serial, layer.closable))
-        else {
+        let Some(serial) = self.top_layer(Layer::serial) else {
             return false;
         };
-
-        if closable {
-            self.close_modal(serial);
-        }
+        self.close_modal(serial);
         true
     }
 
@@ -373,14 +362,6 @@ impl App {
             self.show_modal(Modal::new(title, body, choices).wide().focused(view))?;
             Ok(())
         })());
-    }
-
-    /// A dialog without choices that stays until the backend answers.
-    pub fn progress(&self, title: &str, detail: &str) -> Option<u64> {
-        let body = widgets::paragraph(tr(detail), "ql-dim", TEXT_CHARACTERS).ok()?;
-        let mut modal = Modal::new(title, body, Vec::new());
-        modal.closable = false;
-        self.show_modal(modal).ok()
     }
 }
 

@@ -850,12 +850,19 @@ void qemu_system_shutdown_request(ShutdownCause reason)
 
 static void qemu_system_powerdown(void)
 {
+    if (getenv("QEMU_LIGHTNING_APP_ID")) {
+        fprintf(stderr, "Qemu Lightning: host requested guest powerdown.\n");
+    }
     qapi_event_send_powerdown();
     notifier_list_notify(&powerdown_notifiers, NULL);
 }
 
 static void qemu_system_shutdown(ShutdownCause cause)
 {
+    if (getenv("QEMU_LIGHTNING_APP_ID")) {
+        fprintf(stderr, "Qemu Lightning: shutdown cause: %s.\n",
+                ShutdownCause_str(cause));
+    }
     qapi_event_send_shutdown(shutdown_caused_by_guest(cause), cause);
     notifier_list_notify(&shutdown_notifiers, &cause);
 }
