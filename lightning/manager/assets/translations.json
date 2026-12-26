@@ -109,10 +109,10 @@
     "Η διαχείριση των εργαλείων επισκέπτη γίνεται από το παράθυρο του Qemu-Lightning που εκκίνησε την εικονική μηχανή.",
     "Usa la ventana de Qemu-Lightning que inició esta máquina virtual para gestionar las herramientas del invitado."
   ],
-  "Another manager is updating this library. Try again later.": [
-    "Outro gerenciador está atualizando esta biblioteca. Tente novamente mais tarde.",
-    "Άλλος διαχειριστής ενημερώνει τη βιβλιοθήκη. Δοκιμάστε ξανά αργότερα.",
-    "Otro gestor está actualizando esta biblioteca. Vuelve a intentarlo más tarde."
+  "The VM library is locked. If you recently updated Qemu Lightning, close any idle windows from the previous version on all desktops, then try again.": [
+    "A biblioteca de máquinas virtuais está bloqueada. Se você atualizou o Qemu Lightning recentemente, feche as janelas ociosas da versão anterior em todas as áreas de trabalho e tente novamente.",
+    "Η βιβλιοθήκη εικονικών μηχανών είναι κλειδωμένη. Αν ενημερώσατε πρόσφατα το Qemu Lightning, κλείστε τα αδρανή παράθυρα της προηγούμενης έκδοσης σε όλες τις επιφάνειες εργασίας και δοκιμάστε ξανά.",
+    "La biblioteca de máquinas virtuales está bloqueada. Si actualizaste Qemu Lightning hace poco, cierra las ventanas inactivas de la versión anterior en todos los escritorios y vuelve a intentarlo."
   ],
   "Language": [
     "Idioma",

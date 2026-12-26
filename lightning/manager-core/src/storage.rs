@@ -4,7 +4,7 @@
 //! Architecture: Reads atomic snapshots and serializes writers with bounded flocks on manager.lock
 //! so multiple manager sessions can share one library concurrently without corrupting machines.json.
 //! Runtime must establish that disks are offline before modifying images.
-use crate::model::{Catalog, Machine, SCHEMA_VERSION};
+use crate::model::{Catalog, Machine, LIBRARY_BUSY, SCHEMA_VERSION};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
@@ -44,7 +44,9 @@ impl CatalogLock {
     fn acquire(path: &Path, mode: libc::c_int) -> Result<Self> {
         use std::time::{Duration, Instant};
         let file = Self::open_lock_file(path)?;
-        let deadline = Instant::now() + Duration::from_millis(400);
+        // A durable save syncs both the file and directory. Allow for a slow
+        // sync, but never wait indefinitely on an older manager's session lock.
+        let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
                 return Ok(Self { file });
@@ -56,12 +58,45 @@ impl CatalogLock {
             ) {
                 return Err(error.into());
             }
-            ensure!(
-                Instant::now() < deadline,
-                "Another manager is updating this library. Try again later."
-            );
+            if Instant::now() >= deadline {
+                if let Some(pid) = Self::blocker(&file, mode) {
+                    bail!("{LIBRARY_BUSY}\n\nPID {pid}");
+                }
+                bail!("{LIBRARY_BUSY}");
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    // Diagnostic only. The kernel lock remains authoritative even if procfs
+    // is restricted, or the owner exits between the failed flock and this read.
+    fn blocker(file: &File, mode: libc::c_int) -> Option<u32> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().ok()?;
+        let key = format!(
+            "{:02x}:{:02x}:{}",
+            libc::major(meta.dev()),
+            libc::minor(meta.dev()),
+            meta.ino()
+        );
+        Self::blocking_pid(&fs::read_to_string("/proc/locks").ok()?, &key, mode)
+    }
+
+    fn blocking_pid(locks: &str, key: &str, mode: libc::c_int) -> Option<u32> {
+        locks.lines().find_map(|line| {
+            // A queued waiter has "->" in place of the lock type.
+            let mut fields = line.split_whitespace().skip(1);
+            if fields.next()? != "FLOCK" || fields.next()? != "ADVISORY" {
+                return None;
+            }
+            match fields.next()? {
+                "WRITE" => (),
+                "READ" if mode == libc::LOCK_EX => (),
+                _ => return None,
+            }
+            let pid = fields.next()?.parse::<u32>().ok()?;
+            (pid != 0 && fields.next()? == key).then_some(pid)
+        })
     }
 
     fn exclusive(path: &Path) -> Result<Self> {
@@ -299,6 +334,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catalog_diagnostic_identifies_only_a_conflicting_owner() {
+        let locks = "1: -> FLOCK ADVISORY WRITE 11 103:05:42 0 EOF\n\
+                     2: POSIX ADVISORY WRITE 12 103:05:42 0 EOF\n\
+                     3: FLOCK ADVISORY WRITE 13 103:06:42 0 EOF\n\
+                     4: FLOCK ADVISORY READ 14 103:05:42 0 EOF\n\
+                     5: FLOCK ADVISORY WRITE 15 103:05:421 0 EOF";
+        let owner = |text: &str, mode| CatalogLock::blocking_pid(text, "103:05:42", mode);
+        assert_eq!(owner(locks, libc::LOCK_SH), None);
+        assert_eq!(owner(locks, libc::LOCK_EX), Some(14));
+        assert_eq!(
+            owner("6: FLOCK ADVISORY WRITE 16 103:05:42 0 EOF", libc::LOCK_SH),
+            Some(16)
+        );
+        assert_eq!(owner("", libc::LOCK_EX), None);
+    }
+
+    #[test]
+    fn catalog_start_waits_for_slow_save_and_uses_fresh_definition() {
+        use crate::model::{Action, Firmware, Network, Request};
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let mut vm = Machine::new("Test".into());
+        vm.firmware = Firmware::Bios;
+        vm.network = Network::None;
+        vm.tpm = false;
+        store.save(vm.clone()).unwrap();
+        let mut backend = crate::backend::Backend::new(dir.path(), dir.path().into()).unwrap();
+        let lock = CatalogLock::try_exclusive(&Store::lock_path(dir.path())).unwrap();
+        vm.name = "Updated".into();
+        let updated = vm.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(650));
+            store.persist(vec![updated]).unwrap();
+            drop(lock);
+        });
+        // No emulator in this disposable directory. Reaching spawn proves
+        // Start completed its checks without launching a real guest.
+        let result = backend.handle(Request::Action {
+            id: vm.id,
+            action: Action::Start,
+        });
+        writer.join().unwrap();
+        let error = result.err().expect("missing test emulator");
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(backend.directory(&vm).join("qemu.log").exists());
+        assert_eq!(backend.machine(vm.id).unwrap(), vm);
+    }
+
+    #[test]
     fn busy_catalog_preserves_display_access_and_blocks_changes() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
@@ -312,7 +399,27 @@ mod tests {
             panic!("missing catalog snapshot")
         };
         assert_eq!(views[0].machine, machine);
-        assert!(backend.store.reload_for_update().is_err());
+        use crate::model::{Action, Request};
+        for action in [
+            Action::Pause,
+            Action::Resume,
+            Action::Reset,
+            Action::Shutdown,
+            Action::PowerOff,
+        ] {
+            let result = backend.handle(Request::Action {
+                id: machine.id,
+                action,
+            });
+            let error = result.err().expect("no running guest");
+            assert!(!error.to_string().starts_with(LIBRARY_BUSY));
+        }
+        let start = backend.handle(Request::Action {
+            id: machine.id,
+            action: Action::Start,
+        });
+        assert!(start.err().unwrap().to_string().starts_with(LIBRARY_BUSY));
+        assert!(!backend.directory(&machine).exists());
         assert!(store.remove(machine.id).is_err());
         drop(lock);
         backend.store.reload_for_update().unwrap();

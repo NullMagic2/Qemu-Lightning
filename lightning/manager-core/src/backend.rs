@@ -134,11 +134,15 @@ impl Backend {
     }
 
     pub fn handle(&mut self, request: Request) -> Result<Reply> {
-        // A blocked writer must not freeze the console or normal shutdown.
-        // Check before any operation that may edit hardware, media or disks.
+        // Runtime controls and display access only need an atomic snapshot.
+        // Start can update guest tools and media, so it still needs preflight.
         match &request {
             Request::List | Request::Console(_) | Request::Logs(_) | Request::CloseWorkspace { .. }
-            | Request::Action { action: Action::Shutdown, .. }
+            | Request::PowerOffWorkspace
+            | Request::Action {
+                action: Action::Pause | Action::Resume | Action::Shutdown | Action::Reset | Action::PowerOff,
+                ..
+            }
             | Request::Applications { .. } | Request::Transfers(_) | Request::ListGuestPackages(_)
             | Request::GuestPackages(_) | Request::UsbDevices(_) | Request::Snapshots(_)
             | Request::InspectDisk(_) | Request::OpenMachine(_) => self.store.reload()?,

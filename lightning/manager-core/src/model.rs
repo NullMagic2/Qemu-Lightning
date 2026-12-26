@@ -19,6 +19,7 @@ pub const MAX_DISKS: usize = 16;
 pub const MAX_OPTICAL_DRIVES: usize = 8;
 pub const MAX_FLOPPY_DRIVES: usize = 2;
 pub const DISK_IN_USE: &str = "A VM disk is already in use";
+pub const LIBRARY_BUSY: &str = "The VM library is locked. If you recently updated Qemu Lightning, close any idle windows from the previous version on all desktops, then try again.";
 pub const CLOSE_BLOCKED: &str = "Some VMs have not shut down";
 pub const SHUTDOWN_BLOCKED: &str = "The VM did not respond to normal shutdown";
 pub const SHUTDOWN_GRACE_SECONDS: u64 = 30;

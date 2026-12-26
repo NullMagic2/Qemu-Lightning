@@ -608,6 +608,11 @@ impl App {
                         .failed(id, &format!("{} {message}", tr("Could not open display:")));
                 }
             }
+            _ if message.starts_with(model::LIBRARY_BUSY) => {
+                self.clear_progress();
+                let owner = &message[model::LIBRARY_BUSY.len()..];
+                self.error(&format!("{}{owner}", tr(model::LIBRARY_BUSY)));
+            }
             _ if message.starts_with(model::DISK_IN_USE) => self.disk_conflict(message),
             _ => {
                 self.clear_progress();
