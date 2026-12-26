@@ -134,6 +134,10 @@ impl OwnedPidl {
         (!raw.is_null()).then_some(Self { raw })
     }
 
+    pub fn as_raw(&self) -> ffi::Handle {
+        self.raw
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         let size = unsafe { ffi::ILGetSize(self.raw) } as usize;
         unsafe { std::slice::from_raw_parts(self.raw.cast::<u8>(), size) }
@@ -191,6 +195,21 @@ pub fn notify_creation(path: &Path) {
     let event = if path.is_dir() { SHCNE_MKDIR } else { SHCNE_CREATE };
     let name = wide_os(path.as_os_str());
     unsafe { ffi::SHChangeNotify(event, SHCNF_PATHW, name.as_ptr().cast(), ptr::null()) };
+}
+
+pub fn notify_updatedir(path: &Path) {
+    const SHCNE_UPDATEDIR: i32 = 0x0000_1000;
+    const SHCNF_PATHW: u32 = 0x0005;
+    const SHCNF_FLUSHNOWAIT: u32 = 0x3000;
+    let name = wide_os(path.as_os_str());
+    unsafe {
+        ffi::SHChangeNotify(
+            SHCNE_UPDATEDIR,
+            SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+            name.as_ptr().cast(),
+            ptr::null(),
+        );
+    }
 }
 
 #[cfg(test)]

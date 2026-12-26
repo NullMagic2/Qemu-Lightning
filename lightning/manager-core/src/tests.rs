@@ -73,6 +73,7 @@ fn launch_plan_adds_the_render_adapter_only_with_the_venus_worker() {
     let plain = runtime.arguments(&machine, directory.path()).unwrap();
     assert!(!plain.iter().any(|arg| arg.starts_with("lightning-pci")));
     assert!(!plain.iter().any(|arg| arg == "ICH9-LPC.disable_s3=1"));
+    assert!(plain.iter().any(|arg| arg == "ICH9-LPC.disable_s4=1"));
     assert!(plain.iter().any(|arg| arg.starts_with("e1000e,")));
     machine.paravirtualized = true;
     let accelerated = runtime.arguments(&machine, directory.path()).unwrap();

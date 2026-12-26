@@ -22,7 +22,7 @@ pub const DISK_IN_USE: &str = "A VM disk is already in use";
 pub const LIBRARY_BUSY: &str = "The VM library is locked. If you recently updated Qemu Lightning, close any idle windows from the previous version on all desktops, then try again.";
 pub const CLOSE_BLOCKED: &str = "Some VMs have not shut down";
 pub const SHUTDOWN_BLOCKED: &str = "The VM did not respond to normal shutdown";
-pub const SHUTDOWN_GRACE_SECONDS: u64 = 30;
+pub const SHUTDOWN_GRACE_SECONDS: u64 = 120;
 pub const MAX_AUDIO_SOURCE_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]

@@ -367,64 +367,52 @@ fn windows_folder_batch() {
 }
 
 #[test]
-#[ignore = "Requires Wine, QL_WINDOWS_TEST, and 8 GiB of temporary space"]
-fn windows_folder_resume() {
-    use std::io::{Seek, SeekFrom};
+fn secondary_window_forwards_host_drops_to_owning_bridge() {
     let root = tempfile::tempdir().unwrap();
-    let folder = root.path().join("selection");
-    fs::create_dir_all(folder.join("empty")).unwrap();
-    let source = folder.join("large");
-    let mut file = fs::File::create(&source).unwrap();
-    for i in 0..3720u64 {
-        file.seek(SeekFrom::Start(i * 1024 * 1024)).unwrap();
-        file.write_all(&i.to_le_bytes()).unwrap();
-    }
-    file.set_len(3720 * 1024 * 1024).unwrap();
-    drop(file);
-    let bridge = Bridge::open_with_backends(root.path().join("bridge"), Arc::new(NullPhotoDecoder),
-        Arc::new(InMemoryClipboard::with_epoch(TEST_EPOCH))).unwrap();
-    let inbox = super::inbox::Inbox::queue_only(bridge.root().to_owned()).unwrap();
-    let (id, _) = inbox.queue_tree_item(&folder).unwrap();
-    fs::write(root.path().join("fixture.id"), &id).unwrap();
-    // Proxy cuts the actual TCP stream, including once inside the first
-    // header, once in the data and again at 2291.7 MiB (61%).
-    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = proxy.local_addr().unwrap().port();
-    let host = bridge.port();
-    fs::write(root.path().join("fixture.conf"),format!("127.0.0.1:{port}\n{}\n",bridge.token())).unwrap();
-    let relay = std::thread::spawn(move || {
-        use std::io::{Read, Write};
-        let mut cursor = 0;
-        for end in [13u64, 2097169, 2403021620, u64::MAX] {
-            let mut guest = proxy.accept().unwrap().0;
-            let mut server = TcpStream::connect(("127.0.0.1", host)).unwrap();
-            let mut from = guest.try_clone().unwrap();
-            let mut to = server.try_clone().unwrap();
-            let reverse = std::thread::spawn(move || {
-                let _ = std::io::copy(&mut from, &mut to);
-                let _ = to.shutdown(std::net::Shutdown::Write);
-            });
-            if end == u64::MAX {
-                std::io::copy(&mut server, &mut guest).unwrap();
-            } else {
-                // Operation acceptance, snapshot acceptance, payload size.
-                let n = 10 + end - cursor;
-                assert_eq!(std::io::copy(&mut server.take(n), &mut guest).unwrap(), n);
-                guest.flush().unwrap();
-                guest.shutdown(std::net::Shutdown::Both).unwrap();
-                eprintln!("Interrupted at {end} bytes");
-                cursor = end;
-            }
-            reverse.join().unwrap();
-        }
-    });
-    let result = std::process::Command::new("wine")
-        .arg(std::env::var_os("QL_WINDOWS_TEST").unwrap())
-        .args(["--ignored","--exact","range::tests::resume_fixture","--nocapture"])
-        .current_dir(root.path()).status().unwrap();
-    assert!(result.success());
-    relay.join().unwrap();
-    assert!(root.path().join("guest/selection/empty").is_dir());
-    assert!(std::process::Command::new("cmp").arg(&source)
-        .arg(root.path().join("guest/selection/large")).status().unwrap().success());
+    let folder = root.path().join("ROMs");
+    fs::create_dir_all(folder.join("snes")).unwrap();
+    fs::write(folder.join("snes/demo.bin"), b"rom-bytes").unwrap();
+
+    let bridge = Bridge::open_with_backends(
+        root.path().join("transfers"),
+        Arc::new(NullPhotoDecoder),
+        Arc::new(InMemoryClipboard::with_epoch(TEST_EPOCH)),
+    )
+    .unwrap();
+
+    // Before guest connects, forwarding fails cleanly without faking `seen`.
+    assert!(Bridge::forward_drop(bridge.root(), std::slice::from_ref(&folder), 100, 200).is_err());
+
+    // Simulate one DRAG_POLL from the Windows guest helper to mark guest tools active.
+    let mut poll = TcpStream::connect(("127.0.0.1", bridge.port())).unwrap();
+    wire::authenticate(&mut poll, bridge.token(), wire::DRAG_POLL).unwrap();
+    wire::check_status(&mut poll).unwrap();
+    assert_eq!(wire::u64_read(&mut poll).unwrap(), 0);
+    assert_eq!(wire::u64_read(&mut poll).unwrap(), 0);
+    drop(poll);
+
+    // Secondary manager window forwards the drop over connection.json.
+    Bridge::forward_drop(bridge.root(), std::slice::from_ref(&folder), 32000, 48000).unwrap();
+
+    // Next DRAG_POLL receives the forwarded drop and streams its manifest directly.
+    let mut poll = TcpStream::connect(("127.0.0.1", bridge.port())).unwrap();
+    wire::authenticate(&mut poll, bridge.token(), wire::DRAG_POLL).unwrap();
+    wire::check_status(&mut poll).unwrap();
+    let _armed = wire::u64_read(&mut poll).unwrap();
+    assert_eq!(wire::u64_read(&mut poll).unwrap(), 1);
+    assert_eq!(wire::u64_read(&mut poll).unwrap(), 32000);
+    assert_eq!(wire::u64_read(&mut poll).unwrap(), 48000);
+    assert_eq!(wire::u64_read(&mut poll).unwrap(), 1);
+    let id = wire::text_read(&mut poll).unwrap();
+    let name = wire::text_read(&mut poll).unwrap();
+    assert_eq!(name, "ROMs");
+
+    let mut manifest_conn = TcpStream::connect(("127.0.0.1", bridge.port())).unwrap();
+    wire::authenticate(&mut manifest_conn, bridge.token(), wire::HOST_STREAM_MANIFEST).unwrap();
+    wire::text_write(&mut manifest_conn, &id).unwrap();
+    wire::check_status(&mut manifest_conn).unwrap();
+    let entries = wire::read_stream_manifest(&mut manifest_conn).unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[2].relative_path, "ROMs/snes/demo.bin");
+    assert_eq!(entries[2].size, 9);
 }

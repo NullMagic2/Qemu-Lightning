@@ -471,6 +471,13 @@ extern "system" {
     ) -> Hr;
     pub fn SHChangeNotify(event: i32, flags: u32, item: *const c_void, other: *const c_void);
     pub fn SHGetDesktopFolder(out: OutHandle) -> Hr;
+    pub fn SHBindToObject(
+        psf: Handle,
+        pidl: Handle,
+        pbc: Handle,
+        riid: *const Guid,
+        out: OutHandle,
+    ) -> Hr;
     #[cfg(test)]
     pub fn SHGetPathFromIDListEx(pidl: Handle, path: *mut u16, length: u32, flags: u32) -> i32;
 }

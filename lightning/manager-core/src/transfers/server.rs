@@ -229,6 +229,43 @@ impl Bridge {
         drag_broker::queue_drop(&self.streams, &self.drag, paths, x, y)
     }
 
+    /// Forward a drop from a secondary manager window (e.g. after `Reconnect display`)
+    /// to the VM-owning `Bridge` listening on `connection.json`.
+    pub fn forward_drop(root: &Path, paths: &[PathBuf], x: u64, y: u64) -> Result<()> {
+        ensure!(
+            !paths.is_empty() && paths.len() <= wire::MAX_QUEUE_FILES as usize,
+            "Invalid drop file count"
+        );
+        let credentials = Credentials::load(root)?
+            .ok_or_else(|| anyhow::anyhow!("Windows guest tools are not connected."))?;
+        let timeout = Duration::from_secs(wire::IO_SECONDS);
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], credentials.port));
+        let mut stream = TcpStream::connect_timeout(&addr, timeout)
+            .map_err(|_| anyhow::anyhow!("Windows guest tools are not connected."))?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        wire::authenticate(&mut stream, &credentials.token, wire::HOST_FORWARD_DROP)?;
+        wire::u64_write(&mut stream, x)?;
+        wire::u64_write(&mut stream, y)?;
+        wire::u64_write(&mut stream, paths.len() as u64)?;
+        for path in paths {
+            let text = path
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Dropped file path must be valid UTF-8"))?;
+            ensure!(
+                !text.is_empty() && text.len() <= wire::MAX_FORWARD_PATH_BYTES,
+                "Dropped file path is invalid"
+            );
+            wire::u64_write(&mut stream, text.len() as u64)?;
+            stream.write_all(text.as_bytes())?;
+        }
+        stream.flush()?;
+        wire::check_status(&mut stream)
+            .map_err(|_| anyhow::anyhow!("Windows guest tools are not connected."))?;
+        Ok(())
+    }
+
     pub fn status(&self) -> Result<(bool, Vec<PathBuf>, usize)> {
         let active = now().saturating_sub(self.seen.load(Ordering::Acquire)) < ACTIVE_SECONDS;
         Ok((
@@ -321,7 +358,9 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
     );
     let mut operation = [0];
     stream.read_exact(&mut operation)?;
-    ctx.seen.store(now(), Ordering::Release);
+    if operation[0] != wire::HOST_FORWARD_DROP {
+        ctx.seen.store(now(), Ordering::Release);
+    }
     let bulk = matches!(
         operation[0],
         wire::HOST_STREAM_READ
@@ -380,6 +419,32 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
             wire::HOST_STREAM_MANIFEST => ctx.streams.serve_manifest(&mut stream)?,
             wire::HOST_STREAM_READ => ctx.streams.serve_read(&ctx.clipboard, &mut stream)?,
             wire::HOST_STREAM_DONE => ctx.streams.serve_done(&mut stream)?,
+            wire::HOST_FORWARD_DROP => {
+                ensure!(
+                    now().saturating_sub(ctx.seen.load(Ordering::Acquire)) < ACTIVE_SECONDS,
+                    "Windows guest tools are not connected."
+                );
+                let x = wire::u64_read(&mut stream)?;
+                let y = wire::u64_read(&mut stream)?;
+                let count = wire::u64_read(&mut stream)?;
+                ensure!(
+                    count > 0 && count <= wire::MAX_QUEUE_FILES,
+                    "Invalid forwarded drop count"
+                );
+                let mut paths = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let len = wire::u64_read(&mut stream)?;
+                    ensure!(
+                        len > 0 && len <= wire::MAX_FORWARD_PATH_BYTES as u64,
+                        "Invalid forwarded drop path"
+                    );
+                    let mut raw = vec![0u8; len as usize];
+                    stream.read_exact(&mut raw)?;
+                    paths.push(PathBuf::from(String::from_utf8(raw)?));
+                }
+                drag_broker::queue_drop(&ctx.streams, &ctx.drag, &paths, x, y)?;
+                stream.write_all(&[wire::SUCCESS])?;
+            }
             wire::GET_TREE => {
                 let id = wire::text_read(&mut stream)?;
                 ensure!(wire::valid_token_id(&id), "Invalid transfer identity");

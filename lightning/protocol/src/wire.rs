@@ -58,6 +58,9 @@ pub const GUEST_STREAM_EXPORT: u8 = 25;
 pub const GUEST_EXPORT_DRAG: u8 = 0;
 pub const GUEST_EXPORT_CLIPBOARD: u8 = 1;
 pub const GUEST_STREAM_CLOSE: u32 = u32::MAX;
+/// Forward a Host -> Guest file drop from a secondary manager window to the VM-owning Bridge.
+pub const HOST_FORWARD_DROP: u8 = 26;
+pub const MAX_FORWARD_PATH_BYTES: usize = 4096;
 pub const MAX_CLIPBOARD_HTML_BYTES: usize = 1024 * 1024;
 
 pub fn fail(message: &str) -> io::Error {

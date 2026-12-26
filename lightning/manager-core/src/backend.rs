@@ -170,9 +170,11 @@ impl Backend {
                 action: Action::Pause | Action::Resume | Action::Shutdown | Action::Reset | Action::PowerOff,
                 ..
             }
-            | Request::Applications { .. } | Request::Transfers(_) | Request::ListGuestPackages(_)
-            | Request::GuestPackages(_) | Request::UsbDevices(_) | Request::Snapshots(_)
-            | Request::InspectDisk(_) | Request::OpenMachine(_) => self.store.reload()?,
+            | Request::Applications { .. } | Request::Transfers(_) | Request::DropFiles { .. }
+            | Request::ListGuestPackages(_) | Request::GuestPackages(_) | Request::UsbDevices(_)
+            | Request::Snapshots(_) | Request::InspectDisk(_) | Request::OpenMachine(_) => {
+                self.store.reload()?
+            }
             _ => self.store.reload_for_update()?,
         }
         match request {
@@ -425,9 +427,17 @@ impl Backend {
                     machine.file_transfers && self.runtime.alive(&machine)?,
                     "Start Windows and install guest tools first."
                 );
-                let bridge = self.bridge(&machine)?;
-                ensure!(bridge.status()?.0, "Windows guest tools are not connected.");
-                bridge.queue_drop(&paths, x, y)?;
+                if let Some(bridge) = self.bridges.get(&machine.id).and_then(Weak::upgrade) {
+                    ensure!(bridge.status()?.0, "Windows guest tools are not connected.");
+                    bridge.queue_drop(&paths, x, y)?;
+                } else {
+                    Bridge::forward_drop(
+                        &self.directory(&machine).join("transfers"),
+                        &paths,
+                        x,
+                        y,
+                    )?;
+                }
                 Ok(Reply::Done(
                     "Items queued for the Windows drop target.".into(),
                 ))

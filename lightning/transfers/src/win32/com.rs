@@ -33,6 +33,7 @@ const IID_ISEQUENTIALSTREAM: Guid = Guid::new(
 const IID_IDATAOBJECT: Guid = Guid::ole_iid(0x10e);
 const IID_IDROPSOURCE: Guid = Guid::ole_iid(0x121);
 const IID_IDROPTARGET: Guid = Guid::ole_iid(0x122);
+const IID_ISHELLFOLDER: Guid = Guid::ole_iid(0x0002_14e6);
 const IID_IDATAOBJECTASYNCCAPABILITY: Guid = Guid::new(
     0x3d8b_0590,
     0xf691,
@@ -681,14 +682,30 @@ struct IShellFolderVtable {
         unsafe extern "system" fn(ffi::Handle, ffi::Handle, *const Guid, ffi::OutHandle) -> Hr,
 }
 
-/// Drop `data` directly onto the Windows Desktop shell folder via its COM `IDropTarget`.
-/// Windows Explorer immediately opens its native async copy progress dialog with zero synthetic clicks.
-pub fn drop_on_desktop(data: &ComPtr, point: ffi::Point) -> io::Result<()> {
-    let desktop_folder = ComPtr::create(|out| unsafe { ffi::SHGetDesktopFolder(out) })?;
-    let drop_target = ComPtr::create(|out| unsafe {
-        (desktop_folder.vtable::<IShellFolderVtable>().create_view_object)(
-            desktop_folder.as_raw(),
+/// Bind directly to the filesystem `IShellFolder` (`CFSFolder`) identified by `folder_pidl`
+/// (e.g. `FOLDERID_Desktop`) and invoke its COM `IDropTarget` with `owner` as `hwndOwner`.
+/// Unlike `SHGetDesktopFolder()` (the virtual namespace root, which rejects file copies),
+/// binding to the user's physical Desktop PIDL triggers Windows Explorer's native
+/// `IFileOperation` copy progress and conflict UI directly into `%USERPROFILE%\Desktop`.
+pub fn drop_on_shell_folder(
+    folder_pidl: ffi::Handle,
+    owner: Hwnd,
+    data: &ComPtr,
+    point: ffi::Point,
+) -> io::Result<()> {
+    let folder = ComPtr::create(|out| unsafe {
+        ffi::SHBindToObject(
             ptr::null_mut(),
+            folder_pidl,
+            ptr::null_mut(),
+            &IID_ISHELLFOLDER,
+            out,
+        )
+    })?;
+    let drop_target = ComPtr::create(|out| unsafe {
+        (folder.vtable::<IShellFolderVtable>().create_view_object)(
+            folder.as_raw(),
+            owner.as_raw(),
             &IID_IDROPTARGET,
             out,
         )
@@ -703,11 +720,11 @@ pub fn drop_on_desktop(data: &ComPtr, point: ffi::Point) -> io::Result<()> {
             &mut effect,
         )
     })?;
-    if effect == 0 {
+    if (effect & DROPEFFECT_COPY) == 0 {
         unsafe {
             (drop_target.vtable::<DropTargetVtable>().leave)(drop_target.as_raw());
         }
-        return Err(io::Error::other("Windows Desktop rejected virtual drop"));
+        return Err(io::Error::other("Windows Desktop folder rejected virtual drop"));
     }
     effect = DROPEFFECT_COPY;
     check_hr(unsafe {

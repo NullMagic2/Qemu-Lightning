@@ -1063,10 +1063,11 @@ impl Runtime {
                 ),
             );
         }
-        // S3 is off for Secure Boot and with the render adapter. Resuming from
-        // S3 resets devices under the running guest, which invalidates every
-        // Venus handle, and a reset while suspended leaves QEMU paused in
-        // prelaunch. The guest keeps display-off idle and full shutdown.
+        // Always disable ACPI S4 (hibernate / Windows Fast Startup) on Q35 so normal
+        // guest power-off performs a clean cold filesystem dismount instead of leaving
+        // NTFS volumes marked dirty/hibernated. S3 is also off for Secure Boot and with
+        // the render adapter because S3 resume resets devices and invalidates Venus handles.
+        pair("-global", "ICH9-LPC.disable_s4=1".into());
         if machine.firmware == Firmware::WindowsSecure || self.has_venus_worker() {
             pair("-global", "ICH9-LPC.disable_s3=1".into());
         }

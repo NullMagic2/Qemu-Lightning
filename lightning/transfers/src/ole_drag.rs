@@ -487,21 +487,27 @@ fn import(client: &Client, drop: DropFiles) -> io::Result<()> {
         )
     };
 
-    if desktop_at(point).is_some() {
-        let res = com::drop_on_desktop(&data, point);
-        log_drag(&format!(
-            "desktop virtual drop {item_count} entry(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class} ok={}",
-            point.x,
-            point.y,
-            screen_w,
-            screen_h,
-            res.is_ok()
-        ));
-        std::mem::drop(data);
-        if res.is_ok() {
-            pump_until_released(keepalive);
+    if let Some(desktop_hwnd) = desktop_at(point) {
+        if let Ok(desktop_path) = super::win32::shell::desktop_folder() {
+            if let Some(pidl) = super::win32::shell::OwnedPidl::from_path(&desktop_path) {
+                let res =
+                    com::drop_on_shell_folder(pidl.as_raw(), desktop_hwnd, &data, point);
+                log_drag(&format!(
+                    "desktop virtual drop {item_count} entry(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class} ok={}",
+                    point.x,
+                    point.y,
+                    screen_w,
+                    screen_h,
+                    res.is_ok()
+                ));
+                if res.is_ok() {
+                    std::mem::drop(data);
+                    pump_until_released(keepalive);
+                    super::win32::shell::notify_updatedir(&desktop_path);
+                    return Ok(());
+                }
+            }
         }
-        return res;
     }
 
     let source = com::create_drop_source(Source {

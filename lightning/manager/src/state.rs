@@ -58,8 +58,8 @@ pub enum Power {
 impl Power {
     pub fn of(view: &View) -> Self {
         match view.state.as_str() {
-            "stopped" | "shutdown" => Self::Off,
-            "stopping" => Self::Stopping,
+            "stopped" => Self::Off,
+            "shutdown" | "stopping" => Self::Stopping,
             "running" | "prelaunch" => Self::Running,
             "paused" | "suspended" => Self::Paused,
             _ => Self::Busy,

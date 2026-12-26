@@ -83,7 +83,7 @@ fn search_ignores_case_and_outer_spaces() {
 fn unknown_states_count_as_busy() {
     let cases = [
         ("stopped", Power::Off, false),
-        ("shutdown", Power::Off, false),
+        ("shutdown", Power::Stopping, false),
         ("stopping", Power::Stopping, false),
         ("running", Power::Running, true),
         ("prelaunch", Power::Running, true),
