@@ -140,3 +140,7 @@ window.ql.filled buttonbox.ql-off.expanded { border-radius: 0; }
 .ql .ql-audio scale highlight { min-height: 6px; border-radius: 4px; background-color: @ql_accent; }
 .ql .ql-audio scale slider { min-height: 16px; min-width: 16px; border-radius: 10px; background-color: #ffffff; border: 2px solid @ql_accent; }
 .ql .ql-audio scale:disabled, .ql .ql-audio combobox:disabled { opacity: .5; }
+
+/* Keep the complete tool row usable at the smallest console width. */
+.ql .ql-compact button.ql-tab { padding: 0 5px; }
+.ql .ql-compact button.ql-control, .ql .ql-compact button.ql-power { padding: 0 7px; }

@@ -38,7 +38,9 @@ pub fn fill(app: &App, line: &WidgetBox, power: Power, text: bool) -> UiResult {
     if matches!(power, Power::Off | Power::Stopping) {
         return Ok(());
     }
-    widgets::add(line, toggle(app, power, text)?)?;
+    let pause = toggle(app, power, text)?;
+    pause.widget().set_tooltip_text(Some(tr(if power == Power::Paused { "Resume" } else { "Pause" })))?;
+    widgets::grow(line, pause)?;
     let content = widgets::row(POWER_GAP);
     let icon = icons::glyph(Glyph::Power, icons::SIZE, Ink::Normal)?;
     let caret = icons::glyph(Glyph::Down, CARET, Ink::Normal)?;
@@ -55,7 +57,7 @@ pub fn fill(app: &App, line: &WidgetBox, power: Power, text: bool) -> UiResult {
     let app = app.clone();
     let anchor = button.widget().clone();
     button.connect_clicked(move |_| report(menu::open(&anchor, app.context(), items(&app))))?;
-    widgets::add(line, button)
+    widgets::grow(line, button)
 }
 
 fn items(app: &App) -> Vec<Item> {

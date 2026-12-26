@@ -36,7 +36,7 @@ use uuid::Uuid;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const WINDOW_SIZE: (i32, i32) = (1180, 700);
-const SMALLEST: (i32, i32) = (760, 520);
+pub(crate) const SMALLEST: (i32, i32) = (760, 520);
 /// The toolkit theme lies below the application's own style sheet.
 const THEME_PRIORITY: u32 = 590;
 const STYLE_PRIORITY: u32 = 600;
@@ -221,6 +221,11 @@ fn connect_window(app: &App) -> UiResult {
 /// Size the initial window proportionally to the active monitor's logical workarea so it
 /// matches the display's aspect ratio (e.g. 16:9, 16:10, ultrawide) without overflowing it.
 fn initial_window_size(desktop: &GdkNativeDisplay) -> (i32, i32) {
+    let (width, height) = work_area(desktop);
+    proportional_window_size(width, height)
+}
+
+pub(crate) fn work_area(desktop: &GdkNativeDisplay) -> (f64, f64) {
     if let Some(monitor) = desktop
         .get_primary_monitor()
         .or_else(|| desktop.get_monitor(0))
@@ -245,11 +250,11 @@ fn initial_window_size(desktop: &GdkNativeDisplay) -> (i32, i32) {
             scaled_h
         };
         if width > 0.0 && height > 0.0 {
-            return proportional_window_size(width, height);
+            return (width, height);
         }
     }
     let screen = desktop.get_default_screen();
-    proportional_window_size(screen.get_width(), screen.get_height())
+    (screen.get_width(), screen.get_height())
 }
 
 fn proportional_window_size(screen_width: f64, screen_height: f64) -> (i32, i32) {

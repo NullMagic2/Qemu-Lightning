@@ -20,10 +20,12 @@ use hextk::{
     widget_box::WidgetBox,
     widget_layout::{WidgetAlignment, WidgetLayoutAxis},
     widget_object::OwnedWidget,
+    Label,
 };
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Instant,
 };
 
 const MAIN_GAP: i16 = 20;
@@ -31,11 +33,8 @@ const TITLE_GAP: i16 = 19;
 const CONTROL_GAP: i16 = 13;
 const DIVIDER_WIDTH: i32 = 6;
 const PRIMARY_BUTTON: u32 = 1;
-/// Three frames without a new width end a resize.
-const SETTLE_MS: u64 = 50;
-/// Below these window widths the controls, then the tabs, show icons only.
-const CONTROL_TEXT_WIDTH: i32 = 1080;
-const TAB_TEXT_WIDTH: i32 = 1000;
+mod sizing;
+use sizing::{Geometry, Toolbar};
 
 pub struct Shell {
     head: WidgetState,
@@ -43,7 +42,14 @@ pub struct Shell {
     divider: WidgetState,
     divider_win: (WidgetState, HandlerId),
     main: Panel,
-    title: WidgetState,
+    title_slot: WidgetState,
+    title: WidgetBox,
+    toolbar: Rc<Cell<Toolbar>>,
+    geometry: Cell<Option<Geometry>>,
+    settled: Cell<Option<Geometry>>,
+    changed: Cell<Option<Instant>>,
+    progress: Label,
+    progress_text: RefCell<String>,
     tabs: Tabs,
     controls: WidgetBox,
     controls_key: RefCell<String>,
@@ -56,7 +62,9 @@ pub struct Shell {
 
 impl Shell {
     pub fn build(app: &App) -> UiResult<Self> {
-        let head = titlebar::build(app)?;
+        let progress = widgets::label("", "")?;
+        progress.set_xalign(0.5);
+        let head = titlebar::build(app, &progress)?;
         let head_widget = OwnedWidget::new(head.clone());
         head_widget.show_all()?;
         app.window().set_titlebar(Some(&head_widget))?;
@@ -76,7 +84,17 @@ impl Shell {
         let shown = [display.widget_state(), scroll.widget().clone()];
 
         let content = widgets::column(MAIN_GAP);
-        widgets::add(&content, title.clone())?;
+        // Allocate inside a full-width slot. Margins or width requests on the
+        // toolbar itself would otherwise constrain the next window resize.
+        let title_slot = widgets::column(0);
+        widgets::grow(&title_slot, title.clone())?;
+        widgets::add(&content, title_slot.clone())?;
+        let toolbar = Rc::new(Cell::new(Toolbar::default()));
+        let row = title.widget();
+        let layout = toolbar.clone();
+        title_slot.widget().connect_size_allocate(move |area| {
+            widgets::report(row.size_allocate(layout.get().bounds(*area)).map_err(Into::into));
+        })?;
         content.pack_start(display, true, true, 0)?;
         widgets::grow(&content, scroll.clone())?;
         let main = widgets::panel(content, "ql-main")?;
@@ -96,7 +114,14 @@ impl Shell {
             divider: divider.widget(),
             divider_win,
             main,
-            title: title.widget(),
+            title_slot: title_slot.widget(),
+            title,
+            toolbar,
+            geometry: Cell::new(None),
+            settled: Cell::new(None),
+            changed: Cell::new(None),
+            progress,
+            progress_text: RefCell::default(),
             tabs,
             controls,
             controls_key: RefCell::default(),
@@ -105,19 +130,33 @@ impl Shell {
             page_key: RefCell::default(),
             expanded: Cell::new(false),
         };
-        connect_width(app, &body)?;
+
         Ok(shell)
     }
 
     pub fn render(&self, app: &App) -> UiResult {
-        let width = app.window().widget().allocation().width;
+        let layout = self.toolbar.get();
+        let width = layout.bounds(self.title_slot.allocation()).width;
         let filled = corners::radius(app.window()) == 0;
         widgets::set_class(&app.window().widget(), "filled", filled)?;
         let power = app.current().map(|view| Power::of(&view));
         let (tab, expanded) = app.read(|state| (state.tab, state.expanded));
         self.side.render(app)?;
-        self.tabs.render(tab, width >= TAB_TEXT_WIDTH)?;
-        self.render_controls(app, power, width >= CONTROL_TEXT_WIDTH)?;
+        let controls = power.is_some_and(|p| !matches!(p, Power::Off | Power::Stopping));
+        let text = width >= 820;
+        let compact = width < 700;
+        widgets::set_class(&self.title.widget(), "ql-compact", compact)?;
+        self.title.set_spacing((width / 54).clamp(6, 22) as i16);
+        self.controls.set_spacing((width / 80).clamp(4, 16) as i16);
+        let control_width = if controls { Toolbar::controls(width) } else { -1 };
+        self.controls.widget().set_size_request(control_width, -1);
+        self.tabs.render(tab, width >= if controls { 700 } else { 570 })?;
+        self.render_controls(app, power, text)?;
+        let bounds = layout.bounds(self.title_slot.allocation());
+        if bounds.width > 0 && bounds.height > 0 && self.title.widget().allocation() != bounds {
+            self.title.widget().size_allocate(bounds)?;
+            self.title_slot.queue_draw()?;
+        }
         self.render_expanded(app, expanded)?;
         app.display().render(app, power, expanded)?;
 
@@ -145,8 +184,8 @@ impl Shell {
         }
         OwnedWidget::new(self.controls.clone()).show_all()?;
         widgets::set_shown(&self.controls.widget(), shown)?;
-        self.title.queue_resize()?;
-        self.title.queue_draw()?;
+        self.title_slot.queue_resize()?;
+        self.title_slot.queue_draw()?;
         Ok(())
     }
 
@@ -157,7 +196,7 @@ impl Shell {
         widgets::set_shown(&self.head, !expanded)?;
         widgets::set_shown(&self.side.widget().widget(), !expanded)?;
         widgets::set_shown(&self.divider, !expanded)?;
-        widgets::set_shown(&self.title, !expanded)?;
+        widgets::set_shown(&self.title_slot, !expanded)?;
         widgets::set_class(&self.main.widget(), "expanded", expanded)?;
         self.main.widget().queue_resize()?;
         app.window().widget().queue_draw()?;
@@ -178,38 +217,6 @@ impl Shell {
         self.page_key.replace(key);
         Ok(())
     }
-}
-
-/// Render again once a changed width has settled. Replacing captions while the toolkit is still
-/// laying out the old width would leave the new ones without a place.
-fn connect_width(app: &App, body: &OwnedWidget) -> UiResult {
-    let app = app.clone();
-    let widget = body.widget_state().downgrade();
-    let last = Rc::new(Cell::new(0));
-    let waiting = Rc::new(Cell::new(false));
-    body.widget_state().connect_size_allocate(move |area| {
-        // Only a changed width can cross a breakpoint.
-        if last.replace(area.width) == area.width || waiting.replace(true) {
-            return;
-        }
-        let (handle, widget) = (app.clone(), widget.clone());
-        let (last, waiting) = (last.clone(), waiting.clone());
-        let seen = Cell::new(area.width);
-        let started = app.main_loop().timeout_add(SETTLE_MS, move || {
-            if seen.replace(last.get()) != last.get() {
-                return true;
-            }
-            waiting.set(false);
-            handle.render_later();
-
-            if let Some(widget) = widget.upgrade() {
-                widgets::report(widget.queue_resize().map_err(Into::into));
-            }
-            false
-        });
-        widgets::report(started.map(drop).map_err(Into::into));
-    })?;
-    Ok(())
 }
 
 /// Everything a page shows, as text. A new key means the page must be filled again.

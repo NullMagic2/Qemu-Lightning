@@ -69,6 +69,7 @@ struct Inner {
     problem: RefCell<Option<String>>,
     /// The guest has sent a picture since the connection started.
     shown: Cell<bool>,
+    source_size: Cell<Option<(u32, u32)>>,
     /// Another window took over the viewer connection cleanly; offer a Reconnect button.
     detached: Cell<bool>,
     sound: Cell<bool>,
@@ -122,6 +123,7 @@ impl Display {
             engine: RefCell::default(),
             problem: RefCell::default(),
             shown: Cell::new(false),
+            source_size: Cell::new(None),
             detached: Cell::new(false),
             sound: Cell::new(false),
             muted: Cell::new(false),
@@ -137,7 +139,7 @@ impl Display {
         self.0.expand.connect_clicked(move |_| {
             handle.toggle_fullscreen();
         })?;
-        // Keep the fullscreen button visible while hovered, and auto-hide shortly after leaving.
+        // In fullscreen only, hovering keeps the restore button visible.
         let button = self.0.expand.widget();
         widgets::listen(
             &button,
@@ -164,7 +166,8 @@ impl Display {
         self.0.screen.area().widget().connect_event(move |event| {
             if let hextk::gdk_event::GdkEventPayload::Motion { pointer, .. } = event.event.payload() {
                 let area = event.widget.allocation();
-                if area.width > 0
+                if display.0.expanded.get()
+                    && area.width > 0
                     && pointer.position.x >= f64::from(area.width) - EXPAND_CORNER_PX
                     && pointer.position.y <= EXPAND_CORNER_PX
                 {
@@ -220,9 +223,17 @@ impl Display {
         self.0.screen.release_input();
         self.0.engine.take();
         self.0.shown.set(false);
+        self.0.source_size.set(None);
         self.0.sound.set(false);
         self.0.screen.clear();
         self.fit_frame();
+    }
+
+    /// Guest pixels and the corresponding logical panel bounds.
+    pub fn geometry(&self) -> Option<((u32, u32), hextk::GdkRectangle)> {
+        let source = self.0.source_size.get()?;
+        let slot = self.0.screen.slot().widget().allocation();
+        Some((source, self.0.screen.frame(slot)))
     }
 
     // Resolution changes can arrive without a window allocation. Move the
@@ -325,29 +336,42 @@ impl Display {
         }
     }
 
-    /// Show the fullscreen corner button briefly, then auto-hide it so it does not distract
-    /// or obstruct guest window controls.
+    /// The windowed button stays visible. Leaving fullscreen also invalidates
+    /// any pending timeout for the restore button.
     fn reveal_expand(&self) {
-        let _ = widgets::set_shown(&self.0.expand.widget(), true);
+        report(widgets::set_shown(&self.0.expand.widget(), true));
         let epoch = self.0.expand_epoch.get().wrapping_add(1);
         self.0.expand_epoch.set(epoch);
+        if !self.0.expanded.get() {
+            return;
+        }
         let Some(app) = self.0.app.borrow().clone() else {
             return;
         };
         let display = self.clone();
         let _ = app.main_loop().timeout_add(EXPAND_HIDE_MS, move || {
-            if display.0.expand_epoch.get() == epoch && !display.0.expand_hovered.get() {
-                let _ = widgets::set_shown(&display.0.expand.widget(), false);
-                let _ = display.0.panel.widget().queue_draw();
-            }
+            display.hide_idle_restore(epoch);
             false
         });
+    }
+
+    fn hide_idle_restore(&self, epoch: u64) {
+        if self.0.expanded.get()
+            && self.0.expand_epoch.get() == epoch
+            && !self.0.expand_hovered.get()
+        {
+            report(widgets::set_shown(&self.0.expand.widget(), false));
+            report(self.0.panel.widget().queue_draw().map_err(Into::into));
+        }
     }
 
     /// Show what the display thread has finished.
     fn receive(&self, id: Uuid, outbox: Outbox) {
         if self.machine() != Some(id) {
             return;
+        }
+        if outbox.blank || outbox.placed.is_some() {
+            self.0.source_size.set(outbox.source_size);
         }
         if outbox.blank {
             self.0.screen.clear();
@@ -570,5 +594,35 @@ impl Display {
         let id = self.machine()?;
         let registry = self.0.drags.lock().ok()?;
         registry.get(&id).and_then(std::sync::Weak::upgrade)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_idle_fullscreen_restore_button_can_hide() -> UiResult {
+        let display = Display::new(drag::Registry::default())?;
+        let button = display.0.expand.widget();
+        display.reveal_expand();
+        display.hide_idle_restore(display.0.expand_epoch.get());
+        assert!(button.is_visible());
+
+        display.0.expanded.set(true);
+        display.reveal_expand();
+        let fullscreen = display.0.expand_epoch.get();
+        display.0.expand_hovered.set(true);
+        display.hide_idle_restore(fullscreen);
+        assert!(button.is_visible());
+        display.0.expand_hovered.set(false);
+        display.hide_idle_restore(fullscreen);
+        assert!(!button.is_visible());
+
+        display.0.expanded.set(false);
+        display.reveal_expand();
+        display.hide_idle_restore(fullscreen);
+        assert!(button.is_visible());
+        Ok(())
     }
 }

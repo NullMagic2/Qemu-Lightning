@@ -179,6 +179,7 @@ pub struct Outbox {
     pub direct: Option<Direct>,
     /// A new layout makes every strip on screen obsolete.
     pub placed: Option<Area>,
+    pub source_size: Option<(u32, u32)>,
     pub blank: bool,
     pub cursor: Option<Option<Cursor>>,
     pub files: Option<Vec<PathBuf>>,
@@ -503,6 +504,7 @@ impl Worker {
                     outbox.strips.clear();
                     outbox.direct = None;
                     outbox.placed = None;
+                    outbox.source_size = None;
                     outbox.blank = true;
                 });
             }
@@ -561,9 +563,9 @@ impl Worker {
         if placed.is_empty() {
             return;
         }
-        let moved = placed != self.placed;
+        let moved = placed != self.placed || size != self.size;
 
-        if moved || size != self.size {
+        if moved {
             self.damage = whole(size);
             self.strip_cache.clear();
         }
@@ -594,6 +596,7 @@ impl Worker {
             if moved {
                 outbox.strips.clear();
                 outbox.placed = Some(placed);
+                outbox.source_size = Some(size);
             }
             outbox.blank = false;
             // An older frame that the window has not taken yet adds its changes to this one.
