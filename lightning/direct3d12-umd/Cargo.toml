@@ -1,0 +1,44 @@
+# Module: lightning.direct3d12_umd.package
+# Purpose: Unified Cargo workspace crate for the Qemu-Lightning Direct3D 12 UMD
+#          policy, header emitter, WDK/Vulkan build orchestrator, and probe.
+# Created: 2026-12-25
+# Architecture: Supports `#![no_std]` via `--no-default-features` for freestanding
+#               Windows DLL staticlib linking (`src/adapter_staticlib.rs`,
+#               `src/freestanding_memory.rs`, `src/fence_os_loader.rs`) while running
+#               all unit tests under `cargo test`.
+[package]
+name = "lightning-direct3d12-umd"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+[features]
+default = ["std"]
+std = []
+
+[lib]
+name = "lightning_direct3d12_umd"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "emit-dx12-headers"
+path = "src/bin/emit_headers.rs"
+required-features = ["std"]
+
+[[bin]]
+name = "build-native-umd"
+path = "src/bin/build_umd.rs"
+required-features = ["std"]
+
+[[bin]]
+name = "QemuLightningD3D12Probe"
+path = "src/bin/public_device_probe.rs"
+required-features = ["std"]
+
+[dependencies]
+lightning-contracts = { path = "../contracts" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shader_staging)'] }

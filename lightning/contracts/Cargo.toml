@@ -1,0 +1,13 @@
+# Module: lightning.contracts.package
+# Purpose: Shared #![no_std] PCI, scanout, cursor, Venus wire, adapter, and allocation contracts.
+# Created: 2026-12-24
+[package]
+name = "lightning-contracts"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+name = "lightning_contracts"
+path = "src/lib.rs"

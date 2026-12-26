@@ -1258,6 +1258,8 @@ static void vga_draw_text(VGACommonState *s, int full_update)
         s->last_cw = cw;
         full_update = 1;
     }
+    /* Same-size text and graphics modes may reuse the display surface. */
+    surface->flags |= QEMU_VGA_TEXT_FLAG;
     full_update |= update_palette16(s);
     palette = s->last_palette;
     x_incr = cw * surface_bytes_per_pixel(surface);
@@ -1677,6 +1679,7 @@ static void vga_draw_graphic(VGACommonState *s, int full_update)
 
     vga_draw_line = vga_draw_line_table[v];
 
+    surface->flags &= ~QEMU_VGA_TEXT_FLAG;
     if (surface_is_allocated(surface) && s->cursor_invalidate) {
         s->cursor_invalidate(s);
     }

@@ -12,9 +12,16 @@ use std::{
     path::Path,
     process::Command,
 };
-const VERSION: &str = "0.3.0-11";
-/// The Windows guest tools, the only files packaged from share/qemu-lightning.
-const GUEST_TOOLS: [&str; 2] = ["QemuTransfers.exe", "QemuGuestSetup.exe"];
+const VERSION: &str = "0.3.0-51";
+/// HexTk opens these when it runs, so they are invisible to dpkg-shlibdeps.
+const HEXTK_LIBRARIES: &str = "libvulkan1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libegl1, libgl1, libgles2, fontconfig, fonts-noto-core";
+/// The Windows guest tools packaged from share/qemu-lightning.
+const GUEST_TOOLS: [&str; 4] = [
+    "QemuTransfers.exe",
+    "QemuGuestSetup.exe",
+    "GuestPackageSetup-amd64.exe",
+    "GuestPackageSetup-i386.exe",
+];
 fn tree(source: &Path, destination: &Path) -> io::Result<()> {
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
@@ -32,7 +39,10 @@ fn tree(source: &Path, destination: &Path) -> io::Result<()> {
             }
             symlink(link, target)?;
         } else if kind.is_file() {
-            fs::copy(entry.path(), target)?;
+            fs::copy(entry.path(), &target)?;
+            let mode = fs::metadata(&target)?.permissions().mode();
+            let normalized = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
+            fs::set_permissions(&target, fs::Permissions::from_mode(normalized))?;
         }
     }
     Ok(())
@@ -69,7 +79,6 @@ pub fn build(layout: &Layout) -> io::Result<()> {
 
     for directory in [
         "bin",
-        "lib/lightning",
         "lib/lightning-venus",
         "share/qemu",
         "share/qemu-lightning",
@@ -95,6 +104,10 @@ pub fn build(layout: &Layout) -> io::Result<()> {
                     runtime.join(directory).join(name),
                 )?;
             }
+            let packages = layout.binaries.join(directory).join("guest-packages");
+            if packages.is_dir() {
+                tree(&packages, &runtime.join(directory).join("guest-packages"))?;
+            }
         } else {
             tree(&layout.binaries.join(directory), &runtime.join(directory))?;
         }
@@ -105,7 +118,7 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755))?;
     let apps = root.join("usr/share/applications");
     fs::create_dir_all(&apps)?;
-    fs::write(apps.join("org.qemulightning.Manager.desktop"),"[Desktop Entry]\nType=Application\nName=Qemu-Lightning\nComment=Manage virtual machines\nExec=qemu-lightning\nIcon=org.qemulightning.Manager\nStartupWMClass=Qemu-lightning-manager\nTerminal=false\nCategories=System;Emulator;\nKeywords=qemu-lightning;Qemu Lightning;Virtual Machine;VM;\n")?;
+    fs::write(apps.join("org.qemulightning.Manager.desktop"),"[Desktop Entry]\nType=Application\nName=Qemu-Lightning\nComment=Manage virtual machines\nExec=qemu-lightning\nIcon=qemu-lightning\nStartupWMClass=org.qemulightning.Manager\nTerminal=false\nCategories=System;Emulator;\nKeywords=qemu-lightning;Qemu Lightning;Virtual Machine;VM;\n")?;
     tree(
         &layout.binaries.join("share/icons"),
         &root.join("usr/share/icons"),
@@ -122,7 +135,6 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     dependency
         .current_dir(&staging)
         .args(["--ignore-missing-info", "-O"])
-        .arg(format!("-l{}", runtime.join("lib/lightning").display()))
         .arg(format!(
             "-l{}",
             runtime.join("lib/lightning-venus").display()
@@ -134,9 +146,6 @@ pub fn build(layout: &Layout) -> io::Result<()> {
         "bin/lightning-venus-host",
         crate::network::BINARY,
         "tools/virgl_render_server",
-        "lib/lightning/libgtk-vnc-2.0.so.0",
-        "lib/lightning/libgvnc-1.0.so.0",
-        "lib/lightning/libgvncpulse-1.0.so.0",
         "lib/lightning-venus/libvirglrenderer.so.1",
     ] {
         dependency.arg(format!("-e{}", runtime.join(file).display()));
@@ -155,7 +164,7 @@ pub fn build(layout: &Layout) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("Missing package dependencies"))?;
     let control = root.join("DEBIAN");
     fs::create_dir_all(&control)?;
-    fs::write(control.join("control"),format!("Package: qemu-lightning\nVersion: {VERSION}\nArchitecture: amd64\nSection: otherosfs\nPriority: optional\nMaintainer: Qemu Lightning contributors <noreply@localhost>\nDepends: {dependencies}, xorriso, swtpm, ovmf, libvulkan1, xdg-utils\nRecommends: mesa-vulkan-drivers\nDescription: QEMU Lightning virtual machine manager\n Rust GTK manager, QEMU with the Venus GPU transport, and Windows guest tools.\n Includes authenticated file transfers and display drag-and-drop for NAT guests,\n and an unprivileged user-mode network backend (NAT, port forwards, egress policy).\n Guest tools require a one-time installation in the Windows account.\n"))?;
+    fs::write(control.join("control"),format!("Package: qemu-lightning\nVersion: {VERSION}\nArchitecture: amd64\nSection: otherosfs\nPriority: optional\nMaintainer: Qemu Lightning contributors <noreply@localhost>\nDepends: {dependencies}, xorriso, swtpm, ovmf, {HEXTK_LIBRARIES}, xdg-utils\nRecommends: mesa-vulkan-drivers, libheif1\nDescription: QEMU Lightning virtual machine manager\n Native HexTk manager, QEMU with the Venus GPU transport, and Windows guest tools.\n Includes authenticated file transfers and display drag-and-drop for NAT guests,\n and an unprivileged user-mode network backend (NAT, port forwards, egress policy).\n Guest tools require a one-time installation in the Windows account.\n"))?;
     let filename = format!("qemu-lightning_{VERSION}_ubuntu26.04_amd64.deb");
     let deb = staging.join(&filename);
     checked(

@@ -10,7 +10,7 @@ use crate::{
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 const KIT_VERSION: &str = "10.0.28000.0";
 /// QLG_WDDM selects the kernel interface the miniport is compiled for:
@@ -60,59 +60,6 @@ impl Toolchain {
     }
     pub fn user_library(&self, name: &str) -> PathBuf {
         self.root.join("sdk/c/um/x64").join(name)
-    }
-    pub fn compile_user_cpp_includes(
-        &self,
-        source: &Path,
-        object: &Path,
-        output: &Path,
-        includes: &[&Path],
-    ) -> io::Result<()> {
-        let mut command = Command::new(self.root.join("llvm/usr/bin/clang-cl-21"));
-        command
-            .args([
-                "/nologo",
-                "/c",
-                "/TP",
-                "/std:c++17",
-                "/GS-",
-                "/W4",
-                "/WX",
-                "/D_WIN64",
-                "/DWINVER=0x0A00",
-                "/D_WIN32_WINNT=0x0A00",
-                "-Xclang",
-                "-ivfsoverlay",
-                "-Xclang",
-            ])
-            .arg(self.root.join("case-insensitive-headers.json"))
-            .arg(format!("/I{}", output.display()));
-        for include in includes {
-            command.arg(format!("/I{}", include.display()));
-        }
-        for (tree, section) in [
-            ("wdk/c/Include", "um"),
-            ("wdk/c/Include", "shared"),
-            ("sdk/c/Include", "um"),
-            ("sdk/c/Include", "shared"),
-            ("sdk/c/Include", "ucrt"),
-        ] {
-            command.arg(format!(
-                "/imsvc{}",
-                self.root
-                    .join(tree)
-                    .join(KIT_VERSION)
-                    .join(section)
-                    .display()
-            ));
-        }
-        command.arg(format!(
-            "/imsvc{}",
-            self.root
-                .join("msvc/Contents/VC/Tools/MSVC/14.44.35207/include")
-                .display()
-        ));
-        checked(command.arg(format!("/Fo{}", object.display())).arg(source))
     }
     pub fn compile_kernel(&self, source: &Path, object: &Path, output: &Path) -> io::Result<()> {
         self.compile_kernel_defines(source, object, output, &[])
@@ -177,9 +124,6 @@ impl Toolchain {
         checked(command.arg(format!("/Fo{}", object.display())).arg(source))
     }
 }
-fn native_rustc() -> Command {
-    Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-}
 pub fn windows_rustc() -> Command {
     let mut command = Command::new(env::var_os("RUSTC_WINDOWS").unwrap_or_else(|| "rustc".into()));
     command.args([
@@ -202,37 +146,40 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     let output = layout.scratch.join("graphics-driver");
     reject_symlink(&output)?;
     fs::create_dir_all(&output)?;
-    generate_adapter_header(&source, &output)?;
-    let tests = output.join("state-tests");
+    let host_contracts = output.join("liblightning_contracts_host.rlib");
+    let _ = &host_contracts;
+    let win_contracts = output.join("liblightning_contracts_win.rlib");
     checked(
-        native_rustc()
-            .args(["--edition=2021", "--test"])
-            .arg(source.join("tests.rs"))
+        windows_rustc()
+            .args(["-Dwarnings", "--crate-type=rlib"])
+            .arg(layout.source.join("lightning/contracts/src/lib.rs"))
             .arg("-o")
-            .arg(&tests),
+            .arg(&win_contracts),
     )?;
-    checked(&mut Command::new(tests))?;
-    let generator = output.join("generate-header");
+    let win_extern = format!("lightning_contracts={}", win_contracts.display());
+    emit_driver_headers(layout, &source, &output)?;
     checked(
-        native_rustc()
-            .arg("--edition=2021")
-            .arg(source.join("generate_header.rs"))
-            .arg("-o")
-            .arg(&generator),
+        Command::new("cargo")
+            .current_dir(&layout.source)
+            .args([
+                "test",
+                "-p",
+                "lightning-graphics-driver",
+                "--offline",
+            ]),
     )?;
     let header = output.join("policy.h");
-    reject_symlink(&header)?;
-    checked(Command::new(generator).stdout(Stdio::from(fs::File::create(&header)?)))?;
     let policy = output.join("policy.lib");
     checked(
         windows_rustc()
             .arg("--crate-type=staticlib")
-            .arg(source.join("kernel.rs"))
+            .arg(source.join("src/kernel.rs"))
+            .arg("--extern")
+            .arg(&win_extern)
             .arg("-o")
             .arg(&policy),
     )?;
 
-    build_engine_policy(&source, &output)?;
     build_paging(layout, &toolchain, &output)?;
     for module in [
         "objects",
@@ -244,7 +191,6 @@ pub fn build(layout: &Layout) -> io::Result<()> {
         "adapter_lifecycle",
         "adapter_lifecycle_kernel",
         "platform_memory",
-        "miniport_contracts",
         "miniport_display",
         "miniport_scheduling",
     ] {
@@ -343,16 +289,37 @@ pub fn build(layout: &Layout) -> io::Result<()> {
         windows_rustc()
             .args(["-Dwarnings", "-Clink-arg=-static-libgcc"])
             .arg(format!("-Clinker={}", display_linker.to_string_lossy()))
-            .arg(source.join("single_display.rs"))
+            .arg(source.join("src/bin/single_display.rs"))
             .arg("-o")
             .arg(&display_helper),
     )?;
     publish(&display_helper, &target, "QemuLightningSingleDisplay.exe")?;
-    for name in [
-        "Install-QemuLightning.ps1",
-        "QemuLightningVulkan.json",
-        "driver-package.json",
-    ] {
+    let win_driver_rlib = output.join("liblightning_graphics_driver_win.rlib");
+    checked(
+        windows_rustc()
+            .args(["-Dwarnings", "--crate-type=rlib", "--cfg", "feature=\"std\""])
+            .arg(source.join("src/lib.rs"))
+            .arg("--extern")
+            .arg(&win_extern)
+            .arg("-o")
+            .arg(&win_driver_rlib),
+    )?;
+    let driver_installer = output.join("QemuLightningDriverInstall.exe");
+    checked(
+        windows_rustc()
+            .args(["-Dwarnings", "-Clink-arg=-static-libgcc"])
+            .arg(format!("-Clinker={}", display_linker.to_string_lossy()))
+            .arg(source.join("src/bin/driver_installer.rs"))
+            .arg("--extern")
+            .arg(format!(
+                "lightning_graphics_driver={}",
+                win_driver_rlib.display()
+            ))
+            .arg("-o")
+            .arg(&driver_installer),
+    )?;
+    publish(&driver_installer, &target, "QemuLightningDriverInstall.exe")?;
+    for name in ["QemuLightningVulkan.json", "driver-package.json"] {
         publish(&source.join(name), &target, name)?;
     }
     publish(
@@ -362,17 +329,15 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     )?;
     build_lifecycle_headers(layout, &output)?;
     build_memory_platform(layout, &toolchain, &output)?;
-    build_guest_vulkan_acceptance(layout, &toolchain, &output)?;
     build_native_entry(layout, &toolchain, &output)?;
     build_adapter_identity_abi(layout, &toolchain, &output)?;
-    build_fence_proxy_abi(layout, &toolchain, &output)?;
     build_display_abi(layout, &toolchain, &output)?;
     build_pointer_abi(layout, &toolchain, &output)?;
     if toolchain.wddm != WDDM_INTERFACES[0] {
         build_wddm2_abi(layout, &toolchain, &output)?;
     }
     build_venus_transport_abi(layout, &toolchain, &output)?;
-    println!("Built the WDDM miniport, its callback library and the host-side ABI fixtures. Native Windows acceptance is separate.");
+    println!("Built the WDDM miniport, its callback library, pure-Rust installer, and host-side ABI fixtures. Native Windows acceptance is separate.");
     Ok(())
 }
 
@@ -404,46 +369,10 @@ fn build_adapter_identity_abi(
             ])
             .arg(format!("/out:{}", harness.display()))
             .arg(object)
-            .arg(output.join("miniport_query.obj"))
+            .arg(output.join("policy.lib"))
             .arg(toolchain.user_library("kernel32.Lib"))
             .arg(env::var_os("WINDOWS_CRT_IMPORT_LIBRARY").ok_or_else(|| {
                 io::Error::other("Adapter identity ABI fixture needs WINDOWS_CRT_IMPORT_LIBRARY")
-            })?),
-    )?;
-
-    if let Some(runner) = env::var_os("GRAPHICS_ABI_RUNNER") {
-        checked(Command::new(runner).arg(harness))?;
-    }
-    Ok(())
-}
-
-/// Exercise the real user-mode fence helper with recording timeline/signal services.
-fn build_fence_proxy_abi(layout: &Layout, toolchain: &Toolchain, output: &Path) -> io::Result<()> {
-    let source = layout.source.join("lightning/graphics-driver");
-    let harness = output.join("QemuFenceProxyAbi.exe");
-    let mut objects = Vec::new();
-
-    for name in ["fence_proxy", "fence_proxy_abi"] {
-        let object = output.join(format!("{name}.obj"));
-
-        toolchain.compile_kernel(&source.join(format!("{name}.c")), &object, output)?;
-        objects.push(object);
-    }
-    checked(
-        toolchain
-            .linker()
-            .args([
-                "/nodefaultlib",
-                "/machine:x64",
-                "/subsystem:console",
-                "/entry:main",
-                "/opt:ref",
-            ])
-            .arg(format!("/out:{}", harness.display()))
-            .args(objects)
-            .arg(toolchain.user_library("kernel32.Lib"))
-            .arg(env::var_os("WINDOWS_CRT_IMPORT_LIBRARY").ok_or_else(|| {
-                io::Error::other("Fence proxy ABI fixture needs WINDOWS_CRT_IMPORT_LIBRARY")
             })?),
     )?;
 
@@ -557,7 +486,6 @@ fn build_wddm2_abi(layout: &Layout, toolchain: &Toolchain, output: &Path) -> io:
             .arg(output.join("gpuva.obj"))
             .arg(output.join("platform_memory.obj"))
             .arg(output.join("miniport_wddm2.obj"))
-            .arg(output.join("miniport_contracts.obj"))
             .arg(output.join("paging.obj"))
             .arg(output.join("paging_submit.obj"))
             .arg(output.join("objects.obj"))
@@ -621,11 +549,17 @@ fn build_venus_transport_abi(
     let source = layout.source.join("lightning/guest-vulkan");
     let object = output.join("venus_kernel_transport_abi.obj");
     toolchain.compile_kernel(&source.join("kernel_transport_abi.c"), &object, output)?;
+    let win_extern = format!(
+        "lightning_contracts={}",
+        output.join("liblightning_contracts_win.rlib").display()
+    );
     let policy = output.join("venus_kernel_transport_abi.lib");
     checked(
         windows_rustc()
             .args(["-Dwarnings", "--crate-type=staticlib"])
-            .arg(source.join("kernel_policy_abi_library.rs"))
+            .arg(source.join("src/kernel_policy_abi_library.rs"))
+            .arg("--extern")
+            .arg(&win_extern)
             .arg("-o")
             .arg(&policy),
     )?;
@@ -663,31 +597,18 @@ fn build_venus_transport_abi(
 /// MDL mapping, submission and fence services must be supplied by a real KMD.
 fn build_paging(layout: &Layout, toolchain: &Toolchain, output: &Path) -> io::Result<()> {
     let source = layout.source.join("lightning/graphics-driver");
-    let tests = output.join("memory-tests");
-    checked(
-        native_rustc()
-            .args(["--edition=2021", "--test"])
-            .arg(source.join("memory_tests.rs"))
-            .arg("-o")
-            .arg(&tests),
-    )?;
-    checked(&mut Command::new(tests))?;
-    let generator = output.join("memory-header");
-    checked(
-        native_rustc()
-            .arg("--edition=2021")
-            .arg(source.join("memory_header.rs"))
-            .arg("-o")
-            .arg(&generator),
-    )?;
+    let win_extern = format!(
+        "lightning_contracts={}",
+        output.join("liblightning_contracts_win.rlib").display()
+    );
     let header = output.join("memory_policy.h");
-    reject_symlink(&header)?;
-    checked(Command::new(generator).stdout(Stdio::from(fs::File::create(&header)?)))?;
     let policy = output.join("memory-policy.lib");
     checked(
         windows_rustc()
             .arg("--crate-type=staticlib")
-            .arg(source.join("memory_library.rs"))
+            .arg(source.join("src/memory_library.rs"))
+            .arg("--extern")
+            .arg(&win_extern)
             .arg("-o")
             .arg(&policy),
     )?;
@@ -832,62 +753,33 @@ fn build_lifecycle_headers(layout: &Layout, output: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The common render/paging timeline is generated/tested from one Rust policy.
-fn build_engine_policy(source: &Path, output: &Path) -> io::Result<()> {
-    let tests = output.join("engine-tests");
+/// Emit all five graphics-driver ABI headers (`graphics_adapter.h`, `transport.h`,
+/// `policy.h`, `memory_policy.h`, `engine_policy.h`) through the unified workspace emitter.
+fn emit_driver_headers(layout: &Layout, _source: &Path, output: &Path) -> io::Result<()> {
+    for name in [
+        "graphics_adapter.h",
+        "transport.h",
+        "policy.h",
+        "memory_policy.h",
+        "engine_policy.h",
+    ] {
+        reject_symlink(&output.join(name))?;
+    }
     checked(
-        native_rustc()
-            .args(["--edition=2021", "--test"])
-            .arg(source.join("engine_tests.rs"))
-            .arg("-o")
-            .arg(&tests),
-    )?;
-    checked(&mut Command::new(tests))?;
-    let generator = output.join("engine-header");
-    checked(
-        native_rustc()
-            .arg("--edition=2021")
-            .arg(source.join("engine_header.rs"))
-            .arg("-o")
-            .arg(&generator),
-    )?;
-    let header = output.join("engine_policy.h");
-    reject_symlink(&header)?;
-    checked(Command::new(generator).stdout(Stdio::from(fs::File::create(&header)?)))?;
-    Ok(())
-}
-
-/// Generate the adapter handshake header shared by the miniport, the Venus
-/// kernel transport and the ICD platform shim.
-fn generate_adapter_header(source: &Path, output: &Path) -> io::Result<()> {
-    let generator = output.join("generate-adapter-header");
-    checked(
-        native_rustc()
-            .arg("--edition=2024")
-            .arg(source.join("generate_adapter_header.rs"))
-            .arg("-o")
-            .arg(&generator),
-    )?;
-    let header = output.join("graphics_adapter.h");
-    reject_symlink(&header)?;
-    checked(Command::new(generator).stdout(Stdio::from(fs::File::create(&header)?)))?;
-    let transport_generator = output.join("generate-transport-header");
-    checked(
-        native_rustc()
-            .arg("--edition=2024")
-            .arg(
-                source
-                    .parent()
-                    .ok_or_else(|| io::Error::other("Source has no parent"))?
-                    .join("guest-vulkan/generate_transport_header.rs"),
-            )
-            .arg("-o")
-            .arg(&transport_generator),
-    )?;
-    let transport = output.join("transport.h");
-    reject_symlink(&transport)?;
-    checked(Command::new(transport_generator).stdout(Stdio::from(fs::File::create(&transport)?)))?;
-    Ok(())
+        Command::new("cargo")
+            .current_dir(&layout.source)
+            .args([
+                "run",
+                "--offline",
+                "-p",
+                "lightning-graphics-driver",
+                "--bin",
+                "emit-graphics-headers",
+                "--",
+                "all",
+            ])
+            .arg(output),
+    )
 }
 
 /// Compile the genuine kernel entry, but retain the incomplete image in scratch.
@@ -904,10 +796,8 @@ fn build_native_entry(layout: &Layout, toolchain: &Toolchain, output: &Path) -> 
     )?;
     let modules = [
         "miniport",
-        "miniport_query",
         "miniport_registration",
         "miniport_memory",
-        "miniport_contracts",
         "miniport_display",
         "miniport_vidpn",
         "miniport_pointer",
@@ -978,70 +868,5 @@ fn build_native_entry(layout: &Layout, toolchain: &Toolchain, output: &Path) -> 
     checked(&mut command)?;
     crate::kernel_image::validate_file(&output.join("QemuLightningGraphics.sys"))?;
     println!("Linked the native miniport image in scratch. It is not signed, published or installable from here.");
-    Ok(())
-}
-
-/// Public guest API acceptance is separate from PCI diagnostics and ABI mocks.
-/// Compiling this fixture never establishes that a Vulkan ICD is installed.
-fn build_guest_vulkan_acceptance(
-    layout: &Layout,
-    toolchain: &Toolchain,
-    output: &Path,
-) -> io::Result<()> {
-    let Some(headers) = env::var_os("VULKAN_HEADERS").map(PathBuf::from) else {
-        println!("Guest Vulkan acceptance fixture needs VULKAN_HEADERS; no guest Vulkan support is inferred from this build.");
-        return Ok(());
-    };
-
-    if !headers.join("vulkan/vulkan.h").is_file() {
-        return Err(io::Error::other(
-            "VULKAN_HEADERS must contain the official vulkan/vulkan.h",
-        ));
-    }
-    for (module, name, libraries) in [
-        ("acceptance", "QemuGuestVulkanAcceptance.exe", &[][..]),
-        (
-            "win32_present_acceptance",
-            "QemuVulkanPresentAcceptance.exe",
-            &["User32.Lib", "Gdi32.Lib", "dxgi.lib", "WS2_32.Lib"][..],
-        ),
-    ] {
-        let object = output.join(format!("guest_vulkan_{module}.obj"));
-        toolchain.compile_user_cpp_includes(
-            &layout
-                .source
-                .join(format!("lightning/guest-vulkan/{module}.cpp")),
-            &object,
-            output,
-            &[&headers],
-        )?;
-        let application = output.join(name);
-        let mut linker = toolchain.linker();
-        linker
-            .args([
-                "/nodefaultlib",
-                "/machine:x64",
-                "/subsystem:console",
-                "/entry:mainCRTStartup",
-            ])
-            .arg(format!("/out:{}", application.display()))
-            .arg(&object)
-            .arg(toolchain.user_library("kernel32.Lib"))
-            .arg(env::var_os("WINDOWS_CRT_IMPORT_LIBRARY").ok_or_else(|| {
-                io::Error::other("Guest Vulkan acceptance needs WINDOWS_CRT_IMPORT_LIBRARY")
-            })?);
-        for library in libraries {
-            linker.arg(toolchain.user_library(library));
-        }
-        checked(&mut linker)?;
-        publish(
-            &application,
-            &layout
-                .binaries
-                .join("share/qemu-lightning/experimental-graphics"),
-            name,
-        )?;
-    }
-    println!("Compiled native guest Vulkan readback and HWND presentation acceptance fixtures; native guest execution is still required.");
     Ok(())
 }

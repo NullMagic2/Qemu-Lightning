@@ -1,7 +1,8 @@
 //! Module: lightning.tools.guest_packages
-//! Purpose: Build and publish reusable native guest package setup backends.
+//! Purpose: Build and publish pure-Rust guest package planner and setup backends.
 //! Created: 2026-10-25
-//! Architecture: Shared Rust plans feed native NT5-compatible Win32 setup backends.
+//! Architecture: Both the host media planner and the native `i386`/`amd64` guest setup
+//! executables are built from the unified `lightning/guest-packages` Rust crate.
 use crate::{
     build::{checked, publish},
     layout::Layout,
@@ -13,76 +14,63 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     let source = layout.source.join("lightning/guest-packages");
     let output = layout.scratch.join("guest-packages");
     fs::create_dir_all(&output)?;
-    for (arch, compiler) in [
-        ("i386", "i686-w64-mingw32-g++"),
-        ("amd64", "x86_64-w64-mingw32-g++"),
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+
+    for (arch, rust_target, windres) in [
+        ("i386", "i686-pc-windows-gnu", "i686-w64-mingw32-windres"),
+        ("amd64", "x86_64-pc-windows-gnu", "x86_64-w64-mingw32-windres"),
     ] {
-        let binary = output.join(format!("GuestPackageSetup-{arch}.exe"));
-        let compiler = env::var(format!("GUEST_PACKAGES_CXX_{}", arch.to_uppercase()))
-            .unwrap_or_else(|_| compiler.into());
         let resource = output.join(format!("setup-{arch}.obj"));
-        let windres = if arch == "i386" {
-            "i686-w64-mingw32-windres"
-        } else {
-            "x86_64-w64-mingw32-windres"
-        };
         checked(
             Command::new(windres)
                 .current_dir(source.join("guest"))
                 .args(["-i", "setup.rc", "-O", "coff", "-o"])
                 .arg(&resource),
         )?;
+        let guest_target = output.join(format!("guest-{arch}"));
         checked(
-            Command::new(compiler)
+            Command::new(&cargo)
+                .env("CARGO_TARGET_DIR", &guest_target)
+                .env(
+                    "RUSTFLAGS",
+                    format!("-C link-arg={}", resource.display()),
+                )
                 .args([
-                    "-std=c++17",
-                    "-O2",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-Wno-cast-function-type",
-                    "-fno-exceptions",
-                    "-fno-rtti",
-                    "-static",
-                    "-municode",
-                    "-mwindows",
-                    "-DUNICODE",
-                    "-D_UNICODE",
-                    "-D_WIN32_WINNT=0x0502",
+                    "build",
+                    "--offline",
+                    "--locked",
+                    "--release",
+                    "--bin",
+                    "guest_package_setup",
+                    "--target",
+                    rust_target,
+                    "--manifest-path",
                 ])
-                .arg(source.join("guest/setup.cpp"))
-                .arg(source.join("guest/sha256.cpp"))
-                .arg(source.join("guest/bundle.cpp"))
-                .arg(&resource)
-                .args([
-                    "-lsetupapi",
-                    "-ladvapi32",
-                    "-lcfgmgr32",
-                    "-lshell32",
-                    "-luser32",
-                    "-o",
-                ])
-                .arg(&binary),
+                .arg(source.join("Cargo.toml")),
         )?;
+        let binary = guest_target.join(format!("{rust_target}/release/guest_package_setup.exe"));
         publish(
             &binary,
             &layout.binaries.join("share/qemu-lightning"),
             &format!("GuestPackageSetup-{arch}.exe"),
         )?;
     }
+
     let sources = layout
         .binaries
         .join("share/qemu-lightning/guest-package-source");
     for relative in [
         "COPYING",
         "SCHEMA.txt",
-        "guest/setup.cpp",
-        "guest/bundle.cpp",
-        "guest/bundle.hpp",
-        "guest/recovery.hpp",
-    "guest/offline_hive.hpp",
-        "guest/sha256.cpp",
-        "guest/sha256.hpp",
+        "Cargo.toml",
+        "src/lib.rs",
+        "src/main.rs",
+        "src/bundle.rs",
+        "src/guest_ffi.rs",
+        "src/guest_plan.rs",
+        "src/guest_recovery.rs",
+        "src/guest_setup.rs",
+        "src/bin/guest_package_setup.rs",
         "guest/setup.rc",
         "guest/setup.manifest",
         "notices/mingw-w64-copyright.txt",
@@ -95,11 +83,19 @@ pub fn build(layout: &Layout) -> io::Result<()> {
             destination.file_name().unwrap().to_str().unwrap(),
         )?;
     }
+
     let host_target = output.join("host");
     checked(
-        Command::new("cargo")
+        Command::new(&cargo)
             .env("CARGO_TARGET_DIR", &host_target)
-            .args(["build", "--locked", "--release", "--manifest-path"])
+            .args([
+                "build",
+                "--locked",
+                "--release",
+                "--bin",
+                "lightning-guest-packages",
+                "--manifest-path",
+            ])
             .arg(source.join("Cargo.toml")),
     )?;
     publish(

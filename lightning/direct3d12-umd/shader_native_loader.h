@@ -13,15 +13,27 @@
  * Input stage must be one admitted by the fingerprinted native compiler ABI. */
 HRESULT ql_dx12_shader_native_compile_copy(const QL_SHADER_NATIVE_REQUEST *request,
     void *output, size_t capacity, size_t *required);
+HRESULT ql_dx12_shader_native_sampled_usage_copy(const QL_SHADER_NATIVE_REQUEST *,const QL_SHADER_NATIVE_BINDING_PLAN *,QL_SHADER_NATIVE_IO_REQUIREMENTS *,UINT16 *,UINT16 *,UINT64 [6],QL_SHADER_NATIVE_SRV_LAYOUTS *,QL_SHADER_NATIVE_SAMPLER_MODES *,void *,SIZE_T,SIZE_T *);
+HRESULT ql_dx12_shader_native_stream_output_usage_copy(const QL_SHADER_NATIVE_REQUEST *,const QL_SHADER_NATIVE_BINDING_PLAN *,const QL_SHADER_NATIVE_SO_PLAN *,QL_SHADER_NATIVE_IO_REQUIREMENTS *,UINT16 *,UINT16 *,UINT64 [6],QL_SHADER_NATIVE_SRV_LAYOUTS *,QL_SHADER_NATIVE_SAMPLER_MODES *,void *,SIZE_T,SIZE_T *);
 #endif
 
 uint32_t ql_dx12_shader_native_features(void);
 
 HRESULT ql_dx12_shader_native_profile(uint32_t *stages, uint32_t *features);
+HRESULT ql_dx12_shader_native_declared_ranges(const QL_SHADER_NATIVE_REQUEST *,UINT,QL_SHADER_NATIVE_DECLARED_RANGE *,UINT *);
+HRESULT ql_dx12_shader_native_buffer_srv_ranges(const QL_SHADER_NATIVE_REQUEST *,UINT,QL_SHADER_NATIVE_DECLARED_RANGE *,UINT *);
 
 HRESULT ql_dx12_shader_native_compile_constants_copy(const QL_SHADER_NATIVE_REQUEST *request,const QL_SHADER_NATIVE_CONSTANT_PLAN *constants,void *output,size_t capacity,size_t *required);
 
-HRESULT ql_dx12_shader_native_compile_bindings_copy(const QL_SHADER_NATIVE_REQUEST *request,const QL_SHADER_NATIVE_BINDING_PLAN *bindings,QL_SHADER_NATIVE_BINDING_REQUIREMENTS *requirements,void *output,size_t capacity,size_t *required);
+HRESULT ql_dx12_shader_native_compile_bindings_copy(const QL_SHADER_NATIVE_REQUEST *request,const QL_SHADER_NATIVE_BINDING_PLAN *bindings,QL_SHADER_NATIVE_BINDING_REQUIREMENTS *requirements,UINT16 *strides,void *output,size_t capacity,size_t *required);
 
 /* Internal S_FALSE means optional IO protocol absent, with outputs untouched. */
-HRESULT ql_dx12_shader_native_try_stage_io_copy(const QL_SHADER_NATIVE_REQUEST *,const QL_SHADER_NATIVE_BINDING_PLAN *,QL_SHADER_NATIVE_IO_REQUIREMENTS *,void *,size_t,size_t *);
+HRESULT ql_dx12_shader_native_try_stage_io_copy(const QL_SHADER_NATIVE_REQUEST *,const QL_SHADER_NATIVE_BINDING_PLAN *,QL_SHADER_NATIVE_IO_REQUIREMENTS *,UINT16 *,void *,size_t,size_t *);
+
+HRESULT ql_dx12_shader_native_sampled_copy(const QL_SHADER_NATIVE_REQUEST *,const QL_SHADER_NATIVE_BINDING_PLAN *,QL_SHADER_NATIVE_IO_REQUIREMENTS *,UINT16 *,UINT16 *,UINT64 [6],QL_SHADER_NATIVE_SRV_LAYOUTS*,void *,size_t,size_t *);
+
+HRESULT ql_dx12_shader_native_stream_output_copy(const QL_SHADER_NATIVE_REQUEST*,const QL_SHADER_NATIVE_BINDING_PLAN*,const QL_SHADER_NATIVE_SO_PLAN*,QL_SHADER_NATIVE_IO_REQUIREMENTS*,UINT16*,UINT16*,UINT64[6],QL_SHADER_NATIVE_SRV_LAYOUTS*,void*,SIZE_T,SIZE_T*);
+
+HRESULT ql_dx12_shader_native_srv_types(const QL_SHADER_NATIVE_REQUEST *,UINT,QL_SHADER_NATIVE_DECLARED_SRV *,UINT *);
+
+HRESULT ql_dx12_shader_native_mapped_usage_copy(const QL_SHADER_NATIVE_REQUEST *,const QL_SHADER_NATIVE_BINDING_PLAN *,const QL_SHADER_NATIVE_LOGICAL_BINDING *,UINT,const QL_SHADER_NATIVE_SO_PLAN *,QL_SHADER_NATIVE_IO_REQUIREMENTS *,UINT16 *,UINT16 *,UINT64 [6],QL_SHADER_NATIVE_SRV_LAYOUTS *,QL_SHADER_NATIVE_SAMPLER_MODES *,void *,SIZE_T,SIZE_T *);

@@ -1,0 +1,56 @@
+#version 450
+#extension GL_EXT_buffer_reference2 : require
+layout(local_size_x=64) in;
+layout(buffer_reference,std430,buffer_reference_align=4) buffer Words {uint words[];};
+layout(push_constant) uniform Arguments {Words source;Words destination;uint source_bias;uint destination_bias;uint bytes;uint first_word;uint mode;uint value;uint value_y;uint value_z;uint value_w;uint pattern_bytes;} args;
+uint pattern(uint word){return word==0?args.value:word==1?args.value_y:word==2?args.value_z:args.value_w;}
+void main(){
+ // D24 planar readback must initialize the unused high byte to zero.
+ if(args.mode==8){uint index=gl_GlobalInvocationID.x;if(index<args.bytes/4)args.destination.words[index]=args.source.words[index]&0x00ffffffu;return;}
+ if(args.mode>=4){
+  uint index=gl_GlobalInvocationID.x;
+  bool upload=(args.mode&1u)==0u,grgb=args.mode>=6;
+  if(upload){
+   if(index>=args.bytes)return;
+   uint pair=args.source.words[index/2],green=(pair>>((grgb?0u:8u)+(index&1u)*16u))&255u;
+   uint red=(pair>>(grgb?8u:0u))&255u,blue=(pair>>(grgb?24u:16u))&255u,second_green=(pair>>(grgb?16u:24u))&255u;
+   // Alpha is hidden by the sampled view's forced-one swizzle. Retain the
+   // second green there so even the last one-pixel mip copies all source bits.
+   args.destination.words[index]=red|(green<<8)|(blue<<16)|(second_green<<24);
+  }else{
+   if(index>=(args.bytes+1u)/2u)return;
+   uint first=args.source.words[index*2],red=first&255u,green=(first>>8)&255u,blue=(first>>16)&255u,second_green=first>>24;
+   args.destination.words[index]=grgb?green|(red<<8)|(second_green<<16)|(blue<<24):red|(green<<8)|(blue<<16)|(second_green<<24);
+  }
+  return;
+ }
+ if(args.mode>=2){
+  uint pixel=gl_GlobalInvocationID.x;
+  if(pixel>=args.bytes)return;
+  uint src=pixel*(args.mode==2?3:4),dst=pixel*(args.mode==2?4:3);
+  for(uint lane=0;lane<3;lane++)args.destination.words[dst+lane]=args.source.words[src+lane];
+  if(args.mode==2)args.destination.words[dst+3]=0;
+  return;
+ }
+ uint index=args.first_word+gl_GlobalInvocationID.x;
+ uint total=(args.destination_bias+args.bytes+3)/4;
+ if(index>=total)return;
+ if(args.mode==1 && args.pattern_bytes>=4 && args.destination_bias==0 && (args.bytes&3)==0){args.destination.words[index]=pattern(index%(args.pattern_bytes/4));return;}
+ uint value=0,mask=0;
+ for(uint lane=0;lane<4;lane++){
+  uint at=index*4+lane;
+  if(at>=args.destination_bias && at-args.destination_bias<args.bytes){
+   uint relative=at-args.destination_bias;
+   uint source_at=args.source_bias+relative;
+   uint pattern_at=args.mode==1?relative%args.pattern_bytes:0;
+   uint byte_value=args.mode==1?(pattern(pattern_at/4)>>((pattern_at%4)*8))&255:(args.source.words[source_at/4]>>((source_at%4)*8))&255;
+   value|=byte_value<<(lane*8);mask|=255u<<(lane*8);
+  }
+ }
+ if(mask==0xffffffffu){args.destination.words[index]=value;return;}
+ if(args.mode==1){
+  // Preserve adjacent bytes even when another legal narrow view shares a DWORD.
+  uint old=atomicAdd(args.destination.words[index],0),observed;
+  do{observed=old;old=atomicCompSwap(args.destination.words[index],observed,(observed&~mask)|value);}while(old!=observed);
+ }else{args.destination.words[index]=(args.destination.words[index]&~mask)|value;}
+}

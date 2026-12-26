@@ -2,122 +2,41 @@
 //! The UI thread owns the helper HWND and executes all brief Win32 clipboard
 //! open/read/publish operations via WM_CLIPBOARD_OP. A background worker handles
 //! blocking network I/O, file reads, and WIC image conversions.
-use super::{clipboard_html, clipboard_image, clipboard_photo_file, wire, Client};
+use super::{
+    clipboard_html, clipboard_image,
+    win32::{
+        clipboard::{self, ClipboardSession, CF_DIB, CF_DIBV5, CF_UNICODETEXT},
+        com::CoInitGuard,
+        shell_drop,
+        window as w32, GlobalBuffer, Hwnd,
+    },
+    wire, Client,
+};
 use std::{
-    ffi::c_void,
     fs::{self, File},
     io,
-    os::windows::ffi::OsStrExt,
-    path::{Path, PathBuf},
-    ptr,
-    sync::{mpsc, Arc, Mutex},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-type Handle = *mut c_void;
-const CF_UNICODETEXT: u32 = 13;
-const CF_HDROP: u32 = 15;
-const CF_DIB: u32 = 8;
-const CF_DIBV5: u32 = 17;
-const POLL_READY: Duration = Duration::from_millis(250);
+
+const POLL_READY: Duration = Duration::from_millis(500);
 const POLL_DISABLED: Duration = Duration::from_secs(2);
 
-#[link(name = "user32")]
-extern "system" {
-    fn GetClipboardSequenceNumber() -> u32;
-    fn OpenClipboard(window: Handle) -> i32;
-    fn CloseClipboard() -> i32;
-    fn IsClipboardFormatAvailable(format: u32) -> i32;
-    fn GetClipboardData(format: u32) -> Handle;
-    fn EnumClipboardFormats(format: u32) -> u32;
-    fn EmptyClipboard() -> i32;
-    fn SetClipboardData(format: u32, data: Handle) -> Handle;
-    fn RegisterClipboardFormatW(name: *const u16) -> u32;
-    fn PostMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> i32;
-}
-#[link(name = "kernel32")]
-extern "system" {
-    fn SetLastError(code: u32);
-    fn GlobalAlloc(flags: u32, bytes: usize) -> Handle;
-    fn GlobalSize(memory: Handle) -> usize;
-    fn GlobalLock(memory: Handle) -> Handle;
-    fn GlobalUnlock(memory: Handle) -> i32;
-    fn GlobalFree(memory: Handle) -> Handle;
-}
-#[link(name = "ole32")]
-extern "system" {
-    fn CoInitializeEx(reserved: Handle, mode: u32) -> i32;
-    fn CoUninitialize();
-}
-fn sequence() -> u32 {
-    unsafe { GetClipboardSequenceNumber() }
-}
-struct OpenClip;
-impl OpenClip {
-    fn begin(window: Handle) -> io::Result<Self> {
-        if unsafe { OpenClipboard(window) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self)
-    }
-}
-impl Drop for OpenClip {
-    fn drop(&mut self) {
-        unsafe { CloseClipboard() };
-    }
-}
-
-struct GlobalLockGuard(Handle);
-impl Drop for GlobalLockGuard {
-    fn drop(&mut self) {
-        unsafe { GlobalUnlock(self.0) };
-    }
-}
-struct Memory(Handle);
-// Unlocked GMEM_MOVEABLE HGLOBAL handles are process-wide in Win32 and can be
-// prepared on the worker thread before being published on the UI thread.
-unsafe impl Send for Memory {}
-impl Drop for Memory {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { GlobalFree(self.0) };
-        }
-    }
-}
-impl Memory {
-    fn new(bytes: &[u8]) -> io::Result<Self> {
-        let memory = Self(unsafe { GlobalAlloc(2, bytes.len()) });
-        if memory.0.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let pointer = unsafe { GlobalLock(memory.0) }.cast::<u8>();
-        if pointer.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let _lock = GlobalLockGuard(memory.0);
-        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len()) };
-        Ok(memory)
-    }
-    fn publish(mut self, format: u32) -> io::Result<()> {
-        if unsafe { SetClipboardData(format, self.0) }.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        self.0 = ptr::null_mut();
-        Ok(())
-    }
-}
-fn format(name: &str) -> u32 {
-    let wide: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
-    unsafe { RegisterClipboardFormatW(wide.as_ptr()) }
-}
 struct Formats {
     html: u32,
     png: u32,
+    shell_id_list: u32,
     photos: Vec<u32>,
 }
+
 impl Formats {
     fn new() -> Self {
-        let png = format("PNG");
+        let png = clipboard::register_format("PNG");
         let photos = [
             "image/png",
             "JFIF",
@@ -141,10 +60,11 @@ impl Formats {
             "image/x-canon-cr2",
             "image/x-nikon-nef",
         ]
-        .map(format);
+        .map(clipboard::register_format);
         Self {
-            html: format("HTML Format"),
+            html: clipboard::register_format("HTML Format"),
             png,
+            shell_id_list: shell_drop::register_shell_id_list_format(),
             photos: [png]
                 .into_iter()
                 .chain(photos)
@@ -154,6 +74,7 @@ impl Formats {
         }
     }
 }
+
 fn photo_limit(id: u32) -> usize {
     if id == CF_DIB || id == CF_DIBV5 {
         clipboard_image::MAX_DIB_BYTES
@@ -161,27 +82,7 @@ fn photo_limit(id: u32) -> usize {
         wire::MAX_CLIPBOARD_PNG_BYTES + 16
     }
 }
-fn read_bytes(format: u32, limit: usize) -> io::Result<Option<Vec<u8>>> {
-    unsafe {
-        if format == 0 || IsClipboardFormatAvailable(format) == 0 {
-            return Ok(None);
-        }
-        let data = GetClipboardData(format);
-        if data.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let size = GlobalSize(data);
-        if size == 0 || size > limit {
-            return Ok(None);
-        }
-        let pointer = GlobalLock(data).cast::<u8>();
-        if pointer.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let _lock = GlobalLockGuard(data);
-        Ok(Some(std::slice::from_raw_parts(pointer, size).to_vec()))
-    }
-}
+
 fn windows_text(text: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity((text.len() + 1) * 2);
     let mut previous = 0;
@@ -195,6 +96,7 @@ fn windows_text(text: &str) -> Vec<u8> {
     bytes.extend_from_slice(&[0, 0]);
     bytes
 }
+
 fn unicode_text(bytes: &[u8]) -> Option<String> {
     let words: Vec<_> = bytes
         .chunks_exact(2)
@@ -216,21 +118,12 @@ fn normalize_photo(mut bytes: Vec<u8>) -> io::Result<Photo> {
     if wire::png_dimensions(&bytes).is_some() {
         // GlobalSize can include trailing alignment bytes. Keep precisely the
         // original PNG, including its color profile, through the IEND chunk.
-        let mut at = 8;
-        while at + 12 <= bytes.len() {
-            let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
-            let end = at + 12 + len;
-            if end > bytes.len() {
-                break;
-            }
-            if &bytes[at + 4..at + 8] == b"IEND" && len == 0 {
-                bytes.truncate(end);
-                clipboard_image::decode(&bytes)?;
-                return Ok(Photo::Png(bytes));
-            }
-            at = end;
-        }
-        return Err(wire::fail("Incomplete clipboard PNG"));
+        let Some(end) = wire::png_iend_end(&bytes) else {
+            return Err(wire::fail("Incomplete clipboard PNG"));
+        };
+        bytes.truncate(end);
+        clipboard_image::decode(&bytes)?;
+        return Ok(Photo::Png(bytes));
     }
     if clipboard_image::dib_signature(&bytes) {
         return clipboard_image::dib_to_png(&bytes).map(Photo::Png);
@@ -243,6 +136,7 @@ fn normalize_photo(mut bytes: Vec<u8>) -> io::Result<Photo> {
         Err(_) => Ok(Photo::Encoded(bytes)),
     }
 }
+
 fn stale() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "Clipboard ownership changed")
 }
@@ -252,7 +146,7 @@ struct RawSnapshot {
     empty: bool,
     text: Option<String>,
     html: Option<String>,
-    drop_path: Option<PathBuf>,
+    drop_paths: Vec<PathBuf>,
     first_photo: Option<(u32, Vec<u8>)>,
     fallback_photos: Vec<u32>,
 }
@@ -264,50 +158,45 @@ enum PublishOutcome {
     OpenFailed,
 }
 
-fn capture_raw(window: Handle, formats: &Formats, rich: bool) -> io::Result<RawSnapshot> {
-    let _open = OpenClip::begin(window)?;
-    unsafe {
-        SetLastError(0);
-    }
-    if unsafe { EnumClipboardFormats(0) } == 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(0) {
-            return Err(error);
-        }
+fn capture_raw(window: Hwnd, formats: &Formats, rich: bool) -> io::Result<RawSnapshot> {
+    let session = ClipboardSession::open(window)?;
+    if session.is_empty()? {
         return Ok(RawSnapshot {
-            sequence: sequence(),
+            sequence: clipboard::sequence_number(),
             empty: true,
             text: Some(String::new()),
             html: None,
-            drop_path: None,
+            drop_paths: Vec::new(),
             first_photo: None,
             fallback_photos: Vec::new(),
         });
     }
-    let mut text = read_bytes(CF_UNICODETEXT, wire::MAX_CLIPBOARD_BYTES * 4 + 16)?
+    let mut text = session
+        .read_bytes(CF_UNICODETEXT, wire::MAX_CLIPBOARD_BYTES * 4 + 16)?
         .as_deref()
         .and_then(unicode_text);
     let mut html = None;
-    let mut drop_path = None;
+    let mut drop_paths = Vec::new();
     let mut first_photo = None;
     let mut fallback_photos = Vec::new();
     if rich {
-        html = read_bytes(formats.html, wire::MAX_CLIPBOARD_HTML_BYTES + 65536)?
+        html = session
+            .read_bytes(formats.html, wire::MAX_CLIPBOARD_HTML_BYTES + 65536)?
             .as_deref()
             .and_then(clipboard_html::fragment)
             .map(str::to_owned);
         if text.is_none() {
             text = html.as_deref().and_then(clipboard_html::plain);
         }
-        if unsafe { IsClipboardFormatAvailable(CF_HDROP) } != 0 {
-            drop_path = clipboard_photo_file::from_drop(unsafe { GetClipboardData(CF_HDROP) });
+        if let Some(hdrop) = session.raw_hdrop() {
+            drop_paths = shell_drop::paths_from_drop(hdrop, wire::MAX_CLIPBOARD_FILES);
         }
         // Snapshot the highest-priority available photo inside this single
         // OpenClipboard call and record only remaining present fallback IDs.
         for &id in &formats.photos {
-            if id != 0 && unsafe { IsClipboardFormatAvailable(id) } != 0 {
+            if session.is_available(id) {
                 if first_photo.is_none() {
-                    if let Some(bytes) = read_bytes(id, photo_limit(id))? {
+                    if let Some(bytes) = session.read_bytes(id, photo_limit(id))? {
                         first_photo = Some((id, bytes));
                     }
                 } else {
@@ -317,52 +206,57 @@ fn capture_raw(window: Handle, formats: &Formats, rich: bool) -> io::Result<RawS
         }
     }
     Ok(RawSnapshot {
-        sequence: sequence(),
+        sequence: clipboard::sequence_number(),
         empty: false,
         text,
         html,
-        drop_path,
+        drop_paths,
         first_photo,
         fallback_photos,
     })
 }
 
 fn read_format_if_current(
-    window: Handle,
+    window: Hwnd,
     expected: u32,
     format: u32,
     limit: usize,
 ) -> io::Result<Option<Vec<u8>>> {
-    let _open = OpenClip::begin(window)?;
-    if sequence() != expected {
+    let session = ClipboardSession::open(window)?;
+    if clipboard::sequence_number() != expected {
         return Err(stale());
     }
-    read_bytes(format, limit)
+    session.read_bytes(format, limit)
 }
 
-fn publish_on_thread(window: Handle, expected: u32, items: Vec<(u32, Memory)>) -> PublishOutcome {
-    let Ok(_open) = OpenClip::begin(window) else {
+fn publish_on_thread(
+    window: Hwnd,
+    expected: u32,
+    items: Vec<(u32, GlobalBuffer)>,
+) -> PublishOutcome {
+    let Ok(session) = ClipboardSession::open(window) else {
         return PublishOutcome::OpenFailed;
     };
-    if sequence() != expected {
+    if clipboard::sequence_number() != expected {
         return PublishOutcome::Stale;
     }
-    if unsafe { EmptyClipboard() } == 0 {
+    if session.empty().is_err() {
         return PublishOutcome::OpenFailed;
     }
     for (format, memory) in items {
-        if memory.publish(format).is_err() {
+        if session.set_buffer(format, memory).is_err() {
             // Retry from the host revision; don't echo a partial publication.
-            return PublishOutcome::PartialFailure(sequence());
+            return PublishOutcome::PartialFailure(clipboard::sequence_number());
         }
     }
-    PublishOutcome::Published(sequence())
+    PublishOutcome::Published(clipboard::sequence_number())
 }
 
 trait ClipboardOps {
     fn capture_raw(&self, formats: &Arc<Formats>, rich: bool) -> io::Result<RawSnapshot>;
     fn read_format(&self, expected: u32, format: u32, limit: usize) -> io::Result<Option<Vec<u8>>>;
-    fn publish(&self, expected: u32, items: Vec<(u32, Memory)>) -> io::Result<PublishOutcome>;
+    fn publish(&self, expected: u32, items: Vec<(u32, GlobalBuffer)>)
+        -> io::Result<PublishOutcome>;
 }
 
 enum ClipRequest {
@@ -379,13 +273,13 @@ enum ClipRequest {
     },
     Publish {
         expected: u32,
-        items: Vec<(u32, Memory)>,
+        items: Vec<(u32, GlobalBuffer)>,
         reply: mpsc::SyncSender<PublishOutcome>,
     },
 }
 
 struct BridgeState {
-    hwnd: Option<usize>,
+    hwnd: Option<Hwnd>,
     pending: Option<ClipRequest>,
 }
 
@@ -393,9 +287,9 @@ struct BridgeState {
 struct UiBridge(Arc<Mutex<BridgeState>>);
 
 impl UiBridge {
-    fn new(hwnd: Handle) -> Self {
+    fn new(hwnd: Hwnd) -> Self {
         Self(Arc::new(Mutex::new(BridgeState {
-            hwnd: Some(hwnd as usize),
+            hwnd: Some(hwnd),
             pending: None,
         })))
     }
@@ -424,16 +318,16 @@ impl UiBridge {
             state.pending = Some(make(tx));
             // PostMessageW is non-blocking; the UI thread executes the Win32
             // clipboard operation outside this lock so WM_DESTROY never deadlocks.
-            if unsafe { PostMessageW(hwnd as Handle, super::window::WM_CLIPBOARD_OP, 0, 0) } == 0 {
+            if let Err(error) = w32::post_message(hwnd, super::window::WM_CLIPBOARD_OP, 0, 0) {
                 state.pending = None;
-                return Err(io::Error::last_os_error());
+                return Err(error);
             }
         }
         rx.recv()
             .map_err(|_| wire::fail("Clipboard window closed"))
     }
 
-    fn handle_message(&self, window: Handle) {
+    fn handle_message(&self, window: Hwnd) {
         let request = self
             .0
             .lock()
@@ -487,7 +381,11 @@ impl ClipboardOps for UiBridge {
         })?
     }
 
-    fn publish(&self, expected: u32, items: Vec<(u32, Memory)>) -> io::Result<PublishOutcome> {
+    fn publish(
+        &self,
+        expected: u32,
+        items: Vec<(u32, GlobalBuffer)>,
+    ) -> io::Result<PublishOutcome> {
         self.dispatch(|reply| ClipRequest::Publish {
             expected,
             items,
@@ -496,11 +394,21 @@ impl ClipboardOps for UiBridge {
     }
 }
 
+#[cfg(test)]
 fn snapshot(
     ops: &impl ClipboardOps,
     formats: &Arc<Formats>,
     rich: bool,
 ) -> io::Result<(u32, Option<wire::ClipboardBundle>)> {
+    let (observed, bundle, _) = snapshot_with_files(ops, formats, rich)?;
+    Ok((observed, bundle))
+}
+
+fn snapshot_with_files(
+    ops: &impl ClipboardOps,
+    formats: &Arc<Formats>,
+    rich: bool,
+) -> io::Result<(u32, Option<wire::ClipboardBundle>, Vec<PathBuf>)> {
     let raw = ops.capture_raw(formats, rich)?;
     let observed = raw.sequence;
     if raw.empty {
@@ -509,10 +417,14 @@ fn snapshot(
             ..Default::default()
         };
         let valid = bundle.validate().is_ok();
-        return Ok((observed, valid.then_some(bundle)));
+        return Ok((observed, valid.then_some(bundle), Vec::new()));
     }
     let mut bundle = wire::ClipboardBundle {
-        text: raw.text,
+        text: if !raw.drop_paths.is_empty() && raw.html.is_none() {
+            None
+        } else {
+            raw.text
+        },
         html: raw.html,
         png: None,
         encoded_photo: None,
@@ -552,11 +464,8 @@ fn snapshot(
                 }
             }
         }
-        if bundle.png.is_none() && bundle.encoded_photo.is_none() {
-            match raw
-                .drop_path
-                .as_deref()
-                .and_then(clipboard_photo_file::read)
+        if bundle.png.is_none() && bundle.encoded_photo.is_none() && raw.drop_paths.len() == 1 {
+            match clipboard_image::read_photo_file(&raw.drop_paths[0])
                 .and_then(|bytes| normalize_photo(bytes).ok())
             {
                 Some(Photo::Png(png)) => bundle.png = Some(png),
@@ -565,48 +474,23 @@ fn snapshot(
             }
         }
     }
-    if sequence() != observed {
+    if clipboard::sequence_number() != observed {
         return Err(stale());
     }
     let valid = bundle.validate().is_ok();
-    Ok((observed, valid.then_some(bundle)))
+    Ok((observed, valid.then_some(bundle), raw.drop_paths))
 }
 
-fn drop_files_memory(paths: &[PathBuf]) -> io::Result<Memory> {
-    let mut data = vec![0u8; 20];
-    data[0] = 20; // DROPFILES.pFiles
-    data[16] = 1; // DROPFILES.fWide = TRUE
-    for path in paths {
-        for unit in path.as_os_str().encode_wide().chain(Some(0)) {
-            data.extend_from_slice(&unit.to_le_bytes());
-        }
-    }
-    data.extend_from_slice(&[0, 0]);
-    Memory::new(&data)
-}
-
-fn prune_clipboard_batches(root: &Path) {
-    let Ok(read_dir) = fs::read_dir(root) else {
-        return;
-    };
-    let mut batches: Vec<PathBuf> = read_dir
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir())
-        .collect();
-    batches.sort();
-    while batches.len() > 2 {
-        let oldest = batches.remove(0);
-        let _ = fs::remove_dir_all(oldest);
-    }
-}
-
-fn stage_clipboard_files(client: &Client, entries: &[wire::ClipboardFile]) -> io::Result<Vec<PathBuf>> {
+fn stage_clipboard_files(
+    client: &Client,
+    entries: &[wire::ClipboardFile],
+) -> io::Result<Vec<PathBuf>> {
     if entries.is_empty() {
         return Ok(Vec::new());
     }
     let root = client.downloads.join("Clipboard");
     fs::create_dir_all(&root)?;
-    prune_clipboard_batches(&root);
+    wire::prune_batches(&root, 2);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -662,24 +546,30 @@ fn prepare(
     formats: &Formats,
     mut bundle: wire::ClipboardBundle,
     staged_files: &[PathBuf],
-) -> io::Result<Vec<(u32, Memory)>> {
-    let mut items = Vec::with_capacity(5);
+) -> io::Result<Vec<(u32, GlobalBuffer)>> {
+    let mut items = Vec::with_capacity(6);
     if !staged_files.is_empty() {
-        items.push((CF_HDROP, drop_files_memory(staged_files)?));
+        items.extend(shell_drop::build_clipboard_drop_items(
+            staged_files,
+            formats.shell_id_list,
+        )?);
     }
     if let Some(png) = bundle.png.take() {
         let dib = clipboard_image::decode(&png)?.into_dib();
-        items.push((formats.png, Memory::new(&png)?));
-        items.push((CF_DIBV5, Memory::new(&dib)?));
+        items.push((formats.png, GlobalBuffer::from_bytes(&png)?));
+        items.push((CF_DIBV5, GlobalBuffer::from_bytes(&dib)?));
     }
     if let Some(html) = bundle.html {
         if bundle.text.is_none() {
             bundle.text = clipboard_html::plain(&html);
         }
-        items.push((formats.html, Memory::new(&clipboard_html::envelope(&html))?));
+        items.push((
+            formats.html,
+            GlobalBuffer::from_bytes(&clipboard_html::envelope(&html))?,
+        ));
     }
     if let Some(text) = bundle.text {
-        items.push((CF_UNICODETEXT, Memory::new(&windows_text(&text))?));
+        items.push((CF_UNICODETEXT, GlobalBuffer::from_bytes(&windows_text(&text))?));
     }
     if items.is_empty() || items.iter().any(|(id, _)| *id == 0) {
         return Err(wire::fail("No usable clipboard representation"));
@@ -727,34 +617,80 @@ fn synchronize(
     })
 }
 
+fn synchronize_guest_files(
+    client: &Client,
+    version: &wire::ClipboardVersion,
+    bundle: Option<&wire::ClipboardBundle>,
+    entries: &[wire::LocalTreeEntry],
+) -> io::Result<wire::ClipboardBundleReply> {
+    let timeout = Duration::from_secs(wire::IO_SECONDS);
+    let mut stream = client.connect_with_timeout(wire::CLIPBOARD_PUT_FILES, timeout)?;
+    version.write(&mut stream)?;
+    wire::clipboard_bundle_write(&mut stream, bundle)?;
+    wire::write_collected_tree(&mut stream, entries, wire::MAX_CLIPBOARD_TOTAL_BYTES)?;
+    wire::check_status(&mut stream)?;
+    wire::ClipboardBundleReply::read(&mut stream)
+}
+
 struct Worker {
     client: Client,
     bridge: UiBridge,
     formats: Arc<Formats>,
     version: wire::ClipboardVersion,
-    acknowledged: u32,
+    acknowledged: Arc<AtomicU32>,
     operation: u8,
     rich_confirmed: bool,
 }
+
 impl Worker {
     fn poll(&mut self) -> Duration {
-        let mut observed = sequence();
+        let mut observed = clipboard::sequence_number();
         let mut bundle = None;
+        let mut drop_paths = Vec::new();
         let mut changed = false;
         if self.version.epoch.is_empty() {
-            self.acknowledged = observed;
-        } else if observed != self.acknowledged {
-            let Ok(snapshot) = snapshot(
+            self.acknowledged.store(observed, Ordering::Release);
+        } else if observed != self.acknowledged.load(Ordering::Acquire) {
+            let Ok(snapshot) = snapshot_with_files(
                 &self.bridge,
                 &self.formats,
                 is_rich_op(self.operation),
             ) else {
                 return POLL_READY;
             };
-            (observed, bundle) = snapshot;
+            (observed, bundle, drop_paths) = snapshot;
             changed = true;
         }
-        let mut result = synchronize(&self.client, &self.version, bundle.as_ref(), self.operation);
+        let mut uploaded_files = false;
+        let mut result = if self.operation == wire::CLIPBOARD_SYNC_FILES
+            && !self.version.epoch.is_empty()
+            && !drop_paths.is_empty()
+        {
+            match wire::collect_local_tree(
+                &drop_paths,
+                wire::MAX_CLIPBOARD_FILES,
+                wire::MAX_CLIPBOARD_TOTAL_BYTES,
+            ) {
+                Ok((entries, _)) => {
+                    uploaded_files = true;
+                    let put = synchronize_guest_files(
+                        &self.client,
+                        &self.version,
+                        bundle.as_ref(),
+                        &entries,
+                    );
+                    if put.is_err() && bundle.is_some() {
+                        uploaded_files = false;
+                        synchronize(&self.client, &self.version, bundle.as_ref(), self.operation)
+                    } else {
+                        put
+                    }
+                }
+                Err(_) => synchronize(&self.client, &self.version, bundle.as_ref(), self.operation),
+            }
+        } else {
+            synchronize(&self.client, &self.version, bundle.as_ref(), self.operation)
+        };
         if self.version.epoch.is_empty()
             && self.operation == wire::CLIPBOARD_SYNC_FILES
             && !self.rich_confirmed
@@ -783,7 +719,8 @@ impl Worker {
                 if error.kind() == io::ErrorKind::Other && !(changed && self.rich_confirmed) {
                     self.operation = wire::CLIPBOARD_SYNC_FILES;
                     self.version = Default::default();
-                    self.acknowledged = sequence();
+                    self.acknowledged
+                        .store(clipboard::sequence_number(), Ordering::Release);
                 }
                 return POLL_DISABLED;
             }
@@ -792,13 +729,13 @@ impl Worker {
             return POLL_READY;
         }
         if let Some(incoming) = reply.bundle {
-            if sequence() == observed {
+            if clipboard::sequence_number() == observed {
                 // Download any copied host files/directories and prepare all
                 // clipboard representations before replacing the clipboard.
                 let Ok(staged_files) = stage_clipboard_files(&self.client, &incoming.files) else {
                     return POLL_DISABLED;
                 };
-                if sequence() != observed {
+                if clipboard::sequence_number() != observed {
                     self.version = reply.version;
                     return POLL_READY;
                 }
@@ -806,17 +743,23 @@ impl Worker {
                     return POLL_DISABLED;
                 };
                 match self.bridge.publish(observed, items) {
-                    Ok(PublishOutcome::Published(seq)) => self.acknowledged = seq,
+                    Ok(PublishOutcome::Published(seq)) => {
+                        self.acknowledged.store(seq, Ordering::Release);
+                    }
                     Ok(PublishOutcome::Stale) => (),
                     Ok(PublishOutcome::PartialFailure(seq)) => {
-                        self.acknowledged = seq;
+                        self.acknowledged.store(seq, Ordering::Release);
                         return POLL_READY;
                     }
                     Ok(PublishOutcome::OpenFailed) | Err(_) => return POLL_READY,
                 }
             }
-        } else if changed && (bundle.is_none() || reply.accepted || reply.version == self.version) {
-            self.acknowledged = observed;
+        } else if changed
+            && ((!uploaded_files && bundle.is_none())
+                || reply.accepted
+                || reply.version == self.version)
+        {
+            self.acknowledged.store(observed, Ordering::Release);
         }
         self.version = reply.version;
         POLL_READY
@@ -825,37 +768,51 @@ impl Worker {
 
 pub(super) struct Sync {
     bridge: UiBridge,
+    acknowledged: Arc<AtomicU32>,
     worker: thread::JoinHandle<()>,
 }
+
 impl Sync {
-    pub(super) fn start(client: Client, hwnd: Handle) -> Self {
+    pub(super) fn start(client: Client, hwnd: Hwnd) -> Self {
         let bridge = UiBridge::new(hwnd);
         let worker_bridge = bridge.clone();
+        let acknowledged = Arc::new(AtomicU32::new(clipboard::sequence_number()));
+        let worker_acknowledged = acknowledged.clone();
         let worker = thread::spawn(move || {
-            if unsafe { CoInitializeEx(ptr::null_mut(), 0) } < 0 {
+            let Ok(_co) = CoInitGuard::init_multithreaded() else {
                 return;
-            }
+            };
             let mut state = Worker {
                 client,
                 bridge: worker_bridge,
                 formats: Arc::new(Formats::new()),
                 version: Default::default(),
-                acknowledged: sequence(),
+                acknowledged: worker_acknowledged,
                 operation: wire::CLIPBOARD_SYNC_FILES,
                 rich_confirmed: false,
             };
             while state.bridge.is_open() {
                 thread::park_timeout(state.poll());
             }
-            unsafe { CoUninitialize() };
         });
-        Self { bridge, worker }
+        Self {
+            bridge,
+            acknowledged,
+            worker,
+        }
     }
 
-    pub(super) fn handle_message(&mut self, window: Handle) {
+    pub(super) fn handle_message(&mut self, window: Hwnd) {
         self.bridge.handle_message(window);
     }
+
+    pub(super) fn notify_change(&self) {
+        if clipboard::sequence_number() != self.acknowledged.load(Ordering::Acquire) {
+            self.worker.thread().unpark();
+        }
+    }
 }
+
 impl Drop for Sync {
     fn drop(&mut self) {
         self.bridge.close();
@@ -866,26 +823,9 @@ impl Drop for Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[link(name = "user32")]
-    extern "system" {
-        fn CreateWindowExW(
-            ex: u32,
-            class: *const u16,
-            title: *const u16,
-            style: u32,
-            x: i32,
-            y: i32,
-            w: i32,
-            h: i32,
-            parent: Handle,
-            menu: Handle,
-            instance: Handle,
-            param: Handle,
-        ) -> Handle;
-        fn DestroyWindow(window: Handle) -> i32;
-    }
+    use crate::win32::window::OwnedWindow;
 
-    struct DirectClip(Handle);
+    struct DirectClip(Hwnd);
     impl ClipboardOps for DirectClip {
         fn capture_raw(&self, formats: &Arc<Formats>, rich: bool) -> io::Result<RawSnapshot> {
             capture_raw(self.0, formats, rich)
@@ -900,7 +840,11 @@ mod tests {
             read_format_if_current(self.0, expected, format, limit)
         }
 
-        fn publish(&self, expected: u32, items: Vec<(u32, Memory)>) -> io::Result<PublishOutcome> {
+        fn publish(
+            &self,
+            expected: u32,
+            items: Vec<(u32, GlobalBuffer)>,
+        ) -> io::Result<PublishOutcome> {
             Ok(publish_on_thread(self.0, expected, items))
         }
     }
@@ -912,32 +856,14 @@ mod tests {
     fn windows_clipboard_format_round_trips() {
         let directory =
             PathBuf::from(std::env::var_os("LIGHTNING_CLIPBOARD_IMAGE_FIXTURES").unwrap());
-        unsafe {
-            assert!(CoInitializeEx(ptr::null_mut(), 0) >= 0);
-        }
-        let class: Vec<_> = "STATIC".encode_utf16().chain(Some(0)).collect();
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                ptr::null(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                (-3isize) as Handle,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        };
-        assert!(!hwnd.is_null());
+        let _co = CoInitGuard::init_multithreaded().unwrap();
+        let window = OwnedWindow::create_message_only("STATIC").unwrap();
+        let hwnd = window.hwnd();
         let clip = DirectClip(hwnd);
         let formats = Arc::new(Formats::new());
-        let publish = |items: Vec<(u32, Memory)>| {
+        let publish = |items: Vec<(u32, GlobalBuffer)>| {
             assert!(matches!(
-                publish_on_thread(hwnd, sequence(), items),
+                publish_on_thread(hwnd, clipboard::sequence_number(), items),
                 PublishOutcome::Published(_)
             ));
         };
@@ -963,12 +889,12 @@ mod tests {
         assert_eq!(capture_rich.text.as_deref(), Some(text));
         assert_eq!(capture_rich.html.as_deref(), Some(html));
         assert_eq!(capture_rich.png.as_deref(), Some(png.as_slice()));
-        assert_ne!(unsafe { IsClipboardFormatAvailable(CF_DIB) }, 0);
+        assert!(clipboard::is_format_available(CF_DIB));
         let alpha = fs::read(directory.join("alpha.png")).unwrap();
         let pixels = clipboard_image::decode(&alpha).unwrap().into_dib();
         assert_eq!(&pixels[124..132], &[11, 22, 33, 96, 66, 55, 44, 224]);
         clipboard_image::dib_to_png(&pixels).expect("alpha DIBV5 encoder");
-        publish(vec![(CF_DIBV5, Memory::new(&pixels).unwrap())]);
+        publish(vec![(CF_DIBV5, GlobalBuffer::from_bytes(&pixels).unwrap())]);
         let copied = clipboard_image::decode(&capture().unwrap().png.unwrap())
             .unwrap()
             .into_dib();
@@ -985,7 +911,10 @@ mod tests {
             );
         }
         let bitmap = fs::read(directory.join("sample.bmp")).unwrap();
-        publish(vec![(CF_DIB, Memory::new(&bitmap[14..]).unwrap())]);
+        publish(vec![(
+            CF_DIB,
+            GlobalBuffer::from_bytes(&bitmap[14..]).unwrap(),
+        )]);
         let dib = capture().unwrap().png.unwrap();
         assert_eq!(
             clipboard_image::decode(&dib).unwrap().into_dib()[124..],
@@ -999,7 +928,10 @@ mod tests {
             ("sample.jp2", "image/jp2"),
         ] {
             let bytes = fs::read(directory.join(name)).unwrap();
-            publish(vec![(format(format_name), Memory::new(&bytes).unwrap())]);
+            publish(vec![(
+                clipboard::register_format(format_name),
+                GlobalBuffer::from_bytes(&bytes).unwrap(),
+            )]);
             if matches!(name, "sample.webp" | "sample.jp2")
                 && clipboard_image::decode(&bytes).is_err()
             {
@@ -1018,16 +950,8 @@ mod tests {
             std::env::temp_dir().join(format!("clipboard-photo-{}.unusual", std::process::id()));
         fs::write(&path, &png).unwrap();
         let drop_files = |paths: &[&std::ffi::OsStr]| {
-            let mut data = vec![0; 20];
-            data[0] = 20;
-            data[16] = 1;
-            for path in paths {
-                for unit in path.encode_wide().chain(Some(0)) {
-                    data.extend_from_slice(&unit.to_le_bytes());
-                }
-            }
-            data.extend_from_slice(&[0, 0]);
-            vec![(CF_HDROP, Memory::new(&data).unwrap())]
+            let owned: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            shell_drop::build_clipboard_drop_items(&owned, formats.shell_id_list).unwrap()
         };
         publish(drop_files(&[path.as_os_str()]));
         assert_eq!(capture().unwrap().png.as_deref(), Some(png.as_slice()));
@@ -1040,9 +964,5 @@ mod tests {
         fs::remove_file(path).unwrap();
         publish(vec![]);
         assert_eq!(capture().unwrap().text.as_deref(), Some(""));
-        unsafe {
-            DestroyWindow(hwnd);
-            CoUninitialize();
-        }
     }
 }

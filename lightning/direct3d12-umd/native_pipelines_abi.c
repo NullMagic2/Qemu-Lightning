@@ -190,7 +190,7 @@ static HRESULT graphics_inputs(D3D12DDI_HDEVICE device,
 
     request->pixel = (uintptr_t)args->hPixelShader.pDrvPrivate;
 
-    if (SUCCEEDED(status)) {
+    if (SUCCEEDED(status) && request->pixel) {
         status = ql_dx12_native_cookie_for(args->hPixelShader.pDrvPrivate,
             QLDX12_NATIVE_KIND_SHADER, &request->pixel_cookie);
     }
@@ -218,20 +218,23 @@ static HRESULT graphics_inputs(D3D12DDI_HDEVICE device,
 
     request->input_layout = (uintptr_t)args->hElementLayout.pDrvPrivate;
 
-    if (SUCCEEDED(status)) {
+    if (SUCCEEDED(status) && request->input_layout) {
         status = ql_dx12_native_cookie_for(args->hElementLayout.pDrvPrivate,
             QLDX12_NATIVE_KIND_ELEMENT_LAYOUT, &request->input_layout_cookie);
     }
 
+    request->geometry=(uintptr_t)args->hGeometryShader.pDrvPrivate;
+    if(SUCCEEDED(status) && request->geometry)status=ql_dx12_native_cookie_for(args->hGeometryShader.pDrvPrivate,QLDX12_NATIVE_KIND_SHADER,&request->geometry_cookie);
+    request->hull=(uintptr_t)args->hHullShader.pDrvPrivate;request->domain=(uintptr_t)args->hDomainShader.pDrvPrivate;
+    if(SUCCEEDED(status) && request->hull)status=ql_dx12_native_cookie_for(args->hHullShader.pDrvPrivate,QLDX12_NATIVE_KIND_SHADER,&request->hull_cookie);
+    if(SUCCEEDED(status) && request->domain)status=ql_dx12_native_cookie_for(args->hDomainShader.pDrvPrivate,QLDX12_NATIVE_KIND_SHADER,&request->domain_cookie);
     request->node_mask = args->NodeMask;
-    request->unsupported_shaders = args->hComputeShader.pDrvPrivate != NULL ||
-        args->hDomainShader.pDrvPrivate != NULL || args->hHullShader.pDrvPrivate != NULL ||
-        args->hGeometryShader.pDrvPrivate != NULL;
+    request->unsupported_shaders = args->hComputeShader.pDrvPrivate != NULL;
     request->sample_mask = args->SampleMask;
     request->strip_cut = args->IBStripCutValue;
     request->topology = args->PrimitiveTopologyType;
     request->render_target_count = args->NumRenderTargets;
-    request->render_target_format = args->RTVFormats[0];
+    request->render_target_format = args->NumRenderTargets ? args->RTVFormats[0] : DXGI_FORMAT_UNKNOWN;
     for(UINT i=1;i<args->NumRenderTargets && i<8;++i)request->render_target_format_tail[i-1]=args->RTVFormats[i];
     request->depth_format = args->DSVFormat;
     request->sample_count = args->SampleDesc.Count;
@@ -334,9 +337,66 @@ static HRESULT APIENTRY r0_pipeline_create(D3D12DDI_HDEVICE device,
     return graphics_pipeline_create(device, args);
 }
 
+static HRESULT APIENTRY retrieve_shader_comment(D3D12DDI_HDEVICE device,D3D12DDI_HPIPELINESTATE pipeline,WCHAR *buffer,SIZE_T *characters){
+    if(!characters || (uintptr_t)characters%sizeof(SIZE_T) || !ql_dx12_native_u32_range_available((uintptr_t)characters,sizeof(*characters)))return E_INVALIDARG;
+    if(buffer && *characters && (*characters>SIZE_MAX/sizeof(WCHAR) || !ql_dx12_native_utf16_range_available((uintptr_t)buffer,*characters*sizeof(WCHAR)) || !ql_dx12_native_storage_disjoint(buffer,*characters*sizeof(WCHAR),characters,sizeof(*characters))))return E_INVALIDARG;
+    uint64_t device_cookie,pipeline_cookie;HRESULT status=ql_dx12_native_cookie_for(device.pDrvPrivate,QLDX12_NATIVE_KIND_DEVICE,&device_cookie);
+    if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(pipeline.pDrvPrivate,QLDX12_NATIVE_KIND_PIPELINE_STATE,&pipeline_cookie);
+    return SUCCEEDED(status)?ql_dx12_native_pipeline_comment((uintptr_t)device.pDrvPrivate,device_cookie,(uintptr_t)pipeline.pDrvPrivate,pipeline_cookie,buffer,characters):status;
+}
+
+static HRESULT APIENTRY serialize_object(D3D12DDI_HDEVICE,D3D12DDI_HANDLETYPE,HANDLE,SIZE_T*,const UINT**);
+static void APIENTRY destroy_serialization(D3D12DDI_HDEVICE,SIZE_T,const UINT*);
+static SIZE_T APIENTRY deserialized_size(D3D12DDI_HDEVICE,D3D12DDI_HANDLETYPE,SIZE_T,const UINT*);
+static HRESULT APIENTRY create_deserialized(D3D12DDI_HDEVICE,D3D12DDI_HANDLETYPE,SIZE_T,const UINT*,void*,void*);
 void ql_dx12_native_r0_core_pipelines(D3D12DDI_DEVICE_FUNCS_CORE_0003 *table)
 {
     table->pfnCalcPrivatePipelineStateSize = r0_pipeline_size;
     table->pfnCreatePipelineState = r0_pipeline_create;
     table->pfnDestroyPipelineState = pipeline_destroy;
+    table->pfnRetrieveShaderComment = retrieve_shader_comment;
+    table->pfnSerializeObject=serialize_object;
+    table->pfnDestroyObjectSerialization=destroy_serialization;
+    table->pfnCalcPrivateDeserializedObjectSize=deserialized_size;
+    table->pfnCreateDeserializedObject=create_deserialized;
+}
+
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalSaveNativePipelineRecipe(D3D12DDI_HDEVICE device,D3D12DDI_HPIPELINESTATE pipeline,UINT *buffer,SIZE_T *bytes){
+    if(!bytes || (uintptr_t)bytes%sizeof(SIZE_T) || !ql_dx12_native_u32_range_available((uintptr_t)bytes,sizeof(*bytes)))return E_INVALIDARG;
+    if(buffer && *bytes && (!ql_dx12_native_u32_range_available((uintptr_t)buffer,*bytes) || !ql_dx12_native_storage_disjoint(buffer,*bytes,bytes,sizeof(*bytes))))return E_INVALIDARG;
+    uint64_t dc,pc;HRESULT status=ql_dx12_native_cookie_for(device.pDrvPrivate,QLDX12_NATIVE_KIND_DEVICE,&dc);
+    if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(pipeline.pDrvPrivate,QLDX12_NATIVE_KIND_PIPELINE_STATE,&pc);
+    return SUCCEEDED(status)?ql_dx12_native_pipeline_recipe_write((uintptr_t)device.pDrvPrivate,dc,(uintptr_t)pipeline.pDrvPrivate,pc,buffer,bytes):status;
+}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalRestoreNativePipelineRecipe(D3D12DDI_HDEVICE device,D3D12DDI_HROOTSIGNATURE root,D3D12DDI_HPIPELINESTATE pipeline,const D3D12DDI_HSHADER stage_handles[6],const UINT *buffer,SIZE_T bytes){
+    if(!buffer || bytes<32 || !stage_handles || !ql_dx12_native_u32_range_available((uintptr_t)buffer,bytes) || !ql_dx12_native_storage_disjoint(pipeline.pDrvPrivate,QLDX12_NATIVE_STORAGE_BYTES,buffer,bytes))return E_INVALIDARG;
+    const UINT stages=buffer[4];uintptr_t keys[6]={0};uint64_t cookies[6]={0},dc,rc,cookie;
+    HRESULT status=ql_dx12_native_cookie_for(device.pDrvPrivate,QLDX12_NATIVE_KIND_DEVICE,&dc);
+    if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(root.pDrvPrivate,QLDX12_NATIVE_KIND_ROOT_SIGNATURE,&rc);
+    for(UINT i=0;i<6 && SUCCEEDED(status);++i)if(stages&(1u<<i)){keys[i]=(uintptr_t)stage_handles[i].pDrvPrivate;status=ql_dx12_native_cookie_for(stage_handles[i].pDrvPrivate,QLDX12_NATIVE_KIND_SHADER,&cookies[i]);}
+    if(SUCCEEDED(status))status=ql_dx12_native_pipeline_recipe_restore((uintptr_t)device.pDrvPrivate,dc,(uintptr_t)root.pDrvPrivate,rc,(uintptr_t)pipeline.pDrvPrivate,buffer,bytes,keys,cookies,&cookie);
+    if(SUCCEEDED(status))ql_dx12_native_write_cookie(pipeline.pDrvPrivate,cookie);return status;
+}
+
+static HRESULT APIENTRY serialize_object(D3D12DDI_HDEVICE device,D3D12DDI_HANDLETYPE type,HANDLE object,SIZE_T *bytes,const UINT **blob){
+    if(type!=D3D12DDI_HT_PIPELINE_STATE || !bytes || !blob || (uintptr_t)bytes%sizeof(SIZE_T) || (uintptr_t)blob%sizeof(void*) || !ql_dx12_native_u32_range_available((uintptr_t)bytes,sizeof(*bytes)) || !ql_dx12_native_u32_range_available((uintptr_t)blob,sizeof(*blob)) || !ql_dx12_native_storage_disjoint(bytes,sizeof(*bytes),blob,sizeof(*blob)))return E_INVALIDARG;
+    uint64_t dc,pc;HRESULT status=ql_dx12_native_cookie_for(device.pDrvPrivate,QLDX12_NATIVE_KIND_DEVICE,&dc);
+    if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(object,QLDX12_NATIVE_KIND_PIPELINE_STATE,&pc);
+    return SUCCEEDED(status)?ql_dx12_native_pipeline_blob_export((uintptr_t)device.pDrvPrivate,dc,(uintptr_t)object,pc,(const void**)blob,bytes):status;
+}
+static void APIENTRY destroy_serialization(D3D12DDI_HDEVICE device,SIZE_T bytes,const UINT *blob){
+    uint64_t dc;QLDX12_NATIVE_CALLBACK_LEASE lease={0};HRESULT status=ql_dx12_native_cookie_for(device.pDrvPrivate,QLDX12_NATIVE_KIND_DEVICE,&dc);
+    if(FAILED(status) || FAILED(ql_dx12_native_callback_begin((uintptr_t)device.pDrvPrivate,dc,&lease)))return;
+    status=ql_dx12_native_pipeline_blob_destroy((uintptr_t)device.pDrvPrivate,dc,(uintptr_t)blob,bytes);
+    if(FAILED(status))ql_dx12_native_error_with_lease(&lease,status);else ql_dx12_native_callback_end(&lease);
+}
+static SIZE_T APIENTRY deserialized_size(D3D12DDI_HDEVICE device,D3D12DDI_HANDLETYPE type,SIZE_T bytes,const UINT *blob){
+    uint64_t dc;if(type!=D3D12DDI_HT_PIPELINE_STATE || !blob || !ql_dx12_native_u32_range_available((uintptr_t)blob,bytes) || FAILED(ql_dx12_native_cookie_for(device.pDrvPrivate,QLDX12_NATIVE_KIND_DEVICE,&dc)))return 0;
+    return ql_dx12_native_pipeline_blob_size((uintptr_t)device.pDrvPrivate,dc,blob,bytes);
+}
+static HRESULT APIENTRY create_deserialized(D3D12DDI_HDEVICE device,D3D12DDI_HANDLETYPE type,SIZE_T bytes,const UINT *blob,void *object,void *runtime){
+    (void)runtime;if(type!=D3D12DDI_HT_PIPELINE_STATE || !blob || !ql_dx12_native_u32_range_available((uintptr_t)blob,bytes) || !ql_dx12_native_storage_disjoint(object,QLDX12_NATIVE_STORAGE_BYTES,blob,bytes))return E_INVALIDARG;
+    uint64_t dc,cookie;HRESULT status=ql_dx12_native_cookie_for(device.pDrvPrivate,QLDX12_NATIVE_KIND_DEVICE,&dc);
+    if(SUCCEEDED(status))status=ql_dx12_native_pipeline_blob_import((uintptr_t)device.pDrvPrivate,dc,(uintptr_t)object,blob,bytes,&cookie);
+    if(SUCCEEDED(status))ql_dx12_native_write_cookie(object,cookie);return status;
 }

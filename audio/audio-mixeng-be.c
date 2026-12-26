@@ -8,6 +8,7 @@
 #include "qemu/audio.h"
 #include "migration/vmstate.h"
 #include "qemu/bswap.h"
+#include "qemu/cutils.h"
 #include "qemu/timer.h"
 #include "qapi/error.h"
 #include "qapi/clone-visitor.h"
@@ -493,6 +494,12 @@ static void audio_pcm_sw_resample_out(SWVoiceOut *sw,
     }
 }
 
+/* One QEMU process per VM. Apply the host's gain to new playback frames
+ * before resampling, independently of guest volume and hardware mixer support.
+ * VNC captures the already mixed frames. Never scale microphone samples. */
+static struct mixeng_volume lightning_gain;
+static bool lightning_attenuate;
+
 static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
 {
     HWVoiceOut *hw = sw->hw;
@@ -529,6 +536,10 @@ static size_t audio_pcm_sw_write(SWVoiceOut *sw, void *buf, size_t buf_len)
         if (!AUDIO_MIXENG_BACKEND_GET_CLASS(sw->hw->s)->volume_out) {
             mixeng_volume(sw->resample_buf.buffer + sw->resample_buf.pos,
                           frames_in_max - sw->resample_buf.pos, &sw->vol);
+        }
+        if (lightning_attenuate) {
+            mixeng_volume(sw->resample_buf.buffer + sw->resample_buf.pos,
+                          frames_in_max - sw->resample_buf.pos, &lightning_gain);
         }
     }
 
@@ -1429,6 +1440,15 @@ static void audio_mixeng_backend_set_volume_in(AudioBackend *be, SWVoiceIn *sw,
 static void audio_mixeng_backend_class_init(ObjectClass *klass, const void *data)
 {
     AudioBackendClass *be = AUDIO_BACKEND_CLASS(klass);
+    const char *volume = getenv("QEMU_LIGHTNING_VOLUME");
+    unsigned int percent;
+
+    if (volume && !qemu_strtoui(volume, NULL, 10, &percent) && percent < 100) {
+        lightning_gain.l = nominal_volume.l * percent / 100;
+        lightning_gain.r = lightning_gain.l;
+        lightning_gain.mute = percent == 0;
+        lightning_attenuate = true;
+    }
 
     be->realize = audio_mixeng_backend_realize;
     be->get_id = audio_mixeng_backend_get_id;

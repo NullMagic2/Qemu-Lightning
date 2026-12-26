@@ -1,0 +1,74 @@
+# Module: lightning.opengl
+# Purpose: Pure-Rust OpenGL user-space tools, ICD validator/registrar, import auditor, and WGL acceptance suite.
+# Created: 2026-12-25
+# Architecture: Replaces standalone C++ executables, C++ unit tests, and CMake objdump import audit scripts
+# while keeping upstream Mesa/Khronos Meson-injected adapters intact in CMakeLists.txt.
+
+[package]
+name = "lightning-opengl"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+lightning-contracts = { path = "../contracts" }
+lightning-protocol = { path = "../protocol" }
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "QemuLightningOpenGLBuild"
+path = "src/bin/opengl_build.rs"
+
+[[bin]]
+name = "QemuLightningOpenGLRun"
+path = "src/bin/opengl_run.rs"
+
+[[bin]]
+name = "QemuLightningOpenGLInstall"
+path = "src/bin/opengl_install.rs"
+
+[[bin]]
+name = "QemuLightningOpenGLShortcut"
+path = "src/bin/opengl_shortcut.rs"
+
+[[bin]]
+name = "QemuLightningOpenGLAcceptance"
+path = "src/bin/opengl_acceptance.rs"
+
+[[bin]]
+name = "QemuLightningOpenGLGpuPresentAcceptance"
+path = "src/bin/opengl_gpu_present_acceptance.rs"
+
+[[bin]]
+name = "QemuLightningOpenGLLifecycleAcceptance"
+path = "src/bin/opengl_lifecycle_acceptance.rs"
+
+[[bin]]
+name = "QemuLightningOpenGLGearsAcceptance"
+path = "src/bin/gears_acceptance.rs"
+
+[[bin]]
+name = "QemuLightningOpenGLZeroWindowAcceptance"
+path = "src/bin/zero_window_acceptance.rs"
+
+[[bin]]
+name = "QemuLightningOpenGLBufferLifetimeAcceptance"
+path = "src/bin/buffer_lifetime_acceptance.rs"
+
+[[bin]]
+name = "QemuLightningOpenGLLoaderContextAcceptance"
+path = "src/bin/loader_context_acceptance.rs"
+
+[[bin]]
+name = "QemuLightningVulkanProbe"
+path = "src/bin/reactos_vulkan_probe.rs"
+
+[[bin]]
+name = "QemuLightningMultiDrawUpload"
+path = "src/bin/reactos_multidraw_upload.rs"
+
+[[bin]]
+name = "QemuLightningImportAudit"
+path = "src/bin/import_audit.rs"

@@ -1,3 +1,4 @@
+#include "../guest-vulkan/native_present_packet.h"
 #include "native_signatures.h"
 #include "native_queries.h"
 /*
@@ -51,20 +52,20 @@ static HRESULT APIENTRY create_resource(D3D12DDI_HDEVICE device, const D3D12DDIA
 static void APIENTRY destroy_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP heap,
     D3D12DDI_HRESOURCE resource)
 {
-    uint64_t device_cookie, heap_cookie, resource_cookie;
+    uint64_t device_cookie, heap_cookie=0, resource_cookie=0;
     HRESULT status = ql_dx12_native_cookie_for(device.pDrvPrivate, QLDX12_NATIVE_KIND_DEVICE, &device_cookie);
 
-    if (SUCCEEDED(status)) {
+    if (SUCCEEDED(status) && heap.pDrvPrivate) {
         status = ql_dx12_native_cookie_for(heap.pDrvPrivate, QLDX12_NATIVE_KIND_HEAP, &heap_cookie);
     }
-    if (SUCCEEDED(status)) {
+    if (SUCCEEDED(status) && resource.pDrvPrivate) {
         status = ql_dx12_native_cookie_for(resource.pDrvPrivate, QLDX12_NATIVE_KIND_RESOURCE, &resource_cookie);
     }
     if (SUCCEEDED(status)) {
         switch (ql_dx12_native_pair_backing((uintptr_t)device.pDrvPrivate, device_cookie,
             (uintptr_t)heap.pDrvPrivate, heap_cookie, (uintptr_t)resource.pDrvPrivate, resource_cookie)) {
         case 1:
-            status = ql_dx12_r0_resources_retire_pair(device, heap, resource);
+            status = heap.pDrvPrivate ? ql_dx12_r0_resources_retire_pair(device, heap, resource) : ql_dx12_r0_resources_retire_alias(device,resource);
             break;
         case 2:
             status = ql_dx12_r0_images_retire_pair(device, heap, resource);
@@ -77,6 +78,34 @@ static void APIENTRY destroy_resource(D3D12DDI_HDEVICE device, D3D12DDI_HHEAP he
     if (FAILED(status)) {
         ql_dx12_native_device_error(device, status);
     }
+}
+
+/* Buffer metadata and standard logical image mip tiles have no packed tail. */
+HRESULT ql_dx12_native_image_tile_packing(uintptr_t,UINT64,uintptr_t,UINT64);
+static void APIENTRY get_mip_packing(D3D12DDI_HDEVICE device,D3D12DDI_HRESOURCE resource,
+    UINT *packed_mips,UINT *packed_tiles)
+{
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie,generation;
+    HRESULT status=ql_dx12_native_cookie_for(device.pDrvPrivate,QLDX12_NATIVE_KIND_DEVICE,&cookie);
+    if(SUCCEEDED(status))status=ql_dx12_native_callback_begin((uintptr_t)device.pDrvPrivate,cookie,&lease);
+    if(FAILED(status))return;
+    status=E_INVALIDARG;
+    if(ql_dx12_native_u32_output_available((uintptr_t)packed_mips) &&
+        ql_dx12_native_u32_output_available((uintptr_t)packed_tiles) &&
+        ql_dx12_native_storage_disjoint(packed_mips,sizeof(*packed_mips),packed_tiles,sizeof(*packed_tiles)) &&
+        SUCCEEDED(ql_dx12_native_cookie_for(resource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&generation))){
+        QLDX12_NR_EXTENT extent;
+        status=ql_dx12_native_resources_extent((uintptr_t)device.pDrvPrivate,cookie,
+            (uintptr_t)resource.pDrvPrivate,generation,&extent);
+        if(SUCCEEDED(status)){*packed_mips=0;*packed_tiles=0;}
+        else if(ql_dx12_native_pair_backing((uintptr_t)device.pDrvPrivate,cookie,0,0,
+            (uintptr_t)resource.pDrvPrivate,generation)==2){
+            status=ql_dx12_native_image_tile_packing((uintptr_t)device.pDrvPrivate,cookie,(uintptr_t)resource.pDrvPrivate,generation);
+            if(SUCCEEDED(status)){*packed_mips=0;*packed_tiles=0;}
+        }
+    }
+    if(FAILED(status))ql_dx12_native_error_with_lease(&lease,status);
+    else ql_dx12_native_callback_end(&lease);
 }
 
 static HRESULT attachment_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, UINT samples, UINT *support)
@@ -94,10 +123,11 @@ static HRESULT attachment_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, U
     }
 
     *support = 0;
-    if (ql_dx12_vk_image_format(format) != VK_FORMAT_UNDEFINED &&
+    if(ql_dx12_converted_texture(format)||ql_dx12_color_typeless(format))return S_OK;
+    if (!ql_dx12_block_bytes(format) && format != DXGI_FORMAT_R9G9B9E5_SHAREDEXP && ql_dx12_vk_image_format(format) != VK_FORMAT_UNDEFINED &&
         (samples == 1 || samples == 2 || samples == 4 || samples == 8 || samples == 16)) {
         const QLDX12_NI_SHAPE shape = {
-            .linear_layout = ql_dx12_native_linear_image_device((uintptr_t)device.pDrvPrivate, cookie),
+            .linear_layout = ql_dx12_native_linear_image_shape((uintptr_t)device.pDrvPrivate,cookie,QLDX12_NI_IMAGE_RESOURCE_TEXTURE2D,format,1,samples,1,1,1),
             .width = 1,
             .resource_type = QLDX12_NI_IMAGE_RESOURCE_TEXTURE2D,
             .height = 1,
@@ -125,8 +155,8 @@ static HRESULT attachment_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, U
 static HRESULT format_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, UINT samples, UINT *support)
 {
     HRESULT status = attachment_support(device, format, samples, support);
-    /* R0 has no DSV support bit here. Depth allocation/sample-quality answers
-     * do not imply color rendering, blending or shader sampling. */
+    /* R0 infers the depth role from the format. Omit color-target flags here;
+     * check_format adds the independent multisample-attachment bit below. */
     if (SUCCEEDED(status) && ql_dx12_vk_color_format(format) == VK_FORMAT_UNDEFINED) *support = 0;
     return status;
 }
@@ -138,7 +168,7 @@ static HRESULT format_callback_begin(D3D12DDI_HDEVICE device,uint64_t *cookie,QL
     HRESULT status=ql_dx12_native_cookie_for(device.pDrvPrivate,QLDX12_NATIVE_KIND_DEVICE,cookie);
     if(SUCCEEDED(status))status=ql_dx12_native_callback_begin((uintptr_t)device.pDrvPrivate,*cookie,lease);return status;
 }
-HRESULT ql_dx12_native_vertex_format_support(uintptr_t device,uint64_t cookie,UINT format,UINT *output);
+HRESULT ql_dx12_native_format_features(uintptr_t device,uint64_t cookie,UINT format,UINT color_target,UINT *output);
 static void APIENTRY check_format(D3D12DDI_HDEVICE device, DXGI_FORMAT format, UINT *output)
 {
     UINT support;uint64_t cookie;QLDX12_NATIVE_CALLBACK_LEASE lease={0};
@@ -149,11 +179,11 @@ static void APIENTRY check_format(D3D12DDI_HDEVICE device, DXGI_FORMAT format, U
     }
     status=format_callback_begin(device,&cookie,&lease);if(FAILED(status))return;
     status = format_support(device, format, 1, &support);
-    if (SUCCEEDED(status) && support) {
+    if (SUCCEEDED(status)) {
         const UINT counts[] = {2, 4, 8, 16};
         for (UINT i = 0; i < ARRAYSIZE(counts); ++i) {
             UINT multisample = 0;
-            status = format_support(device, format, counts[i], &multisample);
+            status = attachment_support(device, format, counts[i], &multisample);
             if (FAILED(status)) break;
             if (multisample) {
                 support |= D3D12DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET;
@@ -162,8 +192,16 @@ static void APIENTRY check_format(D3D12DDI_HDEVICE device, DXGI_FORMAT format, U
         }
     }
     if(SUCCEEDED(status)) {
-        UINT vertex=0;status=ql_dx12_native_vertex_format_support((uintptr_t)device.pDrvPrivate,cookie,format,&vertex);
-        if(SUCCEEDED(status) && vertex)support|=D3D12DDI_FORMAT_SUPPORT_VERTEX_BUFFER;
+        UINT features = 0;
+        status = ql_dx12_native_format_features((uintptr_t)device.pDrvPrivate, cookie,
+            format, (support & D3D12DDI_FORMAT_SUPPORT_RENDERTARGET) != 0, &features);
+        if (features & QLDX12_FORMAT_VERTEX) support |= D3D12DDI_FORMAT_SUPPORT_VERTEX_BUFFER;
+        if (features & QLDX12_FORMAT_BLEND) support |= D3D12DDI_FORMAT_SUPPORT_BLENDABLE;
+        if (features & QLDX12_FORMAT_SAMPLED) support |= D3D12DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
+        if (features & QLDX12_FORMAT_BUFFER) support |= D3D12DDI_FORMAT_SUPPORT_BUFFER;
+        if (features & QLDX12_FORMAT_GATHER) support |= D3D12DDI_FORMAT_SUPPORT_SHADER_GATHER;
+        if (features & QLDX12_FORMAT_UAV_READ) support |= D3D12DDI_FORMAT_SUPPORT_UAV_READS;
+        if (features & QLDX12_FORMAT_UAV_WRITE) support |= D3D12DDI_FORMAT_SUPPORT_UAV_WRITES;
     }
     if (SUCCEEDED(status)) {
         *output = support;
@@ -171,6 +209,18 @@ static void APIENTRY check_format(D3D12DDI_HDEVICE device, DXGI_FORMAT format, U
     } else {
         ql_dx12_native_error_with_lease(&lease, status);
     }
+}
+
+/* Typeless families inherit quality levels from their renderable backing.
+ * RGB32 conversion is shader-only and cannot grant a public MSAA attachment. */
+static HRESULT sampled_image_sample_support(D3D12DDI_HDEVICE device,uint64_t cookie,DXGI_FORMAT format,UINT samples,UINT *support)
+{
+    *support=0;
+    if((!ql_dx12_rgb32(format)&&!ql_dx12_color_typeless(format)) || !(samples==2||samples==4||samples==8||samples==16))return S_OK;
+    const QLDX12_NI_SHAPE shape={.width=1,.height=1,.resource_type=QLDX12_NI_IMAGE_RESOURCE_TEXTURE2D,.depth_or_array=1,.mip_levels=1,.format=format,.sample_count=samples,.layout=QLDX12_NI_IMAGE_LAYOUT_UNDEFINED,.resource_flags=D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE,.initial_state=D3D12DDI_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    QLDX12_NI_REQUIREMENTS requirements;HRESULT status=ql_dx12_native_image_requirements((uintptr_t)device.pDrvPrivate,cookie,&shape,0,QLDX12_NI_IMAGE_NODE_MASK,&requirements);
+    if(SUCCEEDED(status))*support=1;
+    return status==E_NOINTERFACE?S_OK:status;
 }
 
 static void APIENTRY check_sample_quality(D3D12DDI_HDEVICE device, DXGI_FORMAT format, UINT samples,
@@ -183,7 +233,9 @@ static void APIENTRY check_sample_quality(D3D12DDI_HDEVICE device, DXGI_FORMAT f
         return;
     }
     status=format_callback_begin(device,&cookie,&lease);if(FAILED(status))return;
-    status = attachment_support(device, format, samples, &support);
+    // One sample means no multisampling; it does not grant attachment usage.
+    if(samples==1 && flags==D3D12DDI_MULTISAMPLE_QUALITY_LEVEL_FLAG_NONE){*output=1;ql_dx12_native_callback_end(&lease);return;}
+    status = (ql_dx12_color_typeless(format) && !ql_dx12_rgb32(format))?sampled_image_sample_support(device,cookie,format,samples,&support):attachment_support(device, format, samples, &support);
     if (SUCCEEDED(status)) {
         *output = support && flags == D3D12DDI_MULTISAMPLE_QUALITY_LEVEL_FLAG_NONE ? 1 : 0;
         ql_dx12_native_callback_end(&lease);
@@ -270,12 +322,12 @@ static void APIENTRY query_node_map(D3D12DDI_HDEVICE device, UINT physical_count
  * callback lease protects runtime error delivery; Rust snapshots immutable
  * backing metadata under exact-generation/fault admission. */
 static HRESULT reflect_resource(D3D12DDI_HDEVICE device, uint64_t cookie,
-    D3D12DDI_HRESOURCE resource, BOOL linear_only, QLDX12_NR_REFLECTION *output)
+    D3D12DDI_HRESOURCE resource, BOOL linear_only, UINT subresource, QLDX12_NR_REFLECTION *output)
 {
     uint64_t resource_cookie;
     HRESULT status = ql_dx12_native_cookie_for(resource.pDrvPrivate, QLDX12_NATIVE_KIND_RESOURCE, &resource_cookie);
     return FAILED(status) ? status : ql_dx12_native_resource_reflection((uintptr_t)device.pDrvPrivate,
-        cookie, (uintptr_t)resource.pDrvPrivate, resource_cookie, linear_only, output);
+        cookie, (uintptr_t)resource.pDrvPrivate, resource_cookie, linear_only, subresource, output);
 }
 
 static void APIENTRY check_existing_allocation(D3D12DDI_HDEVICE device, D3D12DDI_HRESOURCE resource,
@@ -290,7 +342,7 @@ static void APIENTRY check_existing_allocation(D3D12DDI_HDEVICE device, D3D12DDI
     if (ql_dx12_native_output_available((uintptr_t)output, sizeof(*output)) &&
         ql_dx12_native_u32_output_available((uintptr_t)allocation) &&
         ql_dx12_native_storage_disjoint(output, sizeof(*output), allocation, sizeof(*allocation))) {
-        status = reflect_resource(device, cookie, resource, FALSE, &reflected);
+        status = reflect_resource(device, cookie, resource, FALSE, 0, &reflected);
         if (SUCCEEDED(status)) {
             const D3D12DDI_RESOURCE_ALLOCATION_INFO info = {
                 .ResourceDataSize = reflected.bytes, .ResourceDataAlignment = reflected.alignment,
@@ -312,8 +364,8 @@ static void APIENTRY check_subresource(D3D12DDI_HDEVICE device, D3D12DDI_HRESOUR
     HRESULT status = node_query_begin(device, &cookie, &lease);
     if (FAILED(status)) return;
     status = E_INVALIDARG;
-    if (!subresource && ql_dx12_native_output_available((uintptr_t)output, sizeof(*output))) {
-        status = reflect_resource(device, cookie, resource, TRUE, &reflected);
+    if (ql_dx12_native_output_available((uintptr_t)output, sizeof(*output))) {
+        status = reflect_resource(device, cookie, resource, TRUE, subresource, &reflected);
         if (SUCCEEDED(status)) {
             const D3D12DDI_SUBRESOURCE_INFO info = {
                 .Offset = reflected.offset, .RowStride = reflected.row_pitch, .DepthStride = reflected.depth_pitch,
@@ -322,6 +374,17 @@ static void APIENTRY check_subresource(D3D12DDI_HDEVICE device, D3D12DDI_HRESOUR
         }
     }
     node_query_end(&lease, status);
+}
+
+/* The paired native transport holds presentation ownership in its queue and
+ * resource records. Composition carries a scalar marker so the KMD does not
+ * repeat the already-recorded GPU copy through a CPU framebuffer path.
+ * This pure size query allocates and submits nothing. */
+static UINT APIENTRY present_private_driver_data_size(D3D12DDI_HDEVICE device,
+    const D3D12DDIARG_PRESENT_0001 *present)
+{
+    (void)device;
+    return present && present->hDstResource.pDrvPrivate ? sizeof(QLV_NATIVE_PRESENT_PACKET) : 0;
 }
 
 static HRESULT core_table(D3D12DDI_DEVICE_FUNCS_CORE_0003 *core)
@@ -347,9 +410,11 @@ static HRESULT core_table(D3D12DDI_DEVICE_FUNCS_CORE_0003 *core)
     }
 
     core->pfnGetImplicitPhysicalAdapterMask = implicit_physical_mask;
+    core->pfnGetPresentPrivateDriverDataSize = present_private_driver_data_size;
     core->pfnQueryNodeMap = query_node_map;
     core->pfnCheckFormatSupport = check_format;
     core->pfnCheckMultisampleQualityLevels = check_sample_quality;
+    core->pfnGetMipPacking = get_mip_packing;
     core->pfnCalcPrivateCommandAllocatorSize = objects.CalcPrivateCommandAllocatorSize;
     core->pfnCreateCommandAllocator = objects.CreateCommandAllocator;
     core->pfnDestroyCommandAllocator = objects.DestroyCommandAllocator;
@@ -358,6 +423,8 @@ static HRESULT core_table(D3D12DDI_DEVICE_FUNCS_CORE_0003 *core)
     core->pfnCheckExistingResourceAllocationInfo = check_existing_allocation;
     core->pfnCheckSubresourceInfo = check_subresource;
     core->pfnCalcPrivateHeapAndResourceSizes = resource_sizes;
+    core->pfnCalcPrivateOpenedHeapAndResourceSizes = ql_dx12_r0_resources_open_sizes;
+    core->pfnOpenHeapAndResource = ql_dx12_r0_resources_open_pair;
     core->pfnCreateHeapAndResource = create_resource;
     core->pfnDestroyHeapAndResource = destroy_resource;
     core->pfnMapHeap = ql_dx12_r0_map_heap;
@@ -368,7 +435,7 @@ static HRESULT core_table(D3D12DDI_DEVICE_FUNCS_CORE_0003 *core)
     core->pfnGetDescriptorSizeInBytes = ql_dx12_native_descriptor_public_increment;
     core->pfnCreateSampler = ql_dx12_native_create_sampler;
     core->pfnGetCPUDescriptorHandleForHeapStart = descriptors.GetCPUDescriptorHandleForHeapStart;
-    core->pfnCreateRenderTargetView = descriptors.CreateRenderTargetView;
+    core->pfnCreateRenderTargetView = ql_dx12_native_create_rtv;
     core->pfnGetGPUDescriptorHandleForHeapStart=ql_dx12_native_gpu_descriptor_start;
     core->pfnCreateConstantBufferView=ql_dx12_native_create_cbv;
     core->pfnCreateShaderResourceView=ql_dx12_native_create_buffer_srv;
@@ -379,7 +446,8 @@ static HRESULT core_table(D3D12DDI_DEVICE_FUNCS_CORE_0003 *core)
     core->pfnCalcPrivateRootSignatureSize = shaders.CalcPrivateRootSignatureSize;
     core->pfnCreateRootSignature = shaders.CreateRootSignature;
     core->pfnDestroyRootSignature = shaders.DestroyRootSignature;
-    core->pfnCalcPrivateShaderSize = shaders.CalcPrivateShaderSize;
+    core->pfnCalcPrivateShaderSize = ql_dx12_native_public_shader_size;
+    ql_dx12_native_geometry_shader_callbacks(core);
     core->pfnCreateVertexShader = shaders.CreateVertexShader;
     core->pfnCreatePixelShader = pixel.CreatePixelShader;
     core->pfnCreateComputeShader = shaders.CreateComputeShader;
@@ -409,7 +477,7 @@ static HRESULT core_table(D3D12DDI_DEVICE_FUNCS_CORE_0003 *core)
 HRESULT ql_dx12_native_fill_r0(D3D12DDI_HADAPTER adapter, D3D12DDI_TABLE_TYPE type,
     void *output, SIZE_T bytes, UINT table_index, D3D12DDI_HRTTABLE runtime_table)
 {
-    if (table_index != 0) {
+    if (table_index != 0 && type != D3D12DDI_TABLE_TYPE_COMMAND_LIST_3D) {
         return E_NOINTERFACE;
     }
 
@@ -426,7 +494,7 @@ HRESULT ql_dx12_native_fill_r0(D3D12DDI_HADAPTER adapter, D3D12DDI_TABLE_TYPE ty
             if (ql_dx12_adapter_native_r0_version((uintptr_t)adapter.pDrvPrivate) >=
                 QLDX12_NATIVE_R0_SHARED_IMAGE_PROFILE) {
                 core.pfnCheckResourceAllocationHandle = check_allocation;
-                if (ql_dx12_adapter_native_r0_version((uintptr_t)adapter.pDrvPrivate) ==
+                if (ql_dx12_adapter_native_r0_version((uintptr_t)adapter.pDrvPrivate) >=
                     QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE) {
                     core.pfnCheckResourceVirtualAddress = check_virtual_address;
                     core.pfnMakeResident = make_resident;
@@ -473,10 +541,17 @@ HRESULT ql_dx12_native_fill_r0(D3D12DDI_HADAPTER adapter, D3D12DDI_TABLE_TYPE ty
 }
 
 HRESULT ql_dx12_native_residency_context(uintptr_t, uint64_t, uintptr_t *, uintptr_t *, QLDX12_WDDM_RESOURCE_CALLBACKS *);
-HRESULT ql_dx12_native_residency_pin(uintptr_t, uint64_t, uintptr_t, uint64_t, UINT, uint64_t *, D3DKMT_HANDLE *);
+HRESULT ql_dx12_native_residency_resource_heap(uintptr_t, uint64_t, uintptr_t, uint64_t, uintptr_t *, uint64_t *);
+HRESULT ql_dx12_native_residency_pin(uintptr_t, uint64_t, uintptr_t, uint64_t, UINT, UINT, uint64_t *, D3DKMT_HANDLE *);
 void ql_dx12_native_residency_release(uint64_t);
 HRESULT ql_dx12_native_residency_commit(uint64_t, UINT);
 HRESULT ql_dx12_native_parent_fault(uintptr_t, HRESULT);
+
+typedef struct RESIDENCY_PIN {
+    uintptr_t heap;
+    uint64_t cookie, token;
+    D3DKMT_HANDLE allocation;
+} RESIDENCY_PIN;
 
 typedef struct RESIDENCY_SCOPE {
     QLDX12_NATIVE_CALLBACK_LEASE callback;
@@ -484,16 +559,14 @@ typedef struct RESIDENCY_SCOPE {
     uintptr_t parent, runtime;
     uint64_t device_cookie;
     D3DKMT_HANDLE *allocations;
-    uintptr_t heaps[64];
-    uint64_t heap_cookies[64], tokens[64];
-    D3DKMT_HANDLE handles[64];
-    UINT retained;
+    RESIDENCY_PIN *pins;
+    UINT retained, allocation_count;
 } RESIDENCY_SCOPE;
 
 static void residency_end(RESIDENCY_SCOPE *scope)
 {
-    while (scope->retained) ql_dx12_native_residency_release(scope->tokens[--scope->retained]);
-    if (scope->allocations) HeapFree(GetProcessHeap(), 0, scope->allocations);
+    while (scope->retained) ql_dx12_native_residency_release(scope->pins[--scope->retained].token);
+    if (scope->pins) HeapFree(GetProcessHeap(), 0, scope->pins);
     if (scope->callback.callback) ql_dx12_native_callback_end(&scope->callback);
 }
 
@@ -508,31 +581,50 @@ static HRESULT residency_begin(D3D12DDI_HDEVICE device, const D3D12DDI_HANDLE_AN
         &scope->parent, &scope->runtime, &scope->callbacks);
     if (FAILED(status)) return status;
     if (!count) return S_OK;
-    const SIZE_T allocation_bytes = (SIZE_T)count * sizeof(*scope->allocations);
-    if (!objects || allocation_bytes / sizeof(*scope->allocations) != count) return E_INVALIDARG;
-    scope->allocations = HeapAlloc(GetProcessHeap(), 0, allocation_bytes);
-    if (!scope->allocations) return E_OUTOFMEMORY;
+    const SIZE_T stride = sizeof(*scope->pins) + sizeof(*scope->allocations);
+    if (!objects || (SIZE_T)count > SIZE_MAX / stride) return E_INVALIDARG;
+    scope->pins = HeapAlloc(GetProcessHeap(), 0, (SIZE_T)count * stride);
+    if (!scope->pins) return E_OUTOFMEMORY;
+    scope->allocations = (D3DKMT_HANDLE *)(scope->pins + count);
     for (UINT index = 0; index < count; ++index) {
         const D3D12DDI_HANDLE_AND_TYPE object = objects[index];
         uint64_t cookie;
-        if (object.Type != D3D12DDI_HT_HEAP) return E_NOINTERFACE;
-        status = ql_dx12_native_cookie_for((void *)object.Handle, QLDX12_NATIVE_KIND_HEAP, &cookie);
+        uintptr_t heap = (uintptr_t)object.Handle;
+        UINT kind;
+        switch (object.Type) {
+        case D3D12DDI_HT_HEAP: kind = QLDX12_NATIVE_KIND_HEAP; break;
+        case D3D12DDI_HT_0012_RESOURCE: kind = QLDX12_NATIVE_KIND_RESOURCE; break;
+        case D3D12DDI_HT_DESCRIPTOR_HEAP:
+            if (operation > 1) return E_NOINTERFACE;
+            kind = QLDX12_NATIVE_KIND_DESCRIPTOR_HEAP; break;
+        case D3D12DDI_HT_QUERY_HEAP:
+            if (operation > 1) return E_NOINTERFACE;
+            kind = QLDX12_NATIVE_KIND_QUERY_HEAP; break;
+        default: return E_NOINTERFACE;
+        }
+        status = ql_dx12_native_cookie_for((void *)object.Handle, kind, &cookie);
         if (FAILED(status)) return status;
+        if (object.Type == D3D12DDI_HT_0012_RESOURCE) {
+            status = ql_dx12_native_residency_resource_heap((uintptr_t)device.pDrvPrivate, scope->device_cookie,
+                (uintptr_t)object.Handle, cookie, &heap, &cookie);
+            if (FAILED(status)) return status;
+            kind = QLDX12_NATIVE_KIND_HEAP;
+        }
         UINT slot;
         for (slot = 0; slot < scope->retained; ++slot)
-            if (scope->heaps[slot] == (uintptr_t)object.Handle && scope->heap_cookies[slot] == cookie) break;
+            if (scope->pins[slot].heap == heap && scope->pins[slot].cookie == cookie) break;
         if (slot == scope->retained) {
-            if (scope->retained == ARRAYSIZE(scope->tokens)) return E_OUTOFMEMORY;
             status = ql_dx12_native_residency_pin((uintptr_t)device.pDrvPrivate, scope->device_cookie,
-                (uintptr_t)object.Handle, cookie, operation, &scope->tokens[slot], &scope->handles[slot]);
+                heap, cookie, operation, kind, &scope->pins[slot].token, &scope->pins[slot].allocation);
             if (FAILED(status)) return status;
-            scope->heaps[slot] = (uintptr_t)object.Handle;
-            scope->heap_cookies[slot] = cookie;
+            scope->pins[slot].heap = heap;
+            scope->pins[slot].cookie = cookie;
             ++scope->retained;
         }
         // Keep duplicates in the real OS request: residency reference counts
         // are not silently collapsed merely because the lifetime pin is shared.
-        scope->allocations[index] = scope->handles[slot];
+        if (scope->pins[slot].allocation)
+            scope->allocations[scope->allocation_count++] = scope->pins[slot].allocation;
     }
     return S_OK;
 }
@@ -558,15 +650,15 @@ static HRESULT APIENTRY make_resident(D3D12DDI_HDEVICE device, D3D12DDIARG_MAKER
          !ql_dx12_native_storage_disjoint(snapshot.pObjects, (SIZE_T)snapshot.NumObjects * sizeof(*snapshot.pObjects), snapshot.pPagingFenceValue, sizeof(UINT64))))) return E_INVALIDARG;
     const D3D12DDI_HRTPAGINGQUEUE queue = snapshot.pRTPagingQueue[0];
     HRESULT status = residency_begin(device, snapshot.pObjects, snapshot.NumObjects, FALSE, &scope);
-    if (SUCCEEDED(status) && snapshot.NumObjects) {
+    if (SUCCEEDED(status) && scope.allocation_count) {
         D3DDDI_MAKERESIDENT operation = {0};
         const D3D12DDI_HRTDEVICE runtime = {(void *)scope.runtime};
-        operation.NumAllocations = snapshot.NumObjects;
+        operation.NumAllocations = scope.allocation_count;
         operation.AllocationList = scope.allocations;
         operation.Flags = snapshot.Flags;
         status = ((PFND3D12DDI_MAKERESIDENT_CB)scope.callbacks.make_resident)(runtime, queue, &operation);
         status = residency_status(device, &scope, status);
-        if ((status == S_OK || status == E_PENDING) && operation.NumAllocations != snapshot.NumObjects) status = E_FAIL;
+        if ((status == S_OK || status == E_PENDING) && operation.NumAllocations != scope.allocation_count) status = E_FAIL;
         if (status == E_PENDING && (!operation.PagingFenceValue || operation.PagingFenceValue == UINT64_MAX)) status = E_FAIL;
         if (status == S_OK) args->WaitMask = 0;
         else if (status == E_PENDING) {
@@ -585,10 +677,10 @@ static HRESULT APIENTRY evict(D3D12DDI_HDEVICE device, const D3D12DDIARG_EVICT *
     const D3D12DDIARG_EVICT snapshot = *args;
     if (snapshot.Flags.Value & ~3u) return E_INVALIDARG;
     HRESULT status = residency_begin(device, snapshot.pObjects, snapshot.NumObjects, TRUE, &scope);
-    if (SUCCEEDED(status) && snapshot.NumObjects) {
+    if (SUCCEEDED(status) && scope.allocation_count) {
         D3DDDICB_EVICT operation = {0};
         const D3D12DDI_HRTDEVICE runtime = {(void *)scope.runtime};
-        operation.NumAllocations = snapshot.NumObjects;
+        operation.NumAllocations = scope.allocation_count;
         operation.AllocationList = scope.allocations;
         operation.Flags = snapshot.Flags;
         status = ((PFND3D12DDI_EVICT_CB)scope.callbacks.evict)(runtime, &operation);
@@ -604,7 +696,7 @@ static HRESULT APIENTRY evict(D3D12DDI_HDEVICE device, const D3D12DDIARG_EVICT *
 static HRESULT offer_commit(RESIDENCY_SCOPE *scope, UINT offered)
 {
     for (UINT i = 0; i < scope->retained; ++i) {
-        const HRESULT status = ql_dx12_native_residency_commit(scope->tokens[i], offered);
+        const HRESULT status = ql_dx12_native_residency_commit(scope->pins[i].token, offered);
         if (FAILED(status)) return status;
     }
     return S_OK;

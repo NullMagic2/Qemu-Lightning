@@ -31,6 +31,18 @@
 #include "native_capability_status.h"
 #include "shader_native_loader.h"
 
+/* Opt-in probe diagnostics. The caller can capture stderr without attaching
+ * a debugger to Windows or changing the graphics configuration. */
+static void trace_negotiation(const char *name, UINT value)
+{
+    char enabled[2], line[96];
+    if (GetEnvironmentVariableA("QEMU_LIGHTNING_D3D12_TRACE", enabled, sizeof(enabled)) != 1 ||
+        enabled[0] != '1') return;
+    DWORD written;
+    int length = wsprintfA(line, "Lightning D3D12 %s 0x%08x\r\n", name, value);
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, (DWORD)length, &written, NULL);
+}
+
 static BOOL adapter_live(D3D12DDI_HADAPTER adapter)
 {
     return ql_dx12_adapter_live((uintptr_t)adapter.pDrvPrivate) != 0;
@@ -39,6 +51,7 @@ static BOOL adapter_live(D3D12DDI_HADAPTER adapter)
 static SIZE_T APIENTRY private_device_size(D3D12DDI_HADAPTER adapter,
     const D3D12DDIARG_CALCPRIVATEDEVICESIZE *args)
 {
+    trace_negotiation("CalcPrivateDeviceSize", args ? args->Version : 0);
     if (!ql_dx12_adapter_native_r0_version((uintptr_t)adapter.pDrvPrivate)) {
         return 0;
     }
@@ -48,6 +61,7 @@ static SIZE_T APIENTRY private_device_size(D3D12DDI_HADAPTER adapter,
 static HRESULT APIENTRY create_device(D3D12DDI_HADAPTER adapter,
     const D3D12DDIARG_CREATEDEVICE_0003 *args)
 {
+    trace_negotiation("CreateDevice", args ? args->Version : 0);
     if (!adapter_live(adapter) || args == NULL) {
         return E_INVALIDARG;
     }
@@ -66,6 +80,7 @@ static HRESULT APIENTRY close_adapter(D3D12DDI_HADAPTER adapter)
 static HRESULT APIENTRY supported_versions(D3D12DDI_HADAPTER adapter,
     UINT32 *entries, UINT64 *versions)
 {
+    trace_negotiation("GetSupportedVersions", versions != NULL);
     if (!adapter_live(adapter) || entries == NULL) {
         return E_INVALIDARG;
     }
@@ -107,9 +122,22 @@ static BOOL disjoint_storage(const void *first, SIZE_T first_bytes,
         second_start + second_bytes <= first_start;
 }
 
+UINT ql_dx12_native_runtime_implementation_blockers(void);
+static HRESULT minimum_runtime_caps(D3D12DDI_HADAPTER adapter,QLDX12_NATIVE_CAPABILITY_STATUS *caps)
+{
+    const UINT missing=ql_dx12_native_runtime_implementation_blockers();
+    trace_negotiation("NativeImplementationBlockers",missing);
+    if(missing)return E_NOINTERFACE;
+    HRESULT status=ql_dx12_native_capability_status((uintptr_t)adapter.pDrvPrivate,sizeof(*caps),caps);
+    if(FAILED(status))return status;
+    trace_negotiation("NativeCapsBlockers",caps->blockers);
+    return caps->public_runtime_ready?S_OK:E_NOINTERFACE;
+}
+
 static HRESULT APIENTRY get_caps(D3D12DDI_HADAPTER adapter,
     const D3D12DDIARG_GETCAPS *args)
 {
+    trace_negotiation("GetCaps", args ? args->Type : 0);
     D3D12DDIARG_GETCAPS query;
     UINT features, models;
     HRESULT status;
@@ -124,48 +152,82 @@ static HRESULT APIENTRY get_caps(D3D12DDI_HADAPTER adapter,
         return E_INVALIDARG;
     }
 
-    /* Mandatory R0 native contracts are unavailable until the renderer's
-     * complete D2-D4 prerequisites exist. Validate their real WDK schemas, then
-     * decline without publishing an invalid zero level/tier or loading shaders. */
+    /* Official R0 answers use the selected native implementation report. */
     switch (query.Type) {
-    case D3D12DDICAPS_TYPE_3DPIPELINESUPPORT:
-        if (query.pInfo || query.DataSize != sizeof(D3D12DDI_3DPIPELINELEVEL)) return E_INVALIDARG;
-        return E_NOINTERFACE;
-    case D3D12DDICAPS_TYPE_D3D12_OPTIONS:
-        if (query.pInfo || query.DataSize != sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0003)) return E_INVALIDARG;
-        return E_NOINTERFACE;
+    case D3D12DDICAPS_TYPE_3DPIPELINESUPPORT: {
+        if (query.pInfo || query.DataSize != sizeof(D3D12DDI_3DPIPELINELEVEL) ||
+            !disjoint_storage(args,sizeof(*args),query.pData,query.DataSize)) return E_INVALIDARG;
+        QLDX12_NATIVE_CAPABILITY_STATUS caps;
+        status=minimum_runtime_caps(adapter,&caps);if(FAILED(status))return status;
+        *(D3D12DDI_3DPIPELINELEVEL *)query.pData=D3D12DDI_3DPIPELINELEVEL_11_0;
+        return S_OK;
+    }
+    case D3D12DDICAPS_TYPE_D3D12_OPTIONS: {
+        if (query.pInfo || query.DataSize != sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0003) ||
+            !disjoint_storage(args,sizeof(*args),query.pData,query.DataSize)) return E_INVALIDARG;
+        QLDX12_NATIVE_CAPABILITY_STATUS caps;
+        status=minimum_runtime_caps(adapter,&caps);if(FAILED(status))return status;
+        const D3D12DDI_D3D12_OPTIONS_DATA_0003 options={
+            .ResourceBindingTier=(D3D12DDI_RESOURCE_BINDING_TIER)caps.resource_binding_tier,
+            .ResourceHeapTier=(D3D12DDI_RESOURCE_HEAP_TIER)caps.resource_heap_tier,
+        };
+        *(D3D12DDI_D3D12_OPTIONS_DATA_0003 *)query.pData=options;
+        return S_OK;
+    }
     case D3D12DDICAPS_TYPE_GPUVA_CAPS:
-        if (!query.pInfo || query.DataSize != sizeof(D3D12DDI_GPUVA_CAPS_0004) || *(const UINT *)query.pInfo != 0) return E_INVALIDARG;
-        return E_NOINTERFACE;
-    case D3D12DDICAPS_TYPE_TEXTURE_LAYOUT: {
-        if (ql_dx12_adapter_native_r0_version((uintptr_t)adapter.pDrvPrivate) != QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE)
+        if (!query.pInfo || query.DataSize != sizeof(D3D12DDI_GPUVA_CAPS_0004) || *(const UINT *)query.pInfo != 0 ||
+            !disjoint_storage(query.pInfo, sizeof(UINT), query.pData, query.DataSize) ||
+            !disjoint_storage(args, sizeof(*args), query.pData, query.DataSize)) return E_INVALIDARG;
+        if (ql_dx12_adapter_native_r0_version((uintptr_t)adapter.pDrvPrivate) < QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE)
+            return E_NOINTERFACE;
+        return ql_dx12_native_gpuva_bits((uintptr_t)adapter.pDrvPrivate,
+            &((D3D12DDI_GPUVA_CAPS_0004 *)query.pData)->MaxGPUVirtualAddressBitsPerResource);
+    case D3D12DDICAPS_TYPE_TEXTURE_LAYOUT:
+    case D3D12DDICAPS_TYPE_TEXTURE_LAYOUT1: {
+        const BOOL extended = query.Type == D3D12DDICAPS_TYPE_TEXTURE_LAYOUT1;
+        if (ql_dx12_adapter_native_r0_version((uintptr_t)adapter.pDrvPrivate) < QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE)
             return E_NOINTERFACE;
         if (!disjoint_storage(args, sizeof(*args), query.pData, query.DataSize)) return E_INVALIDARG;
         if (!query.pInfo) {
-            const D3D12DDI_TEXTURE_LAYOUT_CAPS caps = {1, 0, FALSE};
-            if (query.DataSize != sizeof(caps)) return E_INVALIDARG;
-            CopyMemory(query.pData, &caps, sizeof(caps));
+            const D3D12DDI_TEXTURE_LAYOUT_CAPS_0001 caps = {1, 0, FALSE, FALSE};
+            if (query.DataSize != sizeof(caps) &&
+                (extended || query.DataSize != sizeof(D3D12DDI_TEXTURE_LAYOUT_CAPS))) return E_INVALIDARG;
+            CopyMemory(query.pData, &caps, query.DataSize);
         } else {
-            const UINT index = *(const UINT *)query.pInfo;
-            const D3D12DDI_SWIZZLE_PATTERN patterns[2] = {D3D12DDI_SP_ROW_MAJOR, D3D12DDI_SP_ROW_MAJOR};
-            if (index || query.DataSize != sizeof(patterns) ||
-                !disjoint_storage(query.pInfo, sizeof(UINT), query.pData, sizeof(patterns))) return E_INVALIDARG;
-            CopyMemory(query.pData, patterns, sizeof(patterns));
+            const UINT count = extended ? 6 : 2;
+            if (query.DataSize != count * sizeof(D3D12DDI_SWIZZLE_PATTERN) || *(const UINT *)query.pInfo != 0 ||
+                !disjoint_storage(query.pInfo, sizeof(UINT), query.pData, query.DataSize)) return E_INVALIDARG;
+            D3D12DDI_SWIZZLE_PATTERN *patterns = query.pData;
+            for (UINT i = 0; i < count; ++i) patterns[i] = D3D12DDI_SP_ROW_MAJOR;
         }
         return S_OK;
     }
-    case D3D12DDICAPS_TYPE_TEXTURE_LAYOUT1:
-        if (!query.pInfo || query.DataSize != sizeof(D3D12DDI_SWIZZLE_PATTERN) * 6) return E_INVALIDARG;
-        return E_NOINTERFACE;
     case D3D12DDICAPS_TYPE_SWIZZLE_PATTERN:
-        if (!query.pInfo || query.DataSize != sizeof(D3D12DDI_SWIZZLE_PATTERN_DESC_0003)) return E_INVALIDARG;
+        if (!query.pInfo || (query.DataSize != sizeof(D3D12DDI_SWIZZLE_PATTERN_DESC_0003) &&
+            query.DataSize != sizeof(D3D12DDI_SWIZZLE_PATTERN_DESC_0004))) return E_INVALIDARG;
         return E_NOINTERFACE;
-    case D3D12DDICAPS_TYPE_TEXTURE_LAYOUT_SETS:
-        if (!query.pInfo || query.DataSize != sizeof(D3D12DDI_ROW_MAJOR_LAYOUT_CAPS)) return E_INVALIDARG;
-        return E_NOINTERFACE;
+    case D3D12DDICAPS_TYPE_TEXTURE_LAYOUT_SETS: {
+        const UINT *selection = query.pInfo;
+        const D3D12DDI_ROW_MAJOR_LAYOUT_SUB_CAPS footprint = {
+            .MaxElementSize = 16, .BaseOffsetAlignment = 512,
+            .PitchAlignment = 256, .DepthPitchAlignment = 256,
+        };
+        const D3D12DDI_ROW_MAJOR_LAYOUT_CAPS layout = {
+            .SubCaps = {footprint, footprint}, .Flags = D3D12DDI_ROW_MAJOR_LAYOUT_FLAG_NONE,
+        };
+        if (!selection || query.DataSize != sizeof(layout) ||
+            !disjoint_storage(args, sizeof(*args), query.pData, sizeof(layout)) ||
+            !disjoint_storage(selection, 2 * sizeof(UINT), query.pData, sizeof(layout)) ||
+            selection[0] != D3D12DDI_TL_ROW_MAJOR || selection[1] > D3D12DDI_FUNCUNIT_COPY_DST)
+            return E_INVALIDARG;
+        if (ql_dx12_adapter_native_r0_version((uintptr_t)adapter.pDrvPrivate) < QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE)
+            return E_NOINTERFACE;
+        *(D3D12DDI_ROW_MAJOR_LAYOUT_CAPS *)query.pData = layout;
+        return S_OK;
+    }
 
     case D3D12DDICAPS_TYPE_MEMORY_ARCHITECTURE: {
-        const D3D12DDI_MEMORY_ARCHITECTURE_CAPS caps = {0};
+        const D3D12DDI_MEMORY_ARCHITECTURE_CAPS caps = {.IOCoherent = TRUE};
 
         if (query.pInfo == NULL || query.pData == NULL || query.DataSize != sizeof(caps) ||
             *(const UINT *)query.pInfo != 0 ||
@@ -177,9 +239,17 @@ static HRESULT APIENTRY get_caps(D3D12DDI_HADAPTER adapter,
         if (FAILED(status)) {
             return status;
         }
-        /* Our two pools are discrete. No adapter-wide I/O or cache coherence
-         * is promised by the narrower Vulkan host-visible allocation rule. */
+        /* The architecture query above admits a discrete local pool and a
+         * host pool whose allocations require HOST_VISIBLE | HOST_COHERENT. */
         *(D3D12DDI_MEMORY_ARCHITECTURE_CAPS *)query.pData = caps;
+        return S_OK;
+    }
+    case D3D12DDICAPS_TYPE_ARCHITECTURE_INFO: {
+        /* Lightning exposes an immediate command-stream renderer. Host Vulkan
+         * implementation details do not expose a deferred tile architecture. */
+        const D3D12DDI_ARCHITECTURE_INFO_DATA caps = {FALSE};
+        if (query.DataSize != sizeof(caps)) return E_INVALIDARG;
+        *(D3D12DDI_ARCHITECTURE_INFO_DATA *)query.pData = caps;
         return S_OK;
     }
     case D3D12DDICAPS_TYPE_SHADER: {
@@ -243,13 +313,16 @@ static HRESULT APIENTRY get_caps(D3D12DDI_HADAPTER adapter,
             return status;
         }
 
-        /* Future nonempty model publication must validate capacity and copy an
-         * actual translator-supported model list before reporting success. */
-        if (models != 0) {
-            return E_NOTIMPL;
+        if(models>1)return E_NOINTERFACE;
+        if(models && descriptor.pShaderModelsSupported){
+            if(capacity<models){*descriptor.pNumShaderModelsSupported=models;return DXGI_ERROR_MORE_DATA;}
+            const SIZE_T written_bytes=sizeof(D3D12DDI_SHADER_MODEL);
+            if(!disjoint_storage(descriptor.pShaderModelsSupported,written_bytes,query.pData,sizeof(descriptor)) ||
+                !disjoint_storage(descriptor.pShaderModelsSupported,written_bytes,args,sizeof(*args)) ||
+                !disjoint_storage(descriptor.pShaderModelsSupported,written_bytes,descriptor.pNumShaderModelsSupported,sizeof(UINT)))return E_INVALIDARG;
+            descriptor.pShaderModelsSupported[0]=D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011;
         }
-
-        *descriptor.pNumShaderModelsSupported = 0;
+        *descriptor.pNumShaderModelsSupported=models;
         return S_OK;
     }
     default:
@@ -274,6 +347,7 @@ static HRESULT APIENTRY fill_table(D3D12DDI_HADAPTER adapter,
     D3D12DDI_TABLE_TYPE type, void *table, SIZE_T bytes, UINT table_index,
     D3D12DDI_HRTTABLE runtime_table)
 {
+    trace_negotiation("FillDDITable", type);
     if (!adapter_live(adapter) || table == NULL || bytes == 0) {
         return E_INVALIDARG;
     }
@@ -284,11 +358,6 @@ static HRESULT APIENTRY fill_table(D3D12DDI_HADAPTER adapter,
     return ql_dx12_native_fill_r0(adapter, type, table, bytes, table_index, runtime_table);
 }
 
-static void APIENTRY destroy_device(D3D12DDI_HDEVICE device)
-{
-    ql_dx12_native_ddi_destroy_device(device);
-}
-
 /* Callers provide valid aligned, non-overlapping WDK argument/table storage.
  * Only the hAdapter output is cleared on argument failure. The immutable copied
  * callback/context serves the optional lazy backend query until close succeeds. */
@@ -297,7 +366,7 @@ static HRESULT open_adapter(D3D12DDIARG_OPENADAPTER *args, UINT native_r0)
     uintptr_t token, runtime;
     D3D12DDI_ADAPTERFUNCS functions = {
         private_device_size, create_device, close_adapter, supported_versions,
-        get_caps, optional_tables, fill_table, destroy_device
+        get_caps, optional_tables, fill_table, ql_dx12_native_ddi_destroy_runtime_device
     };
 
     if (args == NULL) {
@@ -338,6 +407,7 @@ static HRESULT open_adapter(D3D12DDIARG_OPENADAPTER *args, UINT native_r0)
 
 __declspec(dllexport) HRESULT APIENTRY OpenAdapter12(D3D12DDIARG_OPENADAPTER *args)
 {
+    trace_negotiation("OpenAdapter12", 0);
     return open_adapter(args, QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE);
 }
 
@@ -354,7 +424,8 @@ __declspec(dllexport) HRESULT APIENTRY QemuLightningInternalOpenNativeAdapterR0(
     if (version != QLDX12_R0_DISPATCH_VERSION && version != QLDX12_R0_WDDM_VERSION &&
         version != QLDX12_NATIVE_R0_SHARED_IMAGE_PROFILE &&
         version != QLDX12_NATIVE_R0_SHARED_RESOURCE_PROFILE &&
-        version != QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE) {
+        version != QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE &&
+        version != QLDX12_NATIVE_R0_SCHEDULED_PROFILE) {
         return E_NOINTERFACE;
     }
     return open_adapter(args, version);
@@ -434,6 +505,27 @@ __declspec(dllexport) HRESULT APIENTRY QemuLightningInternalReadBackendBuffer(  
 {
     return ql_dx12_resource_copy((uintptr_t)adapter.pDrvPrivate, token, offset, bytes, 0, data);
 }
+
+/* Owned native-backend diagnostics. These tokens do not create an OS resource
+ * or replace the public opened heap/resource callbacks. */
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalCreateNativeBackendBuffer(
+    D3D12DDI_HADAPTER adapter,UINT kind,UINT64 bytes,UINT properties,UINT pool,
+    QLDX12_BUFFER_RESULT *result,UINT *blob)
+{return ql_dx12_native_buffer_create((uintptr_t)adapter.pDrvPrivate,kind,bytes,properties,pool,result,blob);}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalNativeBufferSharedAllocation(
+    D3D12DDI_HADAPTER adapter,UINT64 token,QLDX12_BUFFER_SHARED_ALLOCATION *allocation)
+{return ql_dx12_native_buffer_shared_allocation((uintptr_t)adapter.pDrvPrivate,token,allocation);}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalImportNativeBackendBuffer(
+    D3D12DDI_HADAPTER adapter,UINT blob,const QLDX12_BUFFER_SHARED_ALLOCATION *allocation,
+    UINT properties,UINT pool,QLDX12_BUFFER_RESULT *result)
+{return ql_dx12_native_buffer_import((uintptr_t)adapter.pDrvPrivate,blob,allocation,properties,pool,result);}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalMapNativeBackendBuffer(
+    D3D12DDI_HADAPTER adapter,UINT64 token,void **pointer)
+{return ql_dx12_native_buffer_map((uintptr_t)adapter.pDrvPrivate,token,pointer);}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalUnmapNativeBackendBuffer(D3D12DDI_HADAPTER adapter,UINT64 token)
+{return ql_dx12_native_buffer_unmap((uintptr_t)adapter.pDrvPrivate,token);}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalDestroyNativeBackendBuffer(D3D12DDI_HADAPTER adapter,UINT64 token)
+{return ql_dx12_native_buffer_destroy((uintptr_t)adapter.pDrvPrivate,token);}
 
 /* Explicitly experimental partial native function bundle. Contains genuine WDK
  * device/allocator callback types, never a complete mandatory native core table.
@@ -607,7 +699,47 @@ __declspec(dllexport) HRESULT APIENTRY QemuLightningInternalQueryNativeCapabilit
         status = ql_dx12_native_selected_layer_output((uintptr_t)adapter.pDrvPrivate);
         if (FAILED(status)) return status;
         report.selected_vertex_layer = report.compiler_vertex_layer && status;
-    } else report.blockers |= QLDX12_NATIVE_MISSING_COMPILER;
+    } else {
+        report.blockers |= QLDX12_NATIVE_MISSING_COMPILER;
+        report.highest_native_pipeline_level=0;
+        report.public_runtime_ready=0;
+    }
     *output = report;
     return S_OK;
 }
+
+/* Owned image diagnostics share the production registry and cleanup path.
+ * They do not claim a public Windows resource or perform queue ownership handoff. */
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalQueryNativeBackendImage(
+    D3D12DDI_HADAPTER adapter,const QLDX12_NATIVE_IMAGE_REQUEST *request,UINT mips,
+    QLDX12_NATIVE_IMAGE_REQUIREMENTS *requirements)
+{return ql_dx12_native_image_query_mips((uintptr_t)adapter.pDrvPrivate,request,mips,requirements);}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalCreateNativeBackendImage(
+    D3D12DDI_HADAPTER adapter,const QLDX12_NATIVE_IMAGE_REQUEST *request,UINT mips,UINT64 bytes,
+    QLDX12_NATIVE_IMAGE_RESULT *result,UINT *blob)
+{return ql_dx12_native_image_create_mips((uintptr_t)adapter.pDrvPrivate,request,mips,bytes,result,blob);}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalCreatePlacedNativeBackendImage(
+    D3D12DDI_HADAPTER adapter,UINT64 heap,UINT64 offset,const QLDX12_NATIVE_IMAGE_REQUEST *request,UINT mips,
+    QLDX12_NATIVE_IMAGE_RESULT *result)
+{return ql_dx12_native_image_create_placed_mips((uintptr_t)adapter.pDrvPrivate,heap,offset,request,mips,result);}
+HRESULT ql_dx12_native_heap_buffer_create(uintptr_t,UINT,UINT64,UINT,UINT,QLDX12_BUFFER_RESULT*,UINT*);
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalCreateNativeBackendHeapBuffer(
+    D3D12DDI_HADAPTER adapter,UINT64 bytes,QLDX12_BUFFER_RESULT *result)
+{return ql_dx12_native_heap_buffer_create((uintptr_t)adapter.pDrvPrivate,QLDX12_BUFFER_DEFAULT,bytes,0,1,result,NULL);}
+
+HRESULT ql_dx12_native_image_initialize(uintptr_t,UINT64,QLDX12_NATIVE_TRANSFER_RESULT*);
+HRESULT ql_dx12_native_image_ready(uintptr_t,UINT64);
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalNativeImageReady(D3D12DDI_HADAPTER adapter,UINT64 image)
+{return ql_dx12_native_image_ready((uintptr_t)adapter.pDrvPrivate,image);}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalInitializeNativeBackendImage(
+    D3D12DDI_HADAPTER adapter,UINT64 image,QLDX12_NATIVE_TRANSFER_RESULT *result)
+{return ql_dx12_native_image_initialize((uintptr_t)adapter.pDrvPrivate,image,result);}
+
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalNativeImageSharedAllocation(
+    D3D12DDI_HADAPTER adapter,UINT64 token,QLDX12_NATIVE_IMAGE_SHARED_ALLOCATION *facts)
+{return ql_dx12_native_image_shared_allocation((uintptr_t)adapter.pDrvPrivate,token,facts);}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalImportNativeBackendImage(
+    D3D12DDI_HADAPTER adapter,UINT blob,const QLDX12_NATIVE_IMAGE_SHARED_ALLOCATION *facts,QLDX12_NATIVE_IMAGE_RESULT *result)
+{return ql_dx12_native_image_import((uintptr_t)adapter.pDrvPrivate,blob,facts,result);}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalDestroyNativeBackendImage(D3D12DDI_HADAPTER adapter,UINT64 token)
+{return ql_dx12_native_image_destroy((uintptr_t)adapter.pDrvPrivate,token);}

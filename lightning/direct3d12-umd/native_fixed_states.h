@@ -13,9 +13,9 @@
 /* Runtime storage is aligned/disjoint and genuine descriptors stay valid through
  * normalization. Typed states own copied normalized blend/raster/depth/input
  * payloads. Independent blend arrays validate all8 descriptors; replicated
- * blending consumes only target0. Unsupported alpha-to-coverage, logic and
- * dual-source state still refuses. Scalar private FixedPlan/BlendPlan entry
- * points remain frozen. Native construction retains all four states atomically
+ * blending consumes only target0. The paired internal FixedPlan carries original depth-bias values. Logic
+ * operations remain unsupported;public callback bundles and scalar BlendPlan
+ * entry points remain unchanged. Native construction retains all four states atomically
  * until Vulkan has baked them or destroyed failed local output; retirement while
  * borrowed stays busy. Original callback bundle and private cookie sizes stay
  * unchanged, with all array metadata owned by the selected Rust generation.
@@ -53,3 +53,6 @@ HRESULT ql_dx12_native_blend_targets_create(uintptr_t,uint64_t,uintptr_t,UINT,co
 
 SIZE_T ql_dx12_native_coverage_blend_size(uintptr_t,uint64_t,UINT,UINT,const UINT[8]);
 HRESULT ql_dx12_native_coverage_blend_create(uintptr_t,uint64_t,uintptr_t,UINT,UINT,const UINT[8],uint64_t *);
+
+unsigned char ql_dx12_native_raster_bias_supported(float clamp,float slope);
+HRESULT ql_dx12_native_rasterizer_create(uintptr_t,uint64_t,uintptr_t,UINT,INT,float,float,uint64_t*);

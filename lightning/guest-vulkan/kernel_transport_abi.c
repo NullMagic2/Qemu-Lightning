@@ -99,6 +99,9 @@ typedef struct FIXTURE_STATE {
     ULONG allocation_imports, allocation_releases, budget_queries;
     UINT64 budget_bytes, budget_used;
     BOOLEAN fail_allocation_release, fail_allocation_import;
+    BOOLEAN native_mode,native_never_complete,native_cpu_signal,native_fail_fence,native_fail_commands;
+    ULONG native_commands,native_fences,native_reads,native_sync_destroys;
+    UINT64 native_sync;
     KEVENT user_events[FIXTURE_USER_EVENTS];
     ULONG user_signals[FIXTURE_USER_EVENTS], user_references[FIXTURE_USER_EVENTS];
     POBJECT_TYPE event_type;
@@ -255,6 +258,21 @@ static NTSTATUS mock_delay(KPROCESSOR_MODE mode, BOOLEAN alertable, PLARGE_INTEG
 {
     CHECK(mode == KernelMode && !alertable && interval && interval->QuadPart < 0);
     fixture.delays++;
+    if(fixture.native_mode){
+        CHECK(!fixture.guard);
+        fixture.time+=(UINT64)-interval->QuadPart;
+        if(!fixture.native_cpu_signal){
+            /* A CPU signal on another user queue must be able to enter while
+             * the native worker waits for GPU completion. */
+            QLV_HEADER signal={0};signal.magic=(ULONG)QLV_MAGIC;signal.version=(USHORT)QLV_VERSION;
+            signal.operation=(USHORT)QLV_WRITE_SYNC;signal.context=fixture_context;
+            signal.resource=fixture_resource;signal.value=7;
+            DXGKARG_ESCAPE args={0};args.hDevice=(HANDLE)FIXTURE_DEVICE;
+            args.pPrivateDriverData=&signal;args.PrivateDriverDataSize=sizeof(signal);
+            CHECK(QlvKernelEscape(fixture.adapter,(void*)FIXTURE_DEVICE,&args)==STATUS_SUCCESS);
+            fixture.native_cpu_signal=TRUE;
+        }
+    }
     if (!fixture.never_reconnect)
         fixture.registers[QLV_MMIO_REG_STATUS / sizeof(ULONG)] = (ULONG)QLV_MMIO_IDLE;
     return STATUS_SUCCESS;
@@ -509,6 +527,33 @@ static void complete_response(void)
         fixture.host_closes++;
         if (fixture.fail_close)
             reply->status = (LONG)QLV_STATUS_TIMEOUT;
+    }
+    if(fixture.native_mode){
+        if(request->operation==QLV_CREATE_SYNC){
+            fixture.native_sync=UINT64_C(0x100001005);reply->resource=fixture.native_sync;
+        }
+        if(request->operation==QLV_SUBMIT){
+            CHECK(request->value==7);
+            const QLV_SYNC_POINT *points=(const void*)(request+1);
+            if(request->bytes){
+                ++fixture.native_commands;
+                if(fixture.native_fail_commands)reply->status=(LONG)QLV_STATUS_TIMEOUT;
+                CHECK(request->offset==64 && request->bytes==16);
+                for(UINT i=0;i<64;++i)CHECK(points[i].sync==fixture_resource && points[i].value==i);
+                const ULONG *words=(const void*)((const UCHAR*)points+64*sizeof(*points));
+                CHECK(words[0]==0x1234abcd && words[3]==0xfeed1357);
+            } else {
+                if(fixture.native_fail_fence)reply->status=(LONG)QLV_STATUS_TIMEOUT;
+                ++fixture.native_fences;CHECK(request->offset==1 && points->sync==fixture.native_sync && points->value==1);
+            }
+        }
+        if(request->operation==QLV_READ_SYNC && request->resource==fixture.native_sync){
+            ++fixture.native_reads;
+            reply->value=!fixture.native_never_complete && fixture.native_reads>=3 ? 1 : 0;
+            fixture.time+=fixture.native_never_complete ? UINT64_C(10000000) : 1000;
+        }
+        if(request->operation==QLV_DESTROY_SYNC && request->resource==fixture.native_sync)
+            ++fixture.native_sync_destroys;
     }
     if (fixture.malformed_reply)
         reply->version++;
@@ -1326,6 +1371,187 @@ static void replacement_retirement(void)
     fixture.host_aperture = 0;
 }
 
+static void native_queue_lifetime(void)
+{
+    void *adapter=create_adapter();
+    void *device=(void*)FIXTURE_DEVICE;
+    QLV_HEADER header=packet((USHORT)QLV_OPEN);
+    CHECK(invoke(adapter,device,&header)==STATUS_SUCCESS && fixture.references==1);
+    QLV_NATIVE_CONTEXT binding={QLV_NATIVE_CONTEXT_MAGIC,QLV_NATIVE_CONTEXT_VERSION,
+        sizeof(binding),header.context,UINT64_C(0x102030405)};
+    UINT64 first=0,second=0;
+    ULONG calls=fixture.host_calls;
+    CHECK(QlvKernelNativeQueueBind(adapter,&binding,&first)==STATUS_SUCCESS && first &&
+        fixture.references==2 && fixture.pool_count==2 && fixture.host_calls==calls);
+    QLV_KERNEL_NATIVE_QUEUE *queue=CONTAINING_RECORD(
+        ((QLV_KERNEL_ADAPTER*)adapter)->native_queues.Flink,QLV_KERNEL_NATIVE_QUEUE,link);
+    CHECK(queue->session==header.context && queue->generation==((QLV_KERNEL_ADAPTER*)adapter)->generation &&
+        queue->process==fixture.process && queue->queue_key==binding.queue_key);
+    CHECK(QlvKernelNativeQueueBind(adapter,&binding,&second)==STATUS_OBJECT_NAME_COLLISION &&
+        !second && fixture.references==2 && fixture.pool_count==2);
+    fixture.process=(PEPROCESS)&fixture.owner_b;
+    CHECK(QlvKernelNativeQueueBind(adapter,&binding,&second)==STATUS_ACCESS_DENIED && !second);
+    fixture.process=fixture.original_process;
+    ++binding.version;
+    CHECK(QlvKernelNativeQueueBind(adapter,&binding,&second)==STATUS_INVALID_PARAMETER && !second);
+    --binding.version;++binding.queue_key;
+    /* A closed/replaced Venus session cannot be rebound through a retained key. */
+    CHECK(QlvKernelDeviceClose(adapter,device)==STATUS_SUCCESS && fixture.references==1);
+    CHECK(QlvKernelNativeQueueBind(adapter,&binding,&second)==STATUS_ACCESS_DENIED && !second);
+    QlvKernelNativeQueueRelease(adapter,first);
+    CHECK(!fixture.references && fixture.pool_count==1);
+    QlvKernelNativeQueueRelease(adapter,first);
+    CHECK(!fixture.references && fixture.pool_count==1);
+    header=packet((USHORT)QLV_OPEN);
+    CHECK(invoke(adapter,device,&header)==STATUS_SUCCESS);
+    binding.session=header.context;
+    CHECK(QlvKernelNativeQueueBind(adapter,&binding,&second)==STATUS_SUCCESS && second>first);
+    QlvKernelDisableInterrupts(adapter);
+    CHECK(QlvKernelDestroy(adapter)==STATUS_SUCCESS && !fixture.references && !fixture.pool_count);
+    /* An old token must not retire any native queue of a replacement adapter. */
+    adapter=create_adapter();header=packet((USHORT)QLV_OPEN);
+    CHECK(invoke(adapter,device,&header)==STATUS_SUCCESS);binding.session=header.context;
+    UINT64 replacement=0;
+    CHECK(QlvKernelNativeQueueBind(adapter,&binding,&replacement)==STATUS_SUCCESS && replacement>second);
+    QlvKernelNativeQueueRelease(adapter,second);
+    CHECK(fixture.references==2 && fixture.pool_count==2);
+    ++((QLV_KERNEL_ADAPTER*)adapter)->generation;++binding.queue_key;
+    CHECK(QlvKernelNativeQueueBind(adapter,&binding,&second)==STATUS_DEVICE_REMOVED);
+    QlvKernelNativeQueueRelease(adapter,replacement);
+    CHECK(fixture.references==1 && fixture.pool_count==1);
+    CHECK(destroy_adapter(adapter)==STATUS_SUCCESS && !fixture.references && !fixture.pool_count);
+}
+
+static NTSTATUS native_invoke(void *adapter,void *device,void *data,UINT bytes)
+{
+    DXGKARG_ESCAPE args={0};args.hDevice=device;args.pPrivateDriverData=data;args.PrivateDriverDataSize=bytes;
+    return QlvKernelEscape(adapter,device,&args);
+}
+static void native_job_lifetime(void)
+{
+    void *adapter=create_adapter(),*device=(void*)FIXTURE_DEVICE;
+    QLV_HEADER header=packet((USHORT)QLV_OPEN);
+    CHECK(invoke(adapter,device,&header)==STATUS_SUCCESS);
+    QLV_NATIVE_CONTEXT binding={QLV_NATIVE_CONTEXT_MAGIC,QLV_NATIVE_CONTEXT_VERSION,
+        sizeof(binding),header.context,51};UINT64 queue=0;
+    CHECK(QlvKernelNativeQueueBind(adapter,&binding,&queue)==STATUS_SUCCESS);
+    struct {QLV_NATIVE_JOB_PACKET frame;QLV_SYNC_POINT points[64];ULONG commands[4];} request={0};
+    request.frame=(QLV_NATIVE_JOB_PACKET){QLV_NATIVE_JOB_MAGIC,QLV_NATIVE_JOB_VERSION,
+        QLV_NATIVE_JOB_STAGE,sizeof(request.frame),sizeof(request.commands),header.context,51,0,7,64,0};
+    for(UINT i=0;i<64;++i)request.points[i]=(QLV_SYNC_POINT){fixture_resource,i};
+    request.commands[0]=0x1234abcd;request.commands[3]=0xfeed1357;
+    ULONG calls=fixture.host_calls;
+    fixture.process=(PEPROCESS)&fixture.owner_b;
+    CHECK(native_invoke(adapter,device,&request,sizeof(request))==STATUS_ACCESS_DENIED && !request.frame.job);
+    fixture.process=fixture.original_process;
+    CHECK(native_invoke(adapter,(void*)FIXTURE_OTHER_DEVICE,&request,sizeof(request))==STATUS_ACCESS_DENIED && !request.frame.job);
+    CHECK(native_invoke(adapter,device,&request,sizeof(request))==STATUS_SUCCESS && request.frame.job);
+    CHECK(fixture.host_calls==calls && ((QLV_KERNEL_ADAPTER*)adapter)->native_job_count==1);
+    UINT64 token=request.frame.job;
+    /* The user packet is mutable; the KMD execution payload must not be. */
+    request.commands[0]=0xdeadbeef;request.points[63].value=999;
+    void *job=NULL;
+    CHECK(QlvKernelNativeJobClaim(adapter,queue+1,token,&job)==STATUS_DEVICE_REMOVED && !job);
+    CHECK(QlvKernelNativeJobClaim(adapter,queue,token,&job)==STATUS_SUCCESS && job);
+    CHECK(QlvKernelNativeQueueRelease(adapter,queue)==STATUS_DEVICE_BUSY &&
+        ((QLV_KERNEL_ADAPTER*)adapter)->native_claimed_count==1);
+    CHECK(QlvKernelNativeJobCancel(adapter,queue,token)==STATUS_DEVICE_BUSY &&
+        ((QLV_KERNEL_ADAPTER*)adapter)->native_claimed_count==1);
+    CHECK(QlvKernelNativeJobCancel(adapter,queue+1,token)==STATUS_ACCESS_DENIED);
+    CHECK(QlvKernelNativeJobRequeue(adapter,job)==STATUS_SUCCESS);
+    job=NULL;CHECK(QlvKernelNativeJobClaim(adapter,queue,token,&job)==STATUS_SUCCESS);
+    QLV_NATIVE_JOB_PACKET cancel_packet={QLV_NATIVE_JOB_MAGIC,QLV_NATIVE_JOB_VERSION,
+        QLV_NATIVE_JOB_CANCEL,sizeof(cancel_packet),0,header.context,51,token,0,0,0};
+    CHECK(native_invoke(adapter,device,&cancel_packet,sizeof(cancel_packet))==STATUS_NOT_FOUND);
+    fixture.native_mode=fixture.native_never_complete=TRUE;
+    CHECK(QlvKernelNativeJobRun(adapter,job)==STATUS_IO_TIMEOUT);
+    CHECK(fixture.native_commands==1 && fixture.native_fences==1 &&
+        !((QLV_KERNEL_NATIVE_JOB*)job)->complete && ((QLV_KERNEL_ADAPTER*)adapter)->native_claimed_count==1);
+    CHECK(QlvKernelNativeJobRetire(adapter,job)==STATUS_IO_TIMEOUT && !fixture.native_sync_destroys);
+    /* A caller cannot forge completion or destroy the kernel-owned sync. */
+    calls=fixture.host_calls;
+    QLV_HEADER mutate=packet((USHORT)QLV_WRITE_SYNC);mutate.resource=fixture.native_sync;mutate.value=99;
+    CHECK(invoke(adapter,device,&mutate)==STATUS_ACCESS_DENIED && fixture.host_calls==calls);
+    mutate=packet((USHORT)QLV_DESTROY_SYNC);mutate.resource=fixture.native_sync;
+    CHECK(invoke(adapter,device,&mutate)==STATUS_ACCESS_DENIED && fixture.host_calls==calls);
+    struct {QLV_HEADER h;QLV_SYNC_POINT point;} forged={0};forged.h=packet((USHORT)QLV_SUBMIT);
+    forged.h.offset=1;forged.h.payload_bytes=sizeof(forged.point);forged.point=(QLV_SYNC_POINT){fixture.native_sync,99};
+    CHECK(native_invoke(adapter,device,&forged,sizeof(forged))==STATUS_ACCESS_DENIED && fixture.host_calls==calls);
+    fixture.native_never_complete=FALSE;
+    CHECK(QlvKernelNativeJobRun(adapter,job)==STATUS_SUCCESS && ((QLV_KERNEL_NATIVE_JOB*)job)->complete);
+    CHECK(fixture.native_commands==1 && fixture.native_fences==1);
+    CHECK(QlvKernelNativeJobRetire(adapter,job)==STATUS_SUCCESS && fixture.native_sync_destroys==1 &&
+        !((QLV_KERNEL_ADAPTER*)adapter)->native_job_count && !((QLV_KERNEL_ADAPTER*)adapter)->native_claimed_count);
+    CHECK(fixture.native_cpu_signal);
+    /* Previously staged user points cannot predict and signal a subsequently
+     * allocated private completion counter on an unrelated GPU timeline. */
+    request.frame.job=0;request.points[0].sync=fixture.native_sync;
+    CHECK(native_invoke(adapter,device,&request,sizeof(request))==STATUS_SUCCESS);
+    job=NULL;CHECK(QlvKernelNativeJobClaim(adapter,queue,request.frame.job,&job)==STATUS_SUCCESS);
+    CHECK(QlvKernelNativeJobRun(adapter,job)==STATUS_ACCESS_DENIED &&
+        !((QLV_KERNEL_NATIVE_JOB*)job)->attempted && fixture.native_commands==1);
+    CHECK(QlvKernelNativeJobRetire(adapter,job)==STATUS_SUCCESS);
+    request.points[0].sync=fixture_resource;
+    fixture.native_mode=FALSE;
+    /* Unsubmitted jobs cancel exactly once and context release reclaims them. */
+    request.frame.job=0;
+    CHECK(native_invoke(adapter,device,&request,sizeof(request))==STATUS_SUCCESS);
+    cancel_packet.job=request.frame.job;
+    CHECK(native_invoke(adapter,device,&cancel_packet,sizeof(cancel_packet))==STATUS_SUCCESS);
+    CHECK(native_invoke(adapter,device,&cancel_packet,sizeof(cancel_packet))==STATUS_NOT_FOUND);
+    request.frame.job=0;
+    CHECK(native_invoke(adapter,device,&request,sizeof(request))==STATUS_SUCCESS);
+    /* Kernel cancellation runs in a system process after confirmed loss and
+     * remains independent of host progress. Repeated OS cancellation is safe. */
+    calls=fixture.host_calls;
+    mark_lost(adapter);fixture.process=(PEPROCESS)&fixture.owner_b;
+    CHECK(QlvKernelNativeJobCancel(adapter,queue,request.frame.job)==STATUS_SUCCESS);
+    CHECK(QlvKernelNativeJobCancel(adapter,queue,request.frame.job)==STATUS_SUCCESS &&
+        !((QLV_KERNEL_ADAPTER*)adapter)->native_job_count && fixture.host_calls==calls);
+    fixture.process=fixture.original_process;
+    CHECK(QlvKernelNativeQueueRelease(adapter,queue)==STATUS_SUCCESS);
+    CHECK(!((QLV_KERNEL_ADAPTER*)adapter)->native_job_count);
+    CHECK(destroy_adapter(adapter)==STATUS_SUCCESS && !fixture.references && !fixture.pool_count);
+}
+
+static void native_terminal_fence_retry(void)
+{
+    for(UINT failed_command=0;failed_command<2;++failed_command){
+        void *adapter=create_adapter(),*device=(void*)FIXTURE_DEVICE;
+        QLV_HEADER header=packet((USHORT)QLV_OPEN);
+        CHECK(invoke(adapter,device,&header)==STATUS_SUCCESS);
+        QLV_NATIVE_CONTEXT binding={QLV_NATIVE_CONTEXT_MAGIC,QLV_NATIVE_CONTEXT_VERSION,sizeof(binding),header.context,51};
+        UINT64 queue=0;CHECK(QlvKernelNativeQueueBind(adapter,&binding,&queue)==STATUS_SUCCESS);
+        struct {QLV_NATIVE_JOB_PACKET frame;QLV_SYNC_POINT points[64];ULONG commands[4];} request={0};
+        request.frame=(QLV_NATIVE_JOB_PACKET){QLV_NATIVE_JOB_MAGIC,QLV_NATIVE_JOB_VERSION,QLV_NATIVE_JOB_STAGE,sizeof(request.frame),sizeof(request.commands),header.context,51,0,7,64,0};
+        for(UINT i=0;i<64;++i)request.points[i]=(QLV_SYNC_POINT){fixture_resource,i};
+        request.commands[0]=0x1234abcd;request.commands[3]=0xfeed1357;
+        CHECK(native_invoke(adapter,device,&request,sizeof(request))==STATUS_SUCCESS);
+        void *job=NULL;CHECK(QlvKernelNativeJobClaim(adapter,queue,request.frame.job,&job)==STATUS_SUCCESS);
+        ULONG commands_before=fixture.native_commands,destroys_before=fixture.native_sync_destroys;
+        fixture.native_mode=TRUE;fixture.native_fail_fence=TRUE;fixture.native_fail_commands=failed_command!=0;
+        CHECK(QlvKernelNativeJobRun(adapter,job)==STATUS_DEVICE_REMOVED);
+        CHECK(((QLV_KERNEL_NATIVE_JOB*)job)->attempted && !((QLV_KERNEL_NATIVE_JOB*)job)->fence_sent && fixture.native_commands==commands_before+1);
+        CHECK(QlvKernelNativeJobRetire(adapter,job)==STATUS_DEVICE_REMOVED &&
+              ((QLV_KERNEL_ADAPTER*)adapter)->native_claimed_count==1 && fixture.native_sync_destroys==destroys_before && fixture.native_commands==commands_before+1);
+        ULONG calls=fixture.host_calls;++((QLV_KERNEL_ADAPTER*)adapter)->generation;
+        CHECK(QlvKernelNativeJobRetire(adapter,job)==STATUS_DEVICE_REMOVED && fixture.host_calls==calls);
+        --((QLV_KERNEL_ADAPTER*)adapter)->generation; /* restore only the fixture's artificial mismatch */
+        fixture.native_fail_fence=FALSE;fixture.native_never_complete=TRUE;
+        fixture.process=(PEPROCESS)&fixture.owner_b; /* cleanup runs outside the submitting process */
+        NTSTATUS retry=failed_command?QlvKernelNativeJobRun(adapter,job):QlvKernelNativeJobRetire(adapter,job);
+        CHECK(retry==STATUS_IO_TIMEOUT &&
+              ((QLV_KERNEL_NATIVE_JOB*)job)->fence_sent && !((QLV_KERNEL_NATIVE_JOB*)job)->complete && fixture.native_commands==commands_before+1);
+        ULONG fences=fixture.native_fences;fixture.native_never_complete=FALSE;
+        CHECK(QlvKernelNativeJobRetire(adapter,job)==STATUS_SUCCESS &&
+              !((QLV_KERNEL_ADAPTER*)adapter)->native_job_count && !((QLV_KERNEL_ADAPTER*)adapter)->native_claimed_count &&
+              fixture.native_commands==commands_before+1 && fixture.native_fences==fences && fixture.native_sync_destroys==destroys_before+1);
+        fixture.native_mode=FALSE;fixture.process=fixture.original_process;
+        CHECK(QlvKernelNativeQueueRelease(adapter,queue)==STATUS_SUCCESS);
+        CHECK(destroy_adapter(adapter)==STATUS_SUCCESS && !fixture.references && !fixture.pool_count);
+    }
+}
+
 int main(void)
 {
     void *adapter = create_adapter();
@@ -1440,6 +1666,9 @@ int main(void)
     fixture.fail_reset = FALSE;
     CHECK(QlvKernelDestroy(adapter) == STATUS_SUCCESS && !fixture.pool_count && !fixture.dma_count);
     fixture.async_irq = fixture.wait_timeout = FALSE;
+    native_queue_lifetime();
+    native_job_lifetime();
+    native_terminal_fence_retry();
     stage3_events();
     stage3_recovery();
     supervised_resume_loss();
@@ -1455,7 +1684,7 @@ int main(void)
     CHECK(try_create(&adapter) == STATUS_NOT_SUPPORTED && !adapter && !fixture.pool_count &&
           !fixture.dma_count);
     const char result[] =
-        "{\"kernel_transport_mock_abi_passed\":true,\"supervised_resume_loss\":true,\"immutable_snapshot\":true,\"process_"
+        "{\"native_immutable_jobs\":true,\"gpu_completion_order_model\":true,\"native_queue_bindings\":true,\"kernel_transport_mock_abi_passed\":true,\"supervised_resume_loss\":true,\"immutable_snapshot\":true,\"process_"
         "ownership\":true,\"map_rollback\":true,\"owner_process_unmap\":true,\"failed_dma_reset_"
         "retained_buffers\":true,\"failed_bar_unmap_retained_adapter\":true,\"duplicate_map_reuses_"
         "mdl\":true,\"failed_close_retains_owner\":true,\"malformed_reply_revokes_mappings\":true,"

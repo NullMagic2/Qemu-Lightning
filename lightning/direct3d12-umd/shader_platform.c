@@ -12,7 +12,7 @@
 extern int32_t ql_shader_admit_instruction(uint32_t operation, uint32_t observations);
 #include "shader_platform_internal.h"
 
-static int32_t inspect_desc(const struct vkd3d_shader_desc *desc,struct ql_shader_metadata *meta,int constants,bool pixel_math,bool pixel_flow,bool vertex_compare)
+static int32_t inspect_desc(const struct vkd3d_shader_desc *desc,struct ql_shader_metadata *meta,int constants,bool pixel_math,bool pixel_flow,bool integer_alu)
 {
     struct vkd3d_shader_version version;
     struct vkd3d_shader_instruction ins;
@@ -48,25 +48,31 @@ static int32_t inspect_desc(const struct vkd3d_shader_desc *desc,struct ql_shade
         for (i = 0; i < ins.src_count; ++i) {
             if (ins.src[i].reg.data_type == VKD3D_DATA_DOUBLE ||
                 (!constants && ins.src[i].reg.type == VKD3DSPR_CONSTBUFFER) ||
-                (ins.src[i].reg.type == VKD3DSPR_RESOURCE && !((constants>=2 && ins.handler_idx==VKD3DSIH_LD_RAW && i==1) || (constants==4 && ins.handler_idx==VKD3DSIH_LD_STRUCTURED && i==2))) ||
-                ins.src[i].reg.type == VKD3DSPR_SAMPLER || ins.src[i].reg.type == VKD3DSPR_UAV)
+                (ins.src[i].reg.type == VKD3DSPR_RESOURCE && !((constants>=2 && ins.handler_idx==VKD3DSIH_LD_RAW && i==1) || (constants>=4 && ins.handler_idx==VKD3DSIH_LD_STRUCTURED && i==2) ||
+                    (constants==5 && i==1 && (ins.handler_idx==VKD3DSIH_RESINFO || ins.handler_idx==VKD3DSIH_LD || ins.handler_idx==VKD3DSIH_SAMPLE || ins.handler_idx==VKD3DSIH_SAMPLE_LOD || ins.handler_idx==VKD3DSIH_SAMPLE_B || ins.handler_idx==VKD3DSIH_SAMPLE_GRAD || ins.handler_idx==VKD3DSIH_LOD)))) ||
+                (ins.src[i].reg.type == VKD3DSPR_SAMPLER && !(constants==5 && i==2 &&
+                    (ins.handler_idx==VKD3DSIH_SAMPLE || ins.handler_idx==VKD3DSIH_SAMPLE_LOD || ins.handler_idx==VKD3DSIH_SAMPLE_B || ins.handler_idx==VKD3DSIH_SAMPLE_GRAD || ins.handler_idx==VKD3DSIH_LOD))) ||
+                ins.src[i].reg.type == VKD3DSPR_UAV)
                 observations = QL_SHADER_OBSERVATION_RESOURCE_OR_DOUBLE;
         }
 
         for (i = 0; i < ins.dst_count; ++i) {
             const enum vkd3d_shader_register_type kind=ins.dst[i].reg.type;
             const bool store=kind==VKD3DSPR_UAV && i==0 && ((constants>=3 && ins.handler_idx==VKD3DSIH_STORE_RAW) || (constants==4 && ins.handler_idx==VKD3DSIH_STORE_STRUCTURED));
-            if (ins.dst[i].reg.data_type == VKD3D_DATA_DOUBLE || (!store && kind!=VKD3DSPR_TEMP && kind!=VKD3DSPR_OUTPUT && kind!=VKD3DSPR_COLOROUT))
+            if (ins.dst[i].reg.data_type == VKD3D_DATA_DOUBLE || (!store && kind!=VKD3DSPR_TEMP && kind!=VKD3DSPR_OUTPUT && kind!=VKD3DSPR_COLOROUT
+                && !(constants==5 && ins.handler_idx==VKD3DSIH_DCL && kind==VKD3DSPR_RESOURCE)))
                 observations = QL_SHADER_OBSERVATION_RESOURCE_OR_DOUBLE;
         }
 
-        if (!((constants && ins.handler_idx==VKD3DSIH_DCL_CONSTANT_BUFFER && !observations) ||
+        if (!((constants==5 && !observations && (ins.handler_idx==VKD3DSIH_DCL ||
+                ins.handler_idx==VKD3DSIH_DCL_SAMPLER || ins.handler_idx==VKD3DSIH_RESINFO || ins.handler_idx==VKD3DSIH_LD || ins.handler_idx==VKD3DSIH_SAMPLE || ins.handler_idx==VKD3DSIH_SAMPLE_LOD || ins.handler_idx==VKD3DSIH_SAMPLE_B || ins.handler_idx==VKD3DSIH_SAMPLE_GRAD || ins.handler_idx==VKD3DSIH_LOD)) ||
+              (constants && ins.handler_idx==VKD3DSIH_DCL_CONSTANT_BUFFER && !observations) ||
               (constants>=2 && !observations && (ins.handler_idx==VKD3DSIH_DCL_RESOURCE_RAW || ins.handler_idx==VKD3DSIH_LD_RAW)) ||
               (constants>=3 && !observations && (ins.handler_idx==VKD3DSIH_DCL_UAV_RAW || ins.handler_idx==VKD3DSIH_STORE_RAW)) ||
-              (constants==4 && !observations && (ins.handler_idx==VKD3DSIH_DCL_RESOURCE_STRUCTURED || ins.handler_idx==VKD3DSIH_DCL_UAV_STRUCTURED || ins.handler_idx==VKD3DSIH_LD_STRUCTURED || ins.handler_idx==VKD3DSIH_STORE_STRUCTURED))) && !ql_shader_admit_instruction(ins.handler_idx, observations)
+              (constants>=4 && !observations && (ins.handler_idx==VKD3DSIH_DCL_RESOURCE_STRUCTURED || ins.handler_idx==VKD3DSIH_DCL_UAV_STRUCTURED || ins.handler_idx==VKD3DSIH_LD_STRUCTURED || ins.handler_idx==VKD3DSIH_STORE_STRUCTURED))) && !ql_shader_admit_instruction(ins.handler_idx, observations)
             && !(pixel_math && ql_shader_native_pixel_math_operation(ins.handler_idx, observations))
-            && !(vertex_compare && ql_shader_native_vertex_compare_operation(ins.handler_idx,observations))
-            && !(pixel_flow && !observations && (ins.handler_idx==VKD3DSIH_IF || ins.handler_idx==VKD3DSIH_ELSE || ins.handler_idx==VKD3DSIH_ENDIF))) {
+            && !(integer_alu && ql_shader_native_integer_operation(ins.handler_idx,observations))
+            && !(pixel_flow && !observations && (ins.handler_idx==VKD3DSIH_IF || ins.handler_idx==VKD3DSIH_ELSE || ins.handler_idx==VKD3DSIH_ENDIF || ins.handler_idx==VKD3DSIH_DISCARD))) {
             meta->restricted = 1;
         }
     }
@@ -142,6 +148,9 @@ int32_t ql_shader_inspect_desc_structured(const struct vkd3d_shader_desc *desc,s
 
 int32_t ql_shader_inspect_desc_pixel_math(const struct vkd3d_shader_desc *desc,struct ql_shader_metadata *meta){return inspect_desc(desc,meta,4,true,false,false);}
 
-int32_t ql_shader_inspect_desc_pixel_flow(const struct vkd3d_shader_desc *desc,struct ql_shader_metadata *meta){return inspect_desc(desc,meta,4,true,true,false);}
+int32_t ql_shader_inspect_desc_pixel_flow(const struct vkd3d_shader_desc *desc,struct ql_shader_metadata *meta){return inspect_desc(desc,meta,4,true,true,true);}
 
 int32_t ql_shader_inspect_desc_vertex_flow(const struct vkd3d_shader_desc *desc,struct ql_shader_metadata *meta){int32_t status=inspect_desc(desc,meta,4,true,true,true);if(status>=0 && meta->stage!=QL_SHADER_STAGE_VERTEX)meta->restricted=1;return status;}
+
+int32_t ql_shader_inspect_desc_sampled(const struct vkd3d_shader_desc *desc,struct ql_shader_metadata *meta)
+{return inspect_desc(desc,meta,5,true,true,true);}

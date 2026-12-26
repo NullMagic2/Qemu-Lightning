@@ -560,6 +560,21 @@ bool qemu_console_has_gl(QemuConsole *con)
     return con->gl != NULL;
 }
 
+bool qemu_console_has_dmabuf(QemuConsole *con)
+{
+    DisplayChangeListener *dcl;
+
+    if (!con || !con->ds) {
+        return false;
+    }
+    QLIST_FOREACH(dcl, &con->ds->listeners, next) {
+        if (dcl->con == con && displaychangelistener_has_dmabuf(dcl)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool displaychangelistener_has_dmabuf(DisplayChangeListener *dcl)
 {
     if (dcl->ops->dpy_has_dmabuf) {
@@ -1512,7 +1527,7 @@ void qemu_console_gl_update(QemuConsole *con,
     DisplayState *s = con->ds;
     DisplayChangeListener *dcl;
 
-    assert(con->gl);
+    assert(con->gl || qemu_console_has_dmabuf(con));
 
     qemu_console_hw_gl_block(con, true);
     QLIST_FOREACH(dcl, &s->listeners, next) {
@@ -1633,7 +1648,7 @@ void qemu_graphic_console_close(QemuConsole *con)
     qemu_graphic_console_set_hwops(con, &unused_ops, NULL);
     timer_del(con->ui_timer);
 
-    if (con->gl) {
+    if (con->gl || qemu_console_has_dmabuf(con)) {
         qemu_console_gl_scanout_disable(con);
     }
     surface = qemu_create_placeholder_surface(width, height, unplugged);

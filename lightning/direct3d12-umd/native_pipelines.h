@@ -39,3 +39,15 @@ HRESULT ql_dx12_native_compute_pipeline_create_owned(uintptr_t device, uint64_t 
     uintptr_t storage, UINT node_mask, UINT graphics_state, uint64_t *output);
 HRESULT ql_dx12_native_compute_pipeline_retire(uintptr_t device, uint64_t device_cookie,
     uintptr_t storage, uint64_t cookie);
+
+HRESULT ql_dx12_native_pipeline_comment(uintptr_t,uint64_t,uintptr_t,uint64_t,WCHAR*,SIZE_T*);
+/* Pointer-free state component;roots,compiled stages and cache envelopes remain
+ * separate. Shader order is VS,HS,DS,GS,PS,CS. Existing bundle ABI is unchanged. */
+HRESULT ql_dx12_native_pipeline_recipe_write(uintptr_t,uint64_t,uintptr_t,uint64_t,void*,SIZE_T*);
+HRESULT ql_dx12_native_pipeline_recipe_restore(uintptr_t,uint64_t,uintptr_t,uint64_t,uintptr_t,const void*,SIZE_T,const uintptr_t[6],const uint64_t[6],uint64_t*);
+
+/* Full native PSO serialization used by the genuine R0 callbacks. */
+HRESULT ql_dx12_native_pipeline_blob_export(uintptr_t,uint64_t,uintptr_t,uint64_t,const void**,SIZE_T*);
+HRESULT ql_dx12_native_pipeline_blob_import(uintptr_t,uint64_t,uintptr_t,const void*,SIZE_T,uint64_t*);
+SIZE_T ql_dx12_native_pipeline_blob_size(uintptr_t,uint64_t,const void*,SIZE_T);
+HRESULT ql_dx12_native_pipeline_blob_destroy(uintptr_t,uint64_t,uintptr_t,SIZE_T);

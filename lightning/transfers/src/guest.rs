@@ -1,38 +1,40 @@
 //! Module: lightning.transfers.guest
-//! Purpose: Receive host files and accept Windows Explorer drops to send back.
+//! Purpose: Synchronize transfers and clipboard events in the signed-in Windows session.
 //! Created: 2026-10-08
 //! Architecture: User-mode Rust helper, no kernel driver or elevation required.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#[cfg(any(windows, test))]
+mod app_capture;
 #[cfg(windows)]
 mod apps_guest;
 #[cfg(windows)]
-mod apps_wire;
+use lightning_protocol::apps_wire;
 mod bulk_cli;
 #[cfg(windows)]
 mod capture_worker;
 #[cfg(windows)]
 mod clipboard_guest;
+#[cfg(any(windows, test))]
+mod desktop_drop;
 #[cfg(windows)]
-mod clipboard_html;
+use lightning_protocol::html as clipboard_html;
 #[cfg(windows)]
 mod clipboard_image;
 #[cfg(windows)]
-mod clipboard_photo_file;
-#[cfg(windows)]
 mod ole_drag;
+mod win32;
+use lightning_protocol::wire;
 #[cfg(windows)]
-mod windows_support;
-mod wire;
+use std::thread;
 use std::{
     fs::{self, File},
     io::{self},
     net::TcpStream,
     path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
     time::Duration,
 };
 
+#[cfg(windows)]
 const POLL_SECONDS: u64 = 2;
 
 #[derive(Clone)]
@@ -61,7 +63,7 @@ impl Client {
     }
     fn receive(&self) -> io::Result<usize> {
         #[cfg(windows)]
-        let _bridge_receiver = windows_support::receive_guard(&self.address)?;
+        let _bridge_receiver = win32::process::receive_guard(&self.address)?;
         let _receive = self
             .receive_lock
             .lock()
@@ -84,7 +86,7 @@ impl Client {
         }
         for (id, name, size) in &pending {
             wire::filename(name)?;
-            if id.len() != wire::TOKEN_BYTES || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            if !wire::valid_token_id(id) {
                 return Err(wire::fail("Invalid file identity"));
             }
             let directory = self.downloads.join(id);
@@ -115,8 +117,50 @@ impl Client {
         }
         Ok(pending.len())
     }
-    fn send(&self, path: &Path) -> io::Result<()> {
-        self.send_bytes(path).map(|_| ())
+    #[cfg(windows)]
+    fn receive_drop(&self, ids: &[String]) -> io::Result<()> {
+        let _bridge_receiver = win32::process::receive_guard(&self.address)?;
+        let receive = self
+            .receive_lock
+            .lock()
+            .map_err(|_| wire::fail("Download worker unavailable"))?;
+        for id in ids {
+            if !wire::valid_token_id(id) {
+                return Err(wire::fail("Invalid file identity"));
+            }
+            let destination = self.downloads.join(id);
+            if !destination.exists() {
+                let mut stream = self.connect(wire::GET_TREE)?;
+                wire::text_write(&mut stream, id)?;
+                if wire::check_status(&mut stream).is_err() {
+                    drop(receive);
+                    return self.receive().map(|_| ());
+                }
+                fs::create_dir_all(&self.downloads)?;
+                let staging = self.downloads.join(format!(".partial-{id}"));
+                let _ = fs::remove_dir_all(&staging);
+                fs::create_dir_all(&staging)?;
+                let staged = wire::read_tree(
+                    &mut stream,
+                    &staging,
+                    wire::MAX_CLIPBOARD_FILES,
+                    wire::MAX_FILE_BYTES,
+                    |_| Ok(()),
+                );
+                if let Err(error) = staged {
+                    let _ = fs::remove_dir_all(&staging);
+                    return Err(error);
+                }
+                if let Err(error) = fs::rename(&staging, &destination) {
+                    let _ = fs::remove_dir_all(&staging);
+                    return Err(error);
+                }
+            }
+            let mut ack = self.connect(wire::ACK)?;
+            wire::text_write(&mut ack, id)?;
+            wire::check_status(&mut ack)?;
+        }
+        Ok(())
     }
     fn send_bytes(&self, path: &Path) -> io::Result<u64> {
         let name = path
@@ -171,11 +215,7 @@ fn configured_client(configuration: &Path, downloads: PathBuf) -> io::Result<Cli
         .parse()
         .map_err(|_| wire::fail("Transfer address must be numeric with a port"))?;
 
-    if endpoint.port() == 0
-        || token.len() != wire::TOKEN_BYTES
-        || !token.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || lines.any(|line| !line.is_empty())
-    {
+    if endpoint.port() == 0 || !wire::valid_token_id(&token) || lines.any(|line| !line.is_empty()) {
         return Err(wire::fail("Invalid host transfer configuration"));
     }
     fs::create_dir_all(&downloads)?;
@@ -187,6 +227,7 @@ fn configured_client(configuration: &Path, downloads: PathBuf) -> io::Result<Cli
     })
 }
 
+#[cfg(windows)]
 fn client() -> io::Result<Client> {
     let executable = std::env::current_exe()?;
     let configuration = executable
@@ -203,350 +244,118 @@ fn client() -> io::Result<Client> {
 
 #[cfg(windows)]
 mod window {
+    use super::win32::{window as w32, Hwnd};
     use super::*;
-    use std::{ffi::c_void, ptr};
-    type Handle = *mut c_void;
-    const WM_DESTROY: u32 = 2;
-    const WM_COMMAND: u32 = 0x111;
-    const WM_TIMER: u32 = 0x113;
-    const WM_DROPFILES: u32 = 0x233;
+    use std::sync::atomic::Ordering;
+
     pub(super) const WM_CLIPBOARD_OP: u32 = 0x8001;
-    const GWLP_USERDATA: i32 = -21;
-    const WS_OVERLAPPEDWINDOW: u32 = 0x00cf0000;
-    const WS_CHILD: u32 = 0x40000000;
-    const WS_VISIBLE: u32 = 0x10000000;
-    const CW_USEDEFAULT: i32 = i32::MIN;
-    const SW_SHOW: i32 = 5;
-    const COLOR_WINDOW: usize = 5;
-    const IDC_ARROW: usize = 32512;
-    const ALL_FILES: u32 = u32::MAX;
-    const OPEN_DOWNLOADS: usize = 1;
-    const APP_SHARING: usize = 2;
+    pub(super) const WM_DRAG_STATE: u32 = 0x8002;
     const TIMER_ID: usize = 1;
     const TIMER_MS: u32 = 50;
-    #[repr(C)]
-    struct WindowClass {
-        style: u32,
-        procedure: Option<unsafe extern "system" fn(Handle, u32, usize, isize) -> isize>,
-        class_extra: i32,
-        window_extra: i32,
-        instance: Handle,
-        icon: Handle,
-        cursor: Handle,
-        background: Handle,
-        menu: *const u16,
-        name: *const u16,
-    }
-    #[repr(C)]
-    struct Point {
-        x: i32,
-        y: i32,
-    }
-    #[repr(C)]
-    pub(super) struct Message {
-        window: Handle,
-        message: u32,
-        wparam: usize,
-        lparam: isize,
-        time: u32,
-        point: Point,
-        private: u32,
-    }
-    #[link(name = "user32")]
-    extern "system" {
-        fn RegisterClassW(class: *const WindowClass) -> u16;
-        fn CreateWindowExW(
-            ex: u32,
-            class: *const u16,
-            title: *const u16,
-            style: u32,
-            x: i32,
-            y: i32,
-            width: i32,
-            height: i32,
-            parent: Handle,
-            menu: Handle,
-            instance: Handle,
-            param: Handle,
-        ) -> Handle;
-        fn DefWindowProcW(window: Handle, message: u32, wparam: usize, lparam: isize) -> isize;
-        fn ShowWindow(window: Handle, command: i32) -> i32;
-        fn GetMessageW(message: *mut Message, window: Handle, min: u32, max: u32) -> i32;
-        fn TranslateMessage(message: *const Message) -> i32;
-        fn DispatchMessageW(message: *const Message) -> isize;
-        fn PostQuitMessage(code: i32);
-        fn SetWindowLongPtrW(window: Handle, index: i32, value: isize) -> isize;
-        fn GetWindowLongPtrW(window: Handle, index: i32) -> isize;
-        fn SetWindowTextW(window: Handle, text: *const u16) -> i32;
-        fn SetTimer(window: Handle, id: usize, milliseconds: u32, callback: Handle) -> usize;
-        fn LoadCursorW(instance: Handle, name: *const u16) -> Handle;
-        fn MessageBoxW(window: Handle, text: *const u16, title: *const u16, flags: u32) -> i32;
-    }
-    #[link(name = "shell32")]
-    extern "system" {
-        fn DragAcceptFiles(window: Handle, accept: i32);
-        fn DragQueryFileW(drop: Handle, index: u32, path: *mut u16, length: u32) -> u32;
-        fn DragFinish(drop: Handle);
-        fn ShellExecuteW(
-            window: Handle,
-            operation: *const u16,
-            file: *const u16,
-            parameters: *const u16,
-            directory: *const u16,
-            show: i32,
-        ) -> Handle;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetModuleHandleW(name: *const u16) -> Handle;
-    }
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(Some(0)).collect()
-    }
+
     struct State {
         clipboard: super::clipboard_guest::Sync,
         drag: super::ole_drag::Desktop,
-        send: mpsc::Sender<PathBuf>,
-        status: mpsc::Receiver<String>,
-        downloads: PathBuf,
-        label: Handle,
         sharing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
-    // Windows invokes this callback on its UI thread. The boxed State is installed
-    // before showing the window and is released exactly once at WM_DESTROY.
-    unsafe extern "system" fn procedure(
-        window: Handle,
-        message: u32,
-        wparam: usize,
-        lparam: isize,
-    ) -> isize {
-        let pointer = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut State;
+    impl w32::WindowHandler for State {
+        fn on_clipboard_update(&mut self) {
+            self.clipboard.notify_change();
+        }
 
-        match message {
-            WM_DROPFILES if !pointer.is_null() => {
-                let drop = wparam as Handle;
-                let count = DragQueryFileW(drop, ALL_FILES, ptr::null_mut(), 0);
+        fn on_timer(&mut self, _timer_id: usize) {
+            self.drag.tick();
+        }
 
-                for index in 0..count {
-                    let size = DragQueryFileW(drop, index, ptr::null_mut(), 0);
-                    let mut path = vec![0u16; size as usize + 1];
-                    DragQueryFileW(drop, index, path.as_mut_ptr(), path.len() as u32);
-                    if let Ok(path) = String::from_utf16(&path[..size as usize]) {
-                        let _ = (*pointer).send.send(PathBuf::from(path));
-                    }
-                }
-                DragFinish(drop);
-                0
+        fn on_custom_message(
+            &mut self,
+            window: Hwnd,
+            message: u32,
+            _wparam: usize,
+            _lparam: isize,
+        ) -> bool {
+            if message == WM_DRAG_STATE {
+                // The message only wakes the STA. All state comes from the
+                // authenticated worker queue, never from message parameters.
+                self.on_timer(TIMER_ID);
+                true
+            } else if message == WM_CLIPBOARD_OP {
+                self.clipboard.handle_message(window);
+                true
+            } else {
+                false
             }
-            WM_CLIPBOARD_OP if !pointer.is_null() => {
-                (*pointer).clipboard.handle_message(window);
-                0
-            }
-            WM_TIMER if !pointer.is_null() => {
-                (*pointer).drag.tick();
-                while let Ok(status) = (*pointer).status.try_recv() {
-                    SetWindowTextW((*pointer).label, wide(&status).as_ptr());
-                }
-                0
-            }
-            WM_COMMAND if wparam == APP_SHARING && !pointer.is_null() => {
-                use std::sync::atomic::Ordering;
-                let enabled = !(*pointer).sharing.load(Ordering::Acquire);
-                (*pointer).sharing.store(enabled, Ordering::Release);
-                if !enabled {
-                    super::apps_guest::release_input();
-                }
-                SetWindowTextW(
-                    lparam as Handle,
-                    wide(if enabled {
-                        "Stop application sharing"
-                    } else {
-                        "Enable application sharing"
-                    })
-                    .as_ptr(),
-                );
-                0
-            }
-            WM_COMMAND if wparam == OPEN_DOWNLOADS && !pointer.is_null() => {
-                ShellExecuteW(
-                    window,
-                    wide("open").as_ptr(),
-                    wide(&(*pointer).downloads.to_string_lossy()).as_ptr(),
-                    ptr::null(),
-                    ptr::null(),
-                    SW_SHOW,
-                );
-                0
-            }
-            WM_DESTROY => {
-                if !pointer.is_null() {
-                    (*pointer)
-                        .sharing
-                        .store(false, std::sync::atomic::Ordering::Release);
-                }
-                super::apps_guest::release_input();
-                if !pointer.is_null() {
-                    SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-                    drop(Box::from_raw(pointer));
-                }
-                PostQuitMessage(0);
-                0
-            }
-            _ => DefWindowProcW(window, message, wparam, lparam),
+        }
+
+        fn on_destroy(&mut self, window: Hwnd) {
+            w32::remove_clipboard_format_listener(window);
+            self.sharing.store(false, Ordering::Release);
+            super::apps_guest::release_input();
         }
     }
 
-    pub fn show(client: Client) -> io::Result<()> {
-        let drag = super::ole_drag::Desktop::open(client.clone())?;
-        let (send, files) = mpsc::channel::<PathBuf>();
-        let (updates, status) = mpsc::channel();
-        let downloads = client.downloads.clone();
-        let sharing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Keep a nonvisual top-level HWND for clipboard ownership, notifications
+    // and setup's existing FindWindow / WM_CLOSE update handshake. A message-
+    // only HWND would break upgrades from older installers.
+    fn event_target() -> io::Result<Hwnd> {
+        const CLASS: &str = "QemuTransferWindow";
+        w32::register_class::<State>(CLASS, false)?;
+        w32::create_window(
+            w32::WS_EX_TOOLWINDOW | w32::WS_EX_NOACTIVATE,
+            CLASS,
+            "",
+            w32::WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            Hwnd::NULL,
+            0,
+        )
+    }
+
+    pub fn run(client: Client) -> io::Result<()> {
+        w32::set_thread_dpi_aware_per_monitor_v2();
+        let hwnd = event_target()?;
+        let drag = super::ole_drag::Desktop::open(client.clone(), hwnd)?;
+        let sharing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         super::apps_guest::start(client.clone(), sharing.clone());
-        let clipboard_client = client.clone();
-        thread::spawn(move || loop {
-            while let Ok(path) = files.try_recv() {
-                let message = match client.send(&path) {
-                    Ok(()) => format!("Sent: {}", path.display()),
-                    Err(error) => format!("Send failed: {error}"),
-                };
-
-                if updates.send(message).is_err() {
-                    return;
-                }
-            }
-            let message = match client.receive() {
-                Ok(0) => "Connected. Drop files here to send them to your host.".into(),
-                Ok(count) => format!("Received {count} file(s). Open received files to find them."),
-                Err(error) => format!("Waiting for the Qemu manager: {error}"),
-            };
-
-            if updates.send(message).is_err() {
-                return;
-            }
-            thread::sleep(Duration::from_secs(POLL_SECONDS));
+        let state = Box::new(State {
+            clipboard: super::clipboard_guest::Sync::start(client.clone(), hwnd),
+            drag,
+            sharing,
         });
-        // All Win32 pointers reference live UTF-16 buffers for the duration of each call.
-        unsafe {
-            let instance = GetModuleHandleW(ptr::null());
-            let name = wide("QemuTransferWindow");
-            let class = WindowClass {
-                style: 0,
-                procedure: Some(procedure),
-                class_extra: 0,
-                window_extra: 0,
-                instance,
-                icon: ptr::null_mut(),
-                cursor: LoadCursorW(ptr::null_mut(), IDC_ARROW as *const u16),
-                background: (COLOR_WINDOW + 1) as Handle,
-                menu: ptr::null(),
-                name: name.as_ptr(),
-            };
-
-            if RegisterClassW(&class) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let window = CreateWindowExW(
-                0,
-                name.as_ptr(),
-                wide("Qemu - Guest tools").as_ptr(),
-                WS_OVERLAPPEDWINDOW,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                660,
-                340,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                instance,
-                ptr::null_mut(),
-            );
-
-            if window.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            CreateWindowExW(0,wide("STATIC").as_ptr(),wide("Drag files from Explorer across the VM screen edge to Ubuntu.\r\nFiles dropped into the VM go to the Windows drop target and Downloads\\Qemu.\r\nKeep this helper and the host manager open. Maximum file size: 8 GiB.").as_ptr(),WS_CHILD|WS_VISIBLE,24,20,600,85,window,ptr::null_mut(),instance,ptr::null_mut());
-            let label = CreateWindowExW(
-                0,
-                wide("STATIC").as_ptr(),
-                wide("Connecting...").as_ptr(),
-                WS_CHILD | WS_VISIBLE,
-                24,
-                115,
-                600,
-                48,
-                window,
-                ptr::null_mut(),
-                instance,
-                ptr::null_mut(),
-            );
-            CreateWindowExW(
-                0,
-                wide("BUTTON").as_ptr(),
-                wide("Open received files").as_ptr(),
-                WS_CHILD | WS_VISIBLE,
-                24,
-                176,
-                200,
-                32,
-                window,
-                OPEN_DOWNLOADS as Handle,
-                instance,
-                ptr::null_mut(),
-            );
-            CreateWindowExW(
-                0,
-                wide("BUTTON").as_ptr(),
-                wide("Enable application sharing").as_ptr(),
-                WS_CHILD | WS_VISIBLE,
-                240,
-                176,
-                300,
-                32,
-                window,
-                APP_SHARING as Handle,
-                instance,
-                ptr::null_mut(),
-            );
-            CreateWindowExW(0, wide("STATIC").as_ptr(), wide("Application sharing is off until you enable it here. Choose each app in Qemu on the host.").as_ptr(), WS_CHILD|WS_VISIBLE,24,224,600,48,window,ptr::null_mut(),instance,ptr::null_mut());
-            let state = Box::new(State {
-                clipboard: super::clipboard_guest::Sync::start(clipboard_client, window),
-                drag,
-                sharing,
-                send,
-                status,
-                downloads,
-                label,
-            });
-            SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(state) as isize);
-            DragAcceptFiles(window, 1);
-            SetTimer(window, TIMER_ID, TIMER_MS, ptr::null_mut());
-            if !std::env::args().any(|argument| argument == "--background") {
-                ShowWindow(window, SW_SHOW);
-            }
-            let mut message = std::mem::zeroed();
-
+        w32::attach_handler(hwnd, state);
+        w32::add_clipboard_format_listener(hwnd)?;
+        w32::set_timer(hwnd, TIMER_ID, TIMER_MS)?;
+        thread::spawn(move || {
+            let mut last_error = None;
             loop {
-                let result = GetMessageW(&mut message, ptr::null_mut(), 0, 0);
-
-                if result <= 0 {
-                    break;
+                let error = client.receive().err().map(|e| e.kind());
+                if error != last_error {
+                    if let Some(kind) = error {
+                        super::ole_drag::log_drag(&format!("receive failed: {kind:?}"));
+                    }
+                    last_error = error;
                 }
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
+                thread::sleep(Duration::from_secs(POLL_SECONDS));
             }
-        }
+        });
+        // Setup checks the owning PID and this readiness marker before cleanup.
+        w32::set_window_text(hwnd, "QemuTransfersReady");
+        w32::run_message_loop();
         Ok(())
     }
-    pub fn error(text: &str) {
-        unsafe {
-            MessageBoxW(
-                ptr::null_mut(),
-                wide(text).as_ptr(),
-                wide("Qemu Guest Tools").as_ptr(),
-                0,
-            );
-        }
+
+    #[test]
+    fn event_target_is_invisible_but_discoverable_by_setup() {
+        let hwnd = event_target().unwrap();
+        assert!(!w32::is_window_visible(hwnd));
+        assert!(w32::window_text(hwnd).unwrap_or_default().is_empty());
+        assert_eq!(w32::find_window("QemuTransferWindow"), Some(hwnd));
+        w32::post_message(hwnd, w32::WM_CLOSE, 0, 0).unwrap();
+        w32::run_message_loop();
     }
 }
 
@@ -564,9 +373,10 @@ fn main() {
     }
     #[cfg(windows)]
     if let Err(error) =
-        windows_support::instance().and_then(|_instance| client().and_then(window::show))
+        win32::process::instance().and_then(|_instance| client().and_then(window::run))
     {
-        window::error(&error.to_string());
+        ole_drag::log_drag(&format!("transfer startup failed: {:?}", error.kind()));
+        std::process::exit(1);
     }
     #[cfg(not(windows))]
     {

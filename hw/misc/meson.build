@@ -1,119 +1,15 @@
 system_ss.add(when: 'CONFIG_APPLESMC', if_true: files('applesmc.c'))
 system_ss.add(when: 'CONFIG_EDU', if_true: files('edu.c'))
 if get_option('lightning')
-  system_ss.add(when: 'CONFIG_PCI', if_true: declare_dependency(link_with: [display_present, scanout_policy]))
-  display_present_tests = executable('lightning-display-tests',
-    '../../lightning/display/present_tests.cpp',
-    include_directories: include_directories('../../include'),
-    link_with: [display_present, scanout_policy],
-    cpp_args: ['-fno-exceptions', '-fno-rtti'],
-    override_options: ['cpp_std=c++17'])
-  test('lightning-display', display_present_tests, suite: 'lightning')
-  presentation_receipt_tests = executable('lightning-presentation-receipt-tests',
-    '../../lightning/display/presentation_receipt_tests.cpp',
-    include_directories: include_directories('../../include'),
-    link_with: display_present,
-    cpp_args: ['-fno-exceptions', '-fno-rtti'],
-    override_options: ['cpp_std=c++17'])
-  test('lightning-presentation-receipts', presentation_receipt_tests, suite: 'lightning')
-  lightning_gdi_protocol = static_library('lightning-gdi-protocol',
-    '../../lightning/display/gdi_protocol.cpp',
-    include_directories: include_directories('../../include'),
-    cpp_args: ['-fno-exceptions', '-fno-rtti'],
-    override_options: ['cpp_std=c++17'])
-  lightning_gdi_protocol_tests = executable('lightning-gdi-protocol-tests',
-    '../../lightning/display/gdi_protocol_tests.cpp',
-    include_directories: include_directories('../../include'),
-    link_with: lightning_gdi_protocol,
-    cpp_args: ['-fno-exceptions', '-fno-rtti'],
-    override_options: ['cpp_std=c++17'])
-  test('lightning-gdi-protocol', lightning_gdi_protocol_tests, suite: 'lightning')
-  lightning_gdi_damage_tests = executable('lightning-gdi-damage-tests',
-    '../../lightning/display/gdi_damage_tests.cpp',
-    include_directories: include_directories('../../include'),
-    link_with: lightning_gdi_protocol,
-    cpp_args: ['-fno-exceptions', '-fno-rtti'],
-    override_options: ['cpp_std=c++17'])
-  test('lightning-gdi-damage', lightning_gdi_damage_tests, suite: 'lightning')
-  if opengl.found()
-    lightning_gdi_gpu = static_library('lightning-gdi-gpu',
-      '../../lightning/display/gdi_gpu.cpp',
-      '../../lightning/display/gdi_publication.cpp',
-      '../../lightning/display/cursor_gpu.cpp',
-      '../../lightning/display/gl_area_bridge.cpp',
-      '../../lightning/display/gtk_damage.cpp',
-      include_directories: include_directories('../../include'),
-      dependencies: opengl,
-      cpp_args: ['-fno-exceptions', '-fno-rtti'],
-      override_options: ['cpp_std=c++17'])
-    lightning_gdi_controller = static_library('lightning-gdi-controller',
-      '../../lightning/display/gdi_controller.cpp',
-      '../../lightning/display/gdi_runtime.cpp',
-      include_directories: include_directories('../../include'),
-      cpp_args: ['-fno-exceptions', '-fno-rtti'],
-      override_options: ['cpp_std=c++17'])
-    system_ss.add(when: 'CONFIG_PCI', if_true:
-      declare_dependency(link_with: [lightning_gdi_controller, lightning_gdi_gpu, lightning_gdi_protocol], dependencies: opengl))
-    lightning_gdi_controller_tests = executable('lightning-gdi-controller-tests',
-      '../../lightning/display/gdi_controller_tests.cpp',
-      include_directories: include_directories('../../include'),
-      link_with: [lightning_gdi_controller, lightning_gdi_protocol],
-      cpp_args: ['-fno-exceptions', '-fno-rtti'],
-      override_options: ['cpp_std=c++17'])
-    test('lightning-gdi-controller-cpu', lightning_gdi_controller_tests, suite: 'lightning')
-    lightning_gdi_runtime_tests = executable('lightning-gdi-runtime-tests',
-      '../../lightning/display/gdi_runtime_tests.cpp',
-      include_directories: include_directories('../../include'),
-      link_with: [lightning_gdi_controller, lightning_gdi_protocol, display_present, scanout_policy],
-      cpp_args: ['-fno-exceptions', '-fno-rtti'],
-      override_options: ['cpp_std=c++17'])
-    test('lightning-gdi-runtime-cpu', lightning_gdi_runtime_tests, suite: 'lightning')
-    lightning_gdi_gpu_tests = executable('lightning-gdi-gpu-tests',
-      '../../lightning/display/gdi_gpu_tests.cpp',
-      include_directories: include_directories('../../include'),
-      dependencies: opengl,
-      link_with: [lightning_gdi_controller, lightning_gdi_gpu, lightning_gdi_protocol, display_present, scanout_policy],
-      cpp_args: ['-fno-exceptions', '-fno-rtti'],
-      override_options: ['cpp_std=c++17'])
-    test('lightning-gdi-gpu-cpu', lightning_gdi_gpu_tests, suite: 'lightning')
-    # Test-only software-context build (gdi-offload-complete): the same pixel
-    # checks on a Mesa software EGL device. Never linked into QEMU. Run it in a
-    # sandbox whose /dev has no DRM node, e.g. bwrap --dev /dev, to keep the
-    # host GPU untouched.
-    lightning_gdi_gpu_software_tests = executable('lightning-gdi-gpu-software-tests',
-      '../../lightning/display/gdi_gpu_tests.cpp',
-      '../../lightning/display/gdi_gpu.cpp',
-      '../../lightning/display/gdi_publication.cpp',
-      '../../lightning/display/cursor_gpu.cpp',
-      '../../lightning/display/gl_area_bridge.cpp',
-      '../../lightning/display/gtk_damage.cpp',
-      include_directories: include_directories('../../include'),
-      dependencies: opengl,
-      link_with: [lightning_gdi_controller, lightning_gdi_protocol, display_present, scanout_policy],
-      cpp_args: ['-fno-exceptions', '-fno-rtti', '-DLIGHTNING_GDI_SOFTWARE_TEST_CONTEXT'],
-      override_options: ['cpp_std=c++17'])
-    test('lightning-gdi-gpu-software', lightning_gdi_gpu_software_tests, args: ['--software'],
-      suite: 'lightning-software')
-    # Presentation and per-command host cost benchmarks (CPU only, no GPU).
-    executable('lightning-gdi-presentation-bench', '../../lightning/display/gdi_presentation_bench.cpp',
-      include_directories: include_directories('../../include'),
-      link_with: lightning_gdi_protocol,
-      cpp_args: ['-fno-exceptions', '-fno-rtti'],
-      override_options: ['cpp_std=c++17'])
-    executable('lightning-gdi-submit-bench', '../../lightning/display/gdi_submit_bench.cpp',
-      include_directories: include_directories('../../include'),
-      link_with: [lightning_gdi_controller, lightning_gdi_protocol],
-      cpp_args: ['-fno-exceptions', '-fno-rtti'],
-      override_options: ['cpp_std=c++17'])
-    lightning_gtk_damage_tests = executable('lightning-gtk-damage-tests',
-      '../../lightning/display/gtk_damage_tests.cpp',
-      '../../lightning/display/gtk_damage.cpp',
-      include_directories: include_directories('../../include'),
-      cpp_args: ['-fno-exceptions', '-fno-rtti'],
-      override_options: ['cpp_std=c++17'])
-    test('lightning-gtk-damage', lightning_gtk_damage_tests, suite: 'lightning')
-  endif
-  system_ss.add(when: 'CONFIG_PCI', if_true: files('lightning.c', 'lightning-venus.c'))
+  lightning_deps = opengl.found() ? [opengl] : []
+  system_ss.add(when: 'CONFIG_PCI', if_true:
+    declare_dependency(link_with: [scanout_policy], dependencies: lightning_deps))
+  system_ss.add(when: 'CONFIG_PCI', if_true: files(
+    'lightning.c',
+    'lightning-display.c',
+    'lightning-gpu.c',
+    'lightning-venus-ops.c',
+  ))
   # Inert Navi31 stand-in for rx7900-reactos installer tests (installer-guest-rig, 2026-10-24).
   system_ss.add(when: 'CONFIG_PCI', if_true: files('rx7900-stub.c'))
 endif

@@ -1,104 +1,196 @@
 //! Module: lightning.manager.icons
-//! Purpose: Provide consistent Fluent artwork for application-owned controls.
+//! Purpose: Draw the design's line icons, guest logos and application icon as crisp images.
 //! Created: 2026-10-08
-//! Architecture: Embeds licensed SVGs and custom companion designs; GTK handles
-//! scaling and disabled appearance. Native window decorations retain host styling.
-use gtk::{gdk::prelude::GdkPixbufExt, prelude::*};
+//! Architecture: SVG sources are compiled in and rendered once per size and colour. The rendered
+//! pixels are shared, so repeated page builds cost no drawing.
+use crate::{
+    look::Look,
+    model::{Firmware, Machine},
+    widgets::UiResult,
+};
+use hextk::{
+    geometry::PixelDimensions,
+    image::{Image, ImagePixels},
+    svg::SvgDocument,
+};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
-pub const ACTION_SIZE: i32 = 20;
-pub const MACHINE_SIZE: i32 = 36;
-pub const APPLICATION_ID: &str = "org.qemulightning.Manager";
-const COMPUTER: &[u8] = include_bytes!("../assets/icons/Fluent-lightning/computer.svg");
+pub const APPLICATION_ICON: &str =
+    include_str!("../assets/icons/hicolor/scalable/apps/qemu-lightning.svg");
+pub const SIZE: u32 = 22;
+/// Rendered pixels per logical one, enough for the largest usual display scale.
+const DENSITY: u32 = 3;
+const STROKE: f32 = 2.0;
+const HEAVY_STROKE: f32 = 3.0;
+const ON_ACCENT: u32 = 0xffffff;
 
-/// Rasterize the SVG at its final physical size; never enlarge its intrinsic 24 px bitmap.
-pub fn image(name: &str, size: i32) -> gtk::Image {
-    let bytes: &'static [u8] = match name {
-        "folder-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/files.svg"),
-        "folder-open-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/files.svg"),
-        "preferences-system-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/settings.svg")
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Glyph {
+    Close,
+    Minimize,
+    Maximize,
+    Unmaximize,
+    Down,
+    Search,
+    Plus,
+    Folder,
+    Pause,
+    Power,
+    Play,
+    Restart,
+    Expand,
+    Restore,
+    Display,
+    Cpu,
+    Memory,
+    Disk,
+    Speed,
+    Snapshots,
+    Usb,
+    Apps,
+    Settings,
+    Network,
+    Sound,
+    Muted,
+    Keyboard,
+    Copy,
+    Trash,
+    Text,
+    Check,
+}
+
+/// Which theme colour an icon takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ink {
+    Normal,
+    Dim,
+    Accent,
+}
+
+fn outline(glyph: Glyph) -> &'static str {
+    match glyph {
+        Glyph::Close => "M5 5l14 14M5 19 19 5",
+        Glyph::Minimize => "M5 16h14",
+        Glyph::Maximize => "M5 5h14v14H5z",
+        Glyph::Unmaximize => "M8 8V4h12v12h-4M4 8h12v12H4z",
+        Glyph::Down => "m6 9 6 6 6-6",
+        Glyph::Search => "M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Zm-2.2 5.5L21 21",
+        Glyph::Plus => "M12 4v16M4 12h16",
+        Glyph::Folder => "M3 19V6q0-2 2-2h5l3 3h6q2 0 2 2v8q0 2-2 2ZM3 10h18",
+        Glyph::Pause => "M8 5v14M16 5v14",
+        Glyph::Power => "M12 2v10M6.5 5a9 9 0 1 0 11 0",
+        Glyph::Play => "M6 4v16l14-8Z",
+        Glyph::Restart => "M3 4v6h6M3 10a9 9 0 1 1 .9 7",
+        Glyph::Expand => "M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7",
+        Glyph::Restore => "M13 5v6h6M13 11l7-7M11 19v-6H5M11 13l-7 7",
+        Glyph::Display => "M3 4h18v13H3zM12 17v4m-4 0h8",
+        Glyph::Cpu => {
+            "M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6 0V2M9 19v3m6 0v-3M2 9h3m0 6H2m17-6h3m0 6h-3"
         }
-        "view-list-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/applications.svg"),
-        "view-snapshots-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/snapshots.svg")
+        Glyph::Memory => "M2 5h20v12H2zM5 17v2m3-2v2m3-2v2m4-2v2m4-2v2M6 9v4m4-4v4m4-4v4m4-4v4",
+        Glyph::Disk => "M2 14l3-9h14l3 9v4q0 2-2 2H4q-2 0-2-2zM2 14h20M6 17h1m3 0h1",
+        Glyph::Speed => "M3 19a10 10 0 1 1 18 0H3ZM12 14l5-6M5 12h1m2-5 .7 1M12 5v1",
+        Glyph::Snapshots => {
+            "M6 7H4a2 2 0 0 0-2 2v9q0 2 2 2h16q2 0 2-2V9q0-2-2-2h-3l-2-3H9L7 7ZM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"
         }
-        "media-removable-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/usb.svg"),
-        "media-playback-pause-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/pause.svg")
+        Glyph::Usb => {
+            "M12 18V3m-2 2 2-3 2 3m-2 10L6 11V8m6 5 6-4V7m-1-2h2v2h-2ZM7 7a1 1 0 1 1-2 0 1 1 0 1 1 2 0ZM14 20a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"
         }
-        "media-playback-start-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/play.svg")
+        Glyph::Apps => "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+        Glyph::Settings => {
+            "M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM17 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"
         }
-        "view-refresh-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/reconnect.svg"),
-        "network-wired-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/network.svg"),
-        "network-wired-disconnected-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/network-off.svg")
-        }
-        "audio-volume-high-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/sound.svg")
-        }
-        "audio-volume-muted-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/sound-off.svg")
-        }
-        "system-shutdown-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/power.svg"),
-        "system-reboot-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/reset.svg"),
-        "view-fullscreen-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/fullscreen.svg")
-        }
-        "view-restore-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/restore.svg"),
-        "computer" => include_bytes!("../assets/icons/Fluent-lightning/computer.svg"),
-        "network-server-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/workspace.svg")
-        }
-        "list-add-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/new.svg"),
-        "document-open-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/import.svg"),
-        "text-x-generic-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/log.svg"),
-        "utilities-system-monitor-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/stats.svg")
-        }
-        "document-revert-symbolic" => {
-            include_bytes!("../assets/icons/Fluent-lightning/restore-snapshot.svg")
-        }
-        "edit-delete-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/delete.svg"),
-        "go-previous-symbolic" => include_bytes!("../assets/icons/Fluent-lightning/back.svg"),
-        _ => return gtk::Image::from_icon_name(Some(name), gtk::IconSize::Button),
+        Glyph::Network => "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
+        Glyph::Sound => "M3 9v6h4l5 4V5L7 9ZM16 9q2 3 0 6M19 6q4 6 0 12",
+        Glyph::Muted => "M3 9v6h4l5 4V5L7 9ZM16 9l5 6M21 9l-5 6",
+        Glyph::Keyboard => "M2 6h20v12H2zM6 10h1m3 0h1m3 0h1m3 0h1M7 14h10",
+        Glyph::Copy => "M8 8h12v12H8zM16 8V4H4v12h4",
+        Glyph::Trash => "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5",
+        Glyph::Text => "M5 3h10l4 4v14H5zM8 11h8M8 15h8",
+        Glyph::Check => "M4 12l6 6L20 6",
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<HashMap<(String, u32, u32), Arc<ImagePixels>>> = RefCell::default();
+    static COLORS: RefCell<Look> = RefCell::new(Look::default());
+}
+
+/// Use these colours for icons made from now on.
+pub fn set_look(look: &Look) {
+    COLORS.with(|value| *value.borrow_mut() = look.clone());
+}
+
+fn color(ink: Ink) -> u32 {
+    COLORS.with(|look| match ink {
+        Ink::Normal => look.borrow().ink,
+        Ink::Dim => look.borrow().dim,
+        Ink::Accent => ON_ACCENT,
+    })
+}
+
+fn rendered(source: &str, width: u32, height: u32) -> UiResult<Arc<ImagePixels>> {
+    let key = (source.to_owned(), width, height);
+
+    if let Some(pixels) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return Ok(pixels);
+    }
+    let pixels = Arc::new(SvgDocument::parse(source.as_bytes())?.render(
+        width * DENSITY,
+        height * DENSITY,
+        None,
+    )?);
+    CACHE.with(|cache| cache.borrow_mut().insert(key, pixels.clone()));
+    Ok(pixels)
+}
+
+/// Any SVG at a logical size.
+pub fn picture(source: &str, width: u32, height: u32) -> UiResult<Image> {
+    Ok(Image::new_from_scaled_pixels(
+        rendered(source, width, height)?,
+        PixelDimensions::new(width, height)?,
+    )?)
+}
+
+pub fn glyph(glyph: Glyph, size: u32, ink: Ink) -> UiResult<Image> {
+    let stroke = if glyph == Glyph::Pause {
+        HEAVY_STROKE
+    } else {
+        STROKE
     };
-    vector_image(bytes, size)
+    let source = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#{:06x}" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"><path d="{}"/></svg>"##,
+        color(ink),
+        outline(glyph)
+    );
+    picture(&source, size, size)
 }
 
-pub fn pixbuf(bytes: &'static [u8], size: i32) -> gtk::gdk_pixbuf::Pixbuf {
-    let data = gtk::glib::Bytes::from_static(bytes);
-    let stream = gtk::gio::MemoryInputStream::from_bytes(&data);
-    gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
-        &stream,
-        size,
-        size,
-        true,
-        None::<&gtk::gio::Cancellable>,
-    )
-    .expect("Valid embedded icon")
+/// The window icon in the sizes a desktop shows.
+pub fn application() -> UiResult<Vec<Arc<ImagePixels>>> {
+    // Together these stay below the 16 KiB that HexTk writes into one X11 property.
+    const SIZES: [u32; 3] = [16, 32, 48];
+    let document = SvgDocument::parse(APPLICATION_ICON.as_bytes())?;
+    SIZES
+        .into_iter()
+        .map(|size| Ok(Arc::new(document.render(size, size, None)?)))
+        .collect()
 }
 
-pub fn vector_image(bytes: &'static [u8], size: i32) -> gtk::Image {
-    let image = gtk::Image::new();
-    let render = move |image: &gtk::Image| {
-        let scale = image.scale_factor();
-        let pixels = pixbuf(bytes, size * scale);
-        let surface = pixels.create_surface(scale, None::<&gtk::gdk::Window>);
-        image.set_from_surface(surface.as_ref());
-    };
-    render(&image);
-    image.connect_scale_factor_notify(render);
-    image
-}
+/// The guest system's logo, guessed from the machine's name and firmware.
+pub fn guest(machine: &Machine) -> Option<&'static str> {
+    let name = machine.name.to_lowercase();
+    let named = |words: &[&str]| words.iter().any(|word| name.contains(word));
 
-pub fn set_window_icon(window: &impl IsA<gtk::Window>) {
-    const ICON_SIZES: [i32; 5] = [32, 48, 64, 128, 256];
-    window.set_icon_name(Some(APPLICATION_ID));
-    window.set_icon_list(&ICON_SIZES.map(|size| pixbuf(COMPUTER, size)));
-}
-
-pub fn set_button(button: &gtk::Button, name: &str) {
-    button.set_image(Some(&image(name, ACTION_SIZE)));
-    button.set_always_show_image(true);
+    if named(&["ubuntu"]) {
+        Some(include_str!("../assets/logos/ubuntu.svg"))
+    } else if named(&["fedora"]) {
+        Some(include_str!("../assets/logos/fedora.svg"))
+    } else if named(&["debian"]) {
+        Some(include_str!("../assets/logos/debian.svg"))
+    } else if named(&["windows", "win10", "win11"]) || machine.firmware == Firmware::WindowsSecure {
+        Some(include_str!("../assets/logos/win.svg"))
+    } else {
+        None
+    }
 }

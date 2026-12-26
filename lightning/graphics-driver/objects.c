@@ -5,6 +5,8 @@
  * accounting; the platform owns nonpaged allocation and adapter serialization.
  */
 #include "internal.h"
+#include "native_history.h"
+#include "../guest-vulkan/native_context.h"
 #include "engine.h"
 
 QLG_OBJECT *QlgNewObject(QLG_ADAPTER *adapter, UINT kind)
@@ -177,6 +179,7 @@ NTSTATUS APIENTRY QlgCreateContext(HANDLE handle, DXGKARG_CREATECONTEXT *args)
     NTSTATUS status;
     KIRQL level;
     DXGK_CREATECONTEXTFLAGS supported = {0};
+    QLV_NATIVE_CONTEXT binding={0};
     supported.SystemContext = 1;
     supported.GdiContext = 1;
 #if QLG_WDDM2
@@ -185,8 +188,22 @@ NTSTATUS APIENTRY QlgCreateContext(HANDLE handle, DXGKARG_CREATECONTEXT *args)
     /* Affinity 0 selects the node's only engine. */
     if (args->NodeOrdinal != QLG_RENDER_NODE ||
         (args->EngineAffinity != QLG_RENDER_ENGINE_AFFINITY && args->EngineAffinity != 0) ||
-        (args->Flags.Value & ~supported.Value) != 0 || args->PrivateDriverDataSize != 0)
+        (args->Flags.Value & ~supported.Value) != 0)
         return STATUS_NOT_SUPPORTED;
+    if(args->PrivateDriverDataSize){
+#if QLG_WDDM2
+        if(!args->Flags.VirtualAddressing || args->Flags.SystemContext || args->Flags.GdiContext ||
+           args->PrivateDriverDataSize!=sizeof(binding) || !args->pPrivateDriverData ||
+           !adapter->venus_native_queue_bind || !adapter->venus_native_queue_release)
+            return STATUS_NOT_SUPPORTED;
+        RtlCopyMemory(&binding,args->pPrivateDriverData,sizeof(binding));
+        if(binding.magic!=QLV_NATIVE_CONTEXT_MAGIC || binding.version!=QLV_NATIVE_CONTEXT_VERSION ||
+           binding.bytes!=sizeof(binding) || !binding.session || !binding.queue_key)
+            return STATUS_INVALID_PARAMETER;
+#else
+        return STATUS_NOT_SUPPORTED;
+#endif
+    }
     context = QlgNewObject(adapter, QLG_KIND_CONTEXT);
 
     if (context == NULL)
@@ -196,6 +213,18 @@ NTSTATUS APIENTRY QlgCreateContext(HANDLE handle, DXGKARG_CREATECONTEXT *args)
     status = device->closing ? STATUS_DEVICE_NOT_READY
                              : qlg_context_init(adapter->state, device->state, context->state);
     adapter->services.unlock(adapter->services.context, level);
+    if(NT_SUCCESS(status) && binding.session){
+        /* Context accounting pins the runtime device across this PASSIVE call.
+         * The transport stores an independent process/generation identity. */
+        status=adapter->venus_native_queue_bind(adapter->services.context,&binding,
+                                                &context->native_queue_token);
+        if(!NT_SUCCESS(status)){
+            level=adapter->services.lock(adapter->services.context);
+            NTSTATUS dropped=qlg_context_drop(device->state,context->state);
+            adapter->services.unlock(adapter->services.context,level);
+            if(!NT_SUCCESS(dropped))QlgPanic();
+        }
+    }
     if (!NT_SUCCESS(status))
         QlgFreeObject(context);
     else {
@@ -211,6 +240,12 @@ NTSTATUS APIENTRY QlgCreateContext(HANDLE handle, DXGKARG_CREATECONTEXT *args)
         if (args->Flags.VirtualAddressing) {
             args->ContextInfo.AllocationListSize = 0;
             args->ContextInfo.PatchLocationListSize = 0;
+            /* A bound native queue supplies addresses and explicit residency
+             * callbacks. Legacy virtual contexts keep the OS-managed contract. */
+            if (context->native_queue_token) {
+                args->ContextInfo.Caps.NoPatchingRequired = 1;
+                args->ContextInfo.Caps.DriverManagesResidency = 1;
+            }
         }
 #endif
     }
@@ -221,11 +256,19 @@ NTSTATUS APIENTRY QlgDestroyContext(HANDLE handle)
 {
     QLG_OBJECT *context = handle;
     QLG_ADAPTER *adapter = context->adapter;
+    /* Keep Rust device/context accounting pinned across the external barrier.
+     * A busy native engine preserves the complete context for a later retry. */
+    if(context->native_queue_token){
+        NTSTATUS released=adapter->venus_native_queue_release(adapter->services.context,context->native_queue_token);
+        if(released!=STATUS_SUCCESS)return released;
+        context->native_queue_token=0;
+    }
     KIRQL level = adapter->services.lock(adapter->services.context);
     NTSTATUS status = qlg_context_drop(context->parent->state, context->state);
     adapter->services.unlock(adapter->services.context, level);
-    if (NT_SUCCESS(status))
+    if (NT_SUCCESS(status)){
         QlgFreeObject(context);
+    }
     return status;
 }
 
@@ -260,8 +303,13 @@ NTSTATUS APIENTRY QlgCreateAllocation(HANDLE handle, DXGKARG_CREATEALLOCATION *a
     }
     for (index = 0; index < args->NumAllocations; ++index) {
         DXGK_ALLOCATIONINFO *info = &args->pAllocationInfo[index];
+        QLG_NATIVE_BUFFER_ALLOCATION_DESC native = {0};
+        QLG_NATIVE_IMAGE_ALLOCATION_DESC image = {0};
+        const BOOLEAN native_buffer = info->PrivateDriverDataSize == sizeof(native);
+        const BOOLEAN native_image = info->PrivateDriverDataSize == sizeof(image);
 
-        if (info->PrivateDriverDataSize != sizeof(QLG_ALLOCATION_DESC) ||
+        const BOOLEAN native_history=info->PrivateDriverDataSize==sizeof(QLG_ALLOCATION_DESC)+sizeof(QLG_NATIVE_HISTORY_ALLOCATION_TAG);
+        if ((!native_buffer && !native_image && !native_history && info->PrivateDriverDataSize != sizeof(QLG_ALLOCATION_DESC)) ||
             info->pPrivateDriverData == NULL) {
             status = STATUS_INVALID_PARAMETER;
             break;
@@ -271,10 +319,38 @@ NTSTATUS APIENTRY QlgCreateAllocation(HANDLE handle, DXGKARG_CREATEALLOCATION *a
             status = STATUS_INVALID_PARAMETER;
             break;
         }
+        if(native_history){
+            QLG_NATIVE_HISTORY_ALLOCATION_TAG tag;
+            RtlCopyMemory(&tag,(const BYTE*)info->pPrivateDriverData+sizeof(QLG_ALLOCATION_DESC),sizeof(tag));
+            if(tag.magic!=QLG_NATIVE_HISTORY_ALLOCATION_MAGIC || tag.version!=QLG_NATIVE_HISTORY_ALLOCATION_VERSION ||
+               descriptions[index].kind!=QLG_RESOURCE_BUFFER || !descriptions[index].shared_id){status=STATUS_INVALID_PARAMETER;break;}
+        }
+        if (native_buffer) {
+            RtlCopyMemory(&native,info->pPrivateDriverData,sizeof(native));
+            if (!qlg_validate_native_buffer_allocation(&native)) {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+        }
+        if (native_image) {
+            RtlCopyMemory(&image,info->pPrivateDriverData,sizeof(image));
+            if (!qlg_validate_native_image_allocation(&image)) {
+                status=STATUS_INVALID_PARAMETER;
+                break;
+            }
+        }
         objects[index] = QlgNewObject(adapter, QLG_KIND_ALLOCATION);
         if (objects[index] == NULL) {
             status = STATUS_NO_MEMORY;
             break;
+        }
+        if (native_buffer) {
+            objects[index]->native_buffer_allocation = native;
+            objects[index]->has_native_buffer_allocation = TRUE;
+        }
+        if (native_image) {
+            objects[index]->native_image_allocation=image;
+            objects[index]->has_native_image_allocation=TRUE;
         }
         /* Windows owns shared allocations beyond the creating device's life.
          * Retain the host image before publication, outside the adapter spinlock.
@@ -309,6 +385,14 @@ NTSTATUS APIENTRY QlgCreateAllocation(HANDLE handle, DXGKARG_CREATEALLOCATION *a
             objects[index]->refresh_denominator = descriptions[index].refresh_denominator;
             objects[index]->pitch = descriptions[index].pitch;
             objects[index]->format = descriptions[index].format;
+            if(objects[index]->has_native_image_allocation){
+                QLG_NATIVE_PRIMARY_LAYOUT primary;
+                if(qlg_native_image_primary_layout(&objects[index]->native_image_allocation,&primary)){
+                    objects[index]->width=primary.width;objects[index]->height=primary.height;objects[index]->pitch=primary.pitch;objects[index]->format=primary.format;
+                    objects[index]->primary_format=primary.format==QLG_FORMAT_BGRA8?D3DDDIFMT_A8R8G8B8:D3DDDIFMT_A8B8G8R8;
+                    /* Keep the opaque backing class;it is not a CPU framebuffer. */
+                }
+            }
             objects[index]->logical_bytes = (SIZE_T)descriptions[index].logical_bytes;
             ++initialized;
             objects[index]->allocation_bytes = (SIZE_T)descriptions[index].bytes;
@@ -379,6 +463,30 @@ NTSTATUS APIENTRY QlgCreateAllocation(HANDLE handle, DXGKARG_CREATEALLOCATION *a
         if (!physical)
             segments |= QLM_MEMORY_SEGMENT_MASK;
 #endif
+        if (objects[index]->has_native_buffer_allocation) {
+            /* D3D12 custom heap pool and CPU page properties are requirements,
+             * not placement hints. Legacy allocations retain their old masks. */
+            const QLG_NATIVE_BUFFER_SHARE *native = &objects[index]->native_buffer_allocation.native;
+            segments = native->memory_pool == 0 ? QLM_APERTURE_SEGMENT_MASK : QLM_MEMORY_SEGMENT_MASK;
+            args->pAllocationInfo[index].Flags.CpuVisible = native->cpu_page != 0;
+            args->pAllocationInfo[index].Flags.Cached = native->cpu_page == 2;
+        }
+        if (objects[index]->has_native_image_allocation) {
+            segments=objects[index]->native_image_allocation.native.memory_pool==0 ?
+                QLM_APERTURE_SEGMENT_MASK:QLM_MEMORY_SEGMENT_MASK;
+            args->pAllocationInfo[index].Flags.CpuVisible=FALSE;
+            args->pAllocationInfo[index].Flags.Cached=FALSE;
+        }
+        if (args->pAllocationInfo[index].PrivateDriverDataSize ==
+            sizeof(QLG_ALLOCATION_DESC) + sizeof(QLG_NATIVE_HISTORY_ALLOCATION_TAG)) {
+            /* History is CPU-readable through our cache-coherent aperture.
+             * Windows requires every other allocation flag to be zero. */
+            args->pAllocationInfo[index].Flags.Value = 0;
+            args->pAllocationInfo[index].Flags.CpuVisible = 1;
+            args->pAllocationInfo[index].Flags.Cached = 1;
+            args->pAllocationInfo[index].Flags.HistoryBuffer = 1;
+            segments = QLM_APERTURE_SEGMENT_MASK;
+        }
         args->pAllocationInfo[index].SupportedReadSegmentSet =
             adapter->memory_attached ? segments : 0;
         args->pAllocationInfo[index].SupportedWriteSegmentSet =
@@ -480,6 +588,35 @@ NTSTATUS APIENTRY QlgOpenAllocation(HANDLE handle, const DXGKARG_OPENALLOCATION 
     if (allocation == NULL || allocation->kind != QLG_KIND_ALLOCATION ||
         allocation->adapter != adapter) {
         status = allocation ? STATUS_INVALID_PARAMETER : STATUS_INVALID_HANDLE;
+        goto done;
+    }
+    if (allocation->has_native_buffer_allocation) {
+        QLG_NATIVE_BUFFER_ALLOCATION_DESC incoming;
+        const DXGK_OPENALLOCATIONINFO *info=&args->pOpenAllocation[0];
+        if (!info->pPrivateDriverData || info->PrivateDriverDataSize!=sizeof(incoming)) {
+            status=STATUS_INVALID_PARAMETER;
+            goto done;
+        }
+        RtlCopyMemory(&incoming,info->pPrivateDriverData,sizeof(incoming));
+        if (!qlg_native_buffer_allocation_matches(&allocation->native_buffer_allocation,&incoming)) {
+            status=STATUS_INVALID_PARAMETER;
+            goto done;
+        }
+    } else if (allocation->has_native_image_allocation) {
+        QLG_NATIVE_IMAGE_ALLOCATION_DESC incoming;
+        const DXGK_OPENALLOCATIONINFO *info=&args->pOpenAllocation[0];
+        if (!info->pPrivateDriverData || info->PrivateDriverDataSize!=sizeof(incoming)) {
+            status=STATUS_INVALID_PARAMETER;
+            goto done;
+        }
+        RtlCopyMemory(&incoming,info->pPrivateDriverData,sizeof(incoming));
+        if (!qlg_native_image_allocation_matches(&allocation->native_image_allocation,&incoming)) {
+            status=STATUS_INVALID_PARAMETER;
+            goto done;
+        }
+    } else if (args->pOpenAllocation[0].PrivateDriverDataSize==sizeof(QLG_NATIVE_BUFFER_ALLOCATION_DESC) ||
+        args->pOpenAllocation[0].PrivateDriverDataSize==sizeof(QLG_NATIVE_IMAGE_ALLOCATION_DESC)) {
+        status=STATUS_INVALID_PARAMETER;
         goto done;
     }
     opened = QlgNewObject(adapter, QLG_KIND_OPEN);

@@ -1,0 +1,143 @@
+/* Module: lightning.manager.ocaso
+   Purpose: Lay out and colour the Ocaso manager window with plain HexTk selectors.
+   Created: 2026-12-25
+   Architecture: look.rs defines every ql_ colour; this file holds no other palette. */
+window.ql, .ql label { font-size: 15px; color: @ql_ink; }
+/* sky.rs paints this panel under the whole window. */
+window.ql { background-color: transparent; background-image: none; }
+buttonbox.ql-sky { background-color: @ql_sky2; background-image:
+  radial-gradient(ellipse at 100% 30%, @ql_warm 0%, alpha(@ql_warm, 0) 50%),
+  linear-gradient(180deg, @ql_sky0, @ql_sky1 26%, @ql_sky2 64%, @ql_sky3); }
+window.ql { border-radius: 20px; border: 1px solid alpha(#ffffff, .75); }
+.ql decoration { border-radius: 20px; box-shadow: none; }
+.ql box, .ql stack, .ql viewport, .ql scrolledwindow, .ql overlay { background-color: transparent; background-image: none; border-width: 0; box-shadow: none; }
+.ql frame { background-color: transparent; background-image: none; border: 0 solid transparent; border-radius: 0; box-shadow: none; padding: 0; }
+.ql frame > border { border: 0 solid transparent; }
+.ql .ql-dim { color: @ql_dim; font-size: 14px; }
+.ql .ql-strong { font-weight: 500; }
+.ql .ql-error { color: #b3153c; font-size: 13px; }
+.ql .ql-h2 { font-size: 22px; font-weight: 700; }
+.ql .ql-h1 { font-size: 20px; font-weight: 700; }
+.ql button { background-color: transparent; background-image: none; border: 0 solid transparent; border-radius: 10px; box-shadow: none; text-shadow: none; min-width: 0; min-height: 0; padding: 0; margin: 0; outline-width: 0; }
+.ql button:hover { background-color: @ql_glass42; background-image: none; }
+.ql button:focus { box-shadow: 0 0 0 2px alpha(@ql_accent, .30); }
+.ql button:disabled { opacity: .5; }
+
+/* Title bar */
+.ql .titlebar { background-color: transparent; background-image: none; border: 0 solid transparent; box-shadow: none; padding: 0; min-height: 0; }
+.ql buttonbox.ql-head { border-radius: 20px 20px 0 0; padding: 0 16px 0 18px; border-bottom: 1px solid alpha(#8a4a7c, .22); background-color: @ql_glass13; }
+.ql label.ql-brand { font-size: 24px; font-weight: 700; }
+.ql button.ql-lang { padding: 7px 9px; border-radius: 9px; }
+.ql button.ql-lang label { font-size: 18px; font-weight: 500; }
+.ql separator.ql-divider { background-color: alpha(@ql_dim, .20); min-width: 1px; min-height: 33px; }
+.ql button.ql-round { min-width: 34px; min-height: 34px; border: 1px solid @ql_glass68; border-radius: 18px; background-image: linear-gradient(@ql_glass53, @ql_glass27); }
+.ql button.ql-round:hover { background-image: linear-gradient(@ql_glass95, @ql_glass68); }
+.ql button.ql-close:hover { background-image: linear-gradient(@ql_rose, @ql_accent); }
+
+/* Library */
+buttonbox.ql-side { border-radius: 0 0 0 20px; padding: 23px 12px 17px 14px; background-image: linear-gradient(@ql_glass7, alpha(@ql_cool, .35) 70%, alpha(@ql_cool, .1)); }
+buttonbox.ql-divider { min-width: 6px; padding: 0; background-image: linear-gradient(90deg, transparent 0, transparent 2px, alpha(#6a4a9c, .22) 2px, alpha(#6a4a9c, .22) 3px, transparent 3px); }
+buttonbox.ql-divider.active { background-image: linear-gradient(90deg, transparent 0, transparent 1px, alpha(@ql_accent, .55) 1px, alpha(@ql_accent, .55) 4px, transparent 4px); }
+.ql buttonbox.ql-search { padding: 0 13px; min-height: 36px; border-radius: 12px; background-color: @ql_glass42; border: 1px solid @ql_glass68; }
+.ql buttonbox.ql-search entry { background-color: transparent; background-image: none; border: 0 solid transparent; box-shadow: none; outline-width: 0; padding: 0; min-height: 34px; color: @ql_ink; font-size: 17px; }
+.ql button.ql-item { padding: 0 15px; min-height: 50px; border: 1px solid transparent; border-radius: 12px; }
+.ql button.ql-item label { font-size: 18px; font-weight: 600; }
+.ql button.ql-item.selected { background-image: linear-gradient(@ql_glass68, @ql_glass53); border-color: @ql_glass80; box-shadow: 0 2px 5px alpha(#443571, .06); }
+.ql buttonbox.ql-dot { min-width: 15px; min-height: 15px; border-radius: 8px; background-color: @ql_off; }
+.ql buttonbox.ql-dot.running { background-color: #07b913; }
+.ql buttonbox.ql-dot.paused { background-color: #fc8801; }
+
+/* Action buttons */
+.ql button.ql-neutral, .ql button.ql-berry { padding: 0 16px; min-height: 37px; border-radius: 11px; border: 1px solid @ql_glass80; box-shadow: 0 1px 2px alpha(#3f285c, .08); background-image: linear-gradient(@ql_glass53, @ql_glass27); }
+.ql button.ql-neutral label, .ql button.ql-berry label { font-size: 16px; font-weight: 600; }
+.ql button.ql-foot { min-height: 44px; }
+.ql button.ql-foot label { font-size: 18px; }
+.ql button.ql-berry { background-image: linear-gradient(180deg, @ql_rose, @ql_accent 50%, @ql_depth); border-color: shade(@ql_accent, .92); box-shadow: inset 0 1px 2px alpha(#ffffff, .45), 0 1px 3px alpha(#5a1234, .18); }
+.ql button.ql-berry label { color: #ffffff; }
+.ql button.ql-neutral:hover { background-image: linear-gradient(@ql_glass95, @ql_glass68); box-shadow: 0 1px 4px alpha(#613464, .22); }
+.ql button.ql-berry:hover { background-image: linear-gradient(180deg, shade(@ql_rose, 1.08), shade(@ql_accent, 1.1) 50%, shade(@ql_depth, 1.1)); }
+.ql button.ql-berry:focus, .ql button.ql-neutral:focus { box-shadow: 0 0 0 2px alpha(@ql_accent, .35); }
+.ql button.ql-control { padding: 0 13px; }
+.ql button.ql-control label { font-size: 17px; }
+.ql button.ql-power { padding: 0 14px; }
+.ql button.ql-small { min-height: 30px; padding: 0 12px; }
+.ql button.ql-small label { font-size: 14px; }
+.ql button.ql-danger label { color: #b3153c; }
+
+/* Tabs */
+.ql buttonbox.ql-main { padding: 21px 15px 16px 14px; }
+.ql buttonbox.ql-main.expanded { padding: 0; }
+.ql buttonbox.ql-tabs { padding: 3px; border: 1px solid @ql_glass80; border-radius: 23px; background-color: alpha(@ql_track, .8); }
+buttonbox.ql-slider { border-radius: 19px; border: 1px solid shade(@ql_accent, .92); background-image: linear-gradient(180deg, @ql_rose, @ql_accent 50%, @ql_depth); box-shadow: inset 0 1px 2px alpha(#ffffff, .45), 0 1px 3px alpha(#5a1234, .18); }
+.ql button.ql-tab { min-height: 39px; padding: 0 12px; border-radius: 19px; }
+.ql button.ql-tab label { font-size: 17px; font-weight: 500; }
+.ql button.ql-tab.selected label { color: #ffffff; font-weight: 600; text-shadow: 0 1px 1px alpha(#44102d, .3); }
+.ql button.ql-tab.selected:hover { background-color: transparent; }
+
+/* Display */
+.ql buttonbox.ql-screen { border-radius: 13px; border: 1px solid @ql_glass80; background-color: #211f3b; box-shadow: 0 0 0 1px alpha(#ffffff, .84), 0 3px 9px alpha(#372e6c, .10); }
+.ql buttonbox.ql-screen.expanded { border-width: 0; border-radius: 20px; box-shadow: none; }
+.ql button.ql-expand { min-width: 38px; min-height: 36px; border-radius: 9px; background-color: alpha(#162349, .66); }
+.ql button.ql-expand:hover { background-color: alpha(#15254a, .85); }
+.ql buttonbox.ql-off { border-radius: 12px; background-image: linear-gradient(145deg, #303052, #19182d); }
+.ql buttonbox.ql-off.paused { background-color: alpha(#14173c, .55); background-image: none; }
+.ql buttonbox.ql-off.expanded { border-radius: 20px; }
+.ql buttonbox.ql-off label { color: #ffffff; font-size: 16px; font-weight: 700; }
+.ql buttonbox.ql-off label.ql-detail { font-size: 13px; font-weight: 400; color: alpha(#ffffff, .75); }
+.ql buttonbox.ql-off button label { font-size: 14px; font-weight: 500; }
+
+/* Pages */
+.ql buttonbox.ql-page { padding: 20px; border-radius: 14px; border: 1px solid @ql_glass80; background-color: @ql_glass47; }
+.ql buttonbox.ql-row { padding: 11px 0; min-height: 32px; border-bottom: 1px solid alpha(@ql_dim, .18); }
+.ql buttonbox.ql-row.last { border-bottom-width: 0; }
+.ql switch { min-width: 44px; min-height: 24px; border: 0 solid transparent; border-radius: 13px; background-color: alpha(@ql_field_border, .75); background-image: none; font-size: 4px; }
+.ql switch:checked { background-color: @ql_accent; }
+.ql switch slider { min-width: 20px; min-height: 20px; margin: 2px; border-radius: 11px; border: 0 solid transparent; background-color: #ffffff; background-image: none; }
+.ql check { min-width: 17px; min-height: 17px; margin-right: 9px; border-radius: 5px; border: 1px solid @ql_field_border; background-color: @ql_field; background-image: none; }
+.ql check:checked { background-color: @ql_accent; border-color: @ql_accent; color: #ffffff; }
+.ql entry, .ql spinbutton, .ql combobox button { background-color: @ql_field; background-image: none; color: @ql_ink; border: 1px solid @ql_field_border; border-radius: 8px; box-shadow: none; padding: 5px 10px; min-height: 22px; font-size: 14px; }
+.ql entry:focus, .ql spinbutton:focus { border-color: @ql_accent; }
+.ql spinbutton { padding: 5px 0 5px 10px; }
+.ql spinbutton entry { border: 0 solid transparent; background-color: transparent; box-shadow: none; }
+.ql spinbutton button { border-radius: 0; padding: 0 9px; color: @ql_ink; }
+.ql combobox arrow { color: @ql_ink; }
+.ql textview, .ql textview text { background-color: @ql_field; color: @ql_ink; font-family: monospace; font-size: 13px; }
+.ql buttonbox.ql-text { padding: 8px; border-radius: 8px; border: 1px solid @ql_field_border; background-color: @ql_field; }
+.ql scrollbar { background-color: transparent; border: 0 solid transparent; }
+.ql scrollbar slider { min-width: 6px; min-height: 30px; border-radius: 6px; border: 2px solid transparent; background-color: alpha(@ql_dim, .45); }
+.ql scrollbar slider:hover { background-color: alpha(@ql_dim, .75); }
+
+/* Menus and dialogs */
+.ql popover, popover.ql { padding: 5px; border-radius: 14px; border: 1px solid @ql_glass95; background-color: @ql_menu1; background-image: linear-gradient(150deg, @ql_menu0, @ql_menu1); box-shadow: 0 8px 26px alpha(#2b1c59, .24); }
+.ql popover button { padding: 10px; border-radius: 9px; }
+.ql popover button:hover { background-color: @ql_hover; }
+.ql popover separator { min-height: 1px; background-color: alpha(@ql_dim, .18); margin: 4px 8px; }
+.ql .ql-shield { border-radius: 0 0 20px 20px; }
+.ql buttonbox.ql-overlay { background-color: alpha(#221b49, .38); }
+.ql buttonbox.ql-modal { padding: 24px; border-radius: 14px; border: 1px solid @ql_glass95; background-color: @ql_menu1; background-image: linear-gradient(150deg, @ql_menu0, @ql_menu1); box-shadow: 0 8px 36px alpha(#2b1c59, .24); }
+.ql label.ql-field { font-size: 13px; font-weight: 500; }
+/* A window that fills the screen has square corners. corners.rs decides, window.rs sets the class. */
+window.ql.filled { border-radius: 0; border-width: 0; }
+window.ql.filled buttonbox.ql-head,
+window.ql.filled buttonbox.ql-side,
+window.ql.filled .ql-shield,
+window.ql.filled buttonbox.ql-screen.expanded,
+window.ql.filled buttonbox.ql-off.expanded { border-radius: 0; }
+
+/* HexTk StackSwitcher marks the current section with the checked state. */
+.ql stackswitcher.ql-sections { border-radius: 12px; padding: 3px; background-color: @ql_glass42; }
+.ql .ql-sections button, .ql .ql-sections radiobutton { border-radius: 9px; padding: 6px 10px; border: 0; box-shadow: none; background-image: none; background-color: transparent; }
+.ql .ql-sections button:hover, .ql .ql-sections radiobutton:hover { background-color: @ql_glass53; }
+.ql .ql-sections button:checked, .ql .ql-sections radiobutton:checked { background-color: @ql_accent; }
+.ql .ql-sections button:checked label, .ql .ql-sections radiobutton:checked label { color: #ffffff; }
+.ql .ql-sections button:focus, .ql .ql-sections radiobutton:focus { box-shadow: 0 0 0 2px alpha(@ql_accent, .35); }
+
+/* Inline audio preferences */
+.ql buttonbox.ql-audio-line { padding: 7px 0; border-bottom-width: 0; }
+.ql .ql-audio expander title { padding: 2px 0; color: @ql_ink; }
+.ql .ql-audio expander arrow { min-width: 14px; min-height: 14px; color: @ql_accent; }
+.ql .ql-audio scale { padding: 4px 8px; }
+.ql .ql-audio scale trough { min-height: 6px; border-radius: 4px; background-color: alpha(@ql_dim, .24); }
+.ql .ql-audio scale highlight { min-height: 6px; border-radius: 4px; background-color: @ql_accent; }
+.ql .ql-audio scale slider { min-height: 16px; min-width: 16px; border-radius: 10px; background-color: #ffffff; border: 2px solid @ql_accent; }
+.ql .ql-audio scale:disabled, .ql .ql-audio combobox:disabled { opacity: .5; }

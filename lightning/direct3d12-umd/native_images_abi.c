@@ -8,7 +8,16 @@
  */
 #include "native_images.h"
 #include "native_dispatch.h"
+#include "backend_image.h"
 #include <string.h>
+
+/* Keep linear single-level interoperability where it is representable. Mip
+ * chains,volumes,multisample,stencil and cube-capable arrays use the existing
+ * opaque exported image allocation; image KMT associations do not map GPUVAs. */
+BOOL ql_dx12_native_linear_image_shape(uintptr_t device,uint64_t cookie,UINT type,UINT format,UINT mips,UINT samples,UINT64 width,UINT height,UINT layers)
+{
+ return !ql_dx12_rgb32(format) && !ql_dx12_block_bytes(format) && ql_dx12_native_linear_image_device(device,cookie) && mips==1 && samples==1 && type!=QLDX12_NI_IMAGE_RESOURCE_TEXTURE3D && format!=19 && format!=44 && format!=QLDX12_NI_IMAGE_FORMAT_D24S8 && format!=QLDX12_NI_IMAGE_FORMAT_D32S8 && !(type==QLDX12_NI_IMAGE_RESOURCE_TEXTURE2D && width==height && layers>=6);
+}
 
 _Static_assert(QLDX12_NI_IMAGE_FORMAT_D32 == DXGI_FORMAT_D32_FLOAT, "native D32 format");
 _Static_assert(QLDX12_NI_IMAGE_FORMAT_D16 == DXGI_FORMAT_D16_UNORM, "native D16 format");
@@ -23,7 +32,10 @@ _Static_assert(QLDX12_NI_IMAGE_FORMAT_RGB10A2 == DXGI_FORMAT_R10G10B10A2_UNORM, 
 _Static_assert(QLDX12_NI_IMAGE_FORMAT_RGBA8 == DXGI_FORMAT_R8G8B8A8_UNORM, "native RGBA image format");
 _Static_assert(QLDX12_NI_IMAGE_FORMAT_BGRA8 == DXGI_FORMAT_B8G8R8A8_UNORM, "native BGRA image format");
 _Static_assert(QLDX12_NI_IMAGE_RESOURCE_RENDER_TARGET == D3D12DDI_RESOURCE_FLAG_0003_RENDER_TARGET, "native image resource flags");
+_Static_assert(QLDX12_NI_IMAGE_RESOURCE_SIMULTANEOUS_ACCESS == D3D12DDI_RESOURCE_FLAG_0003_SIMULTANEOUS_ACCESS, "native simultaneous access flag");
 _Static_assert(QLDX12_NI_IMAGE_STATE_RENDER_TARGET == D3D12DDI_RESOURCE_STATE_RENDER_TARGET, "native image initial state");
+_Static_assert(D3D12DDI_HEAP_FLAG_PRIMARY==0x10,"native primary heap flag");
+_Static_assert(VK_FORMAT_R8G8B8A8_UNORM==37 && VK_FORMAT_R8G8B8A8_SRGB==43 && VK_FORMAT_B8G8R8A8_UNORM==44 && VK_FORMAT_B8G8R8A8_SRGB==50,"native primary Vulkan format identifiers");
 _Static_assert(QLDX12_NI_IMAGE_LAYOUT_UNDEFINED == D3D12DDI_TL_UNDEFINED, "native image query layout");
 _Static_assert(QLDX12_NI_IMAGE_LAYOUT_OPAQUE == D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0, "native opaque resolved layout");
 _Static_assert(QLDX12_NI_IMAGE_MEMORY_L1 == D3D12DDI_MEMORY_POOL_L1, "native image logical pool");
@@ -60,6 +72,20 @@ static void heap_shape(const D3D12DDIARG_CREATEHEAP_0001 *heap, QLDX12_NI_HEAP *
     shape->heap_flags = heap->Flags;
     shape->creation_node = heap->CreationNodeMask;
     shape->visible_node = heap->VisibleNodeMask;
+}
+
+static BOOL select_image_layout(uintptr_t device, uint64_t cookie,
+    QLDX12_NI_SHAPE *shape, BOOL public_mode, BOOL primary, BOOL query)
+{
+    shape->linear_layout = public_mode && shape->layout != D3D12DDI_TL_64KB_TILE_UNDEFINED_SWIZZLE &&
+        ql_dx12_native_linear_image_shape(device, cookie, shape->resource_type, shape->format,
+            shape->mip_levels, shape->sample_count, shape->width, shape->height, shape->depth_or_array);
+    if (public_mode && primary) shape->linear_layout = 1;
+    if (shape->layout == D3D12DDI_TL_ROW_MAJOR) {
+        if (!shape->linear_layout) return FALSE;
+        if (query) shape->layout = D3D12DDI_TL_UNDEFINED;
+    }
+    return TRUE;
 }
 
 static HRESULT callback_begin(D3D12DDI_HDEVICE device, uint64_t *cookie,
@@ -103,20 +129,21 @@ static void allocation_info_mode(D3D12DDI_HDEVICE device,
 
     status = E_INVALIDARG;
 
-    if (resource && flags == D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE &&
+    if (resource && (public_mode ? ((UINT)flags&~7u)==0 : flags == D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE) &&
         ql_dx12_native_output_available((uintptr_t)output, sizeof(info)) &&
         ql_dx12_native_storage_disjoint(output, sizeof(info), resource, sizeof(*resource))) {
         snapshot = *resource;
         resource_shape(&snapshot, &shape);
-        shape.linear_layout = public_mode && ql_dx12_native_linear_image_device((uintptr_t)device.pDrvPrivate, cookie);
-        status = ql_dx12_native_image_requirements((uintptr_t)device.pDrvPrivate, cookie,
+        const BOOL primary=(flags&D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_PRIMARY)!=0;
+        status=!select_image_layout((uintptr_t)device.pDrvPrivate,cookie,&shape,public_mode,primary,TRUE) ||
+            (primary&&!ql_dx12_native_primary_image_shape(&shape))?E_NOINTERFACE:ql_dx12_native_image_requirements((uintptr_t)device.pDrvPrivate, cookie,
             &shape, alignment_restriction, visible_node, &requirements);
 
         if (SUCCEEDED(status)) {
             memset(&info, 0, sizeof(info));
             info.ResourceDataSize = requirements.resource_data_size;
             info.ResourceDataAlignment = requirements.resource_data_alignment;
-            info.Layout = requirements.layout;
+            info.Layout = shape.linear_layout ? D3D12DDI_TL_ROW_MAJOR : requirements.layout;
             memcpy(output, &info, sizeof(info));
         }
     }
@@ -143,16 +170,22 @@ static D3D12DDI_HEAP_AND_RESOURCE_SIZES image_sizes_mode(D3D12DDI_HDEVICE device
     uint64_t cookie;
     SIZE_T bytes;
 
-    if (!heap || !resource || FAILED(ql_dx12_native_cookie_for(device.pDrvPrivate,
+    if (!resource || (!heap && !public_mode) || FAILED(ql_dx12_native_cookie_for(device.pDrvPrivate,
             QLDX12_NATIVE_KIND_DEVICE, &cookie))) {
         return sizes;
     }
 
+    if(!heap){
+        resource_snapshot=*resource;resource_shape(&resource_snapshot,&shape);
+        if(!select_image_layout((uintptr_t)device.pDrvPrivate,cookie,&shape,public_mode,FALSE,FALSE))return sizes;
+        sizes.Resource=ql_dx12_native_images_reserved_size((uintptr_t)device.pDrvPrivate,cookie,&shape);return sizes;
+    }
     heap_snapshot = *heap;
     resource_snapshot = *resource;
     heap_shape(&heap_snapshot, &heap_plan);
     resource_shape(&resource_snapshot, &shape);
-    shape.linear_layout = public_mode && ql_dx12_native_linear_image_device((uintptr_t)device.pDrvPrivate, cookie);
+    if(!select_image_layout((uintptr_t)device.pDrvPrivate,cookie,&shape,public_mode,
+        (heap_plan.heap_flags&D3D12DDI_HEAP_FLAG_PRIMARY)!=0,FALSE))return sizes;
     bytes = ql_dx12_native_image_size((uintptr_t)device.pDrvPrivate, cookie, &heap_plan, &shape);
     sizes.Heap = bytes;
     sizes.Resource = bytes;
@@ -188,7 +221,20 @@ static HRESULT image_create_mode(D3D12DDI_HDEVICE device,
     uint64_t cookie;
     HRESULT status;
 
-    if (!heap || !resource || clear || !runtime.handle ||
+    if(public_mode && !heap){
+        if(heap_handle.pDrvPrivate || !resource || !output_disjoint(resource_handle.pDrvPrivate,NULL,resource))return E_INVALIDARG;
+        resource_snapshot=*resource;resource_shape(&resource_snapshot,&shape);
+        status=callback_begin(device,&cookie,&lease);if(FAILED(status))return status;
+        status=select_image_layout((uintptr_t)device.pDrvPrivate,cookie,&shape,public_mode,FALSE,FALSE)?
+            ql_dx12_native_images_reserve((uintptr_t)device.pDrvPrivate,cookie,(uintptr_t)resource_handle.pDrvPrivate,&shape,&created):E_NOINTERFACE;
+        if(SUCCEEDED(status))ql_dx12_native_write_cookie(resource_handle.pDrvPrivate,created.resource_cookie);
+        ql_dx12_native_callback_end(&lease);return status;
+    }
+
+    /* The runtime validates optimized clear values. This allocator has no
+     * fast-clear metadata to specialize; the hint is independent of initial
+     * contents, resource state and subsequent clear values. */
+    if (!heap || !resource || (clear && !public_mode) || !runtime.handle ||
         !output_disjoint(heap_handle.pDrvPrivate, heap, resource) ||
         !output_disjoint(resource_handle.pDrvPrivate, heap, resource) ||
         !ql_dx12_native_storage_disjoint(heap_handle.pDrvPrivate, QLDX12_NATIVE_STORAGE_BYTES,
@@ -209,8 +255,14 @@ static HRESULT image_create_mode(D3D12DDI_HDEVICE device,
         return status;
     }
 
-    shape.linear_layout = public_mode && ql_dx12_native_linear_image_device((uintptr_t)device.pDrvPrivate, cookie);
-    status = ql_dx12_native_images_create((uintptr_t)device.pDrvPrivate, cookie,
+    if(!select_image_layout((uintptr_t)device.pDrvPrivate,cookie,&shape,public_mode,
+        (heap_plan.heap_flags&D3D12DDI_HEAP_FLAG_PRIMARY)!=0,FALSE)){
+        ql_dx12_native_callback_end(&lease);
+        return E_NOINTERFACE;
+    }
+    status = public_mode ? ql_dx12_native_images_create_public((uintptr_t)device.pDrvPrivate,cookie,
+            (uintptr_t)heap_handle.pDrvPrivate,(uintptr_t)resource_handle.pDrvPrivate,(uintptr_t)runtime.handle,
+            &heap_plan,&shape,&created) : ql_dx12_native_images_create((uintptr_t)device.pDrvPrivate, cookie,
             (uintptr_t)heap_handle.pDrvPrivate, (uintptr_t)resource_handle.pDrvPrivate,
             &heap_plan, &shape, &created);
 
@@ -235,11 +287,11 @@ HRESULT APIENTRY ql_dx12_r0_images_public_create(D3D12DDI_HDEVICE device, const 
 HRESULT APIENTRY ql_dx12_r0_images_retire_pair(D3D12DDI_HDEVICE device,
     D3D12DDI_HHEAP heap, D3D12DDI_HRESOURCE resource)
 {
-    uint64_t device_cookie, heap_cookie, resource_cookie;
+    uint64_t device_cookie, heap_cookie=0, resource_cookie;
     HRESULT status = ql_dx12_native_cookie_for(device.pDrvPrivate,
         QLDX12_NATIVE_KIND_DEVICE, &device_cookie);
 
-    if (SUCCEEDED(status)) {
+    if (SUCCEEDED(status) && heap.pDrvPrivate) {
         status = ql_dx12_native_cookie_for(heap.pDrvPrivate, QLDX12_NATIVE_KIND_HEAP, &heap_cookie);
     }
 
@@ -253,7 +305,7 @@ HRESULT APIENTRY ql_dx12_r0_images_retire_pair(D3D12DDI_HDEVICE device,
     }
 
     if (SUCCEEDED(status)) {
-        ql_dx12_native_write_cookie(heap.pDrvPrivate, 0);
+        if(heap.pDrvPrivate)ql_dx12_native_write_cookie(heap.pDrvPrivate, 0);
         ql_dx12_native_write_cookie(resource.pDrvPrivate, 0);
     }
 

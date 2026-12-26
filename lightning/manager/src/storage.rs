@@ -1,246 +1,268 @@
 //! Module: lightning.manager.storage
-//! Purpose: Persist the VM catalog atomically and operate on offline disk images.
+//! Purpose: List, add, edit and detach the storage devices of one machine.
 //! Created: 2026-10-08
-//! Architecture: Holds the catalog lock; runtime must establish that disks are offline.
-//! The lock is released when the Store drops, even if a child forked by another thread
-//! still briefly shares the lock file descriptor before its exec.
-use crate::model::{Catalog, Machine, SCHEMA_VERSION};
-use anyhow::{bail, ensure, Context, Result};
-use serde_json::Value;
-use std::{
-    fs::{self, File, OpenOptions},
-    io::Write,
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
-    path::{Path, PathBuf},
-    process::Command,
+//! Architecture: The form owns an Attachments draft and redraws its list after each change. Only
+//! the caller stores the result, so Cancel leaves the machine as it was.
+use crate::{
+    app::App,
+    attachments::{Attachments, Device, Kind},
+    chooser::Pick,
+    editor::{captioned, hint, FORM_GAP},
+    i18n::tr,
+    icons::{Glyph, Ink},
+    menu::{self, Item, Mark},
+    modal::{Choice, Modal},
+    model::{validate_path, Machine},
+    widgets::{self, report, Panel, UiResult},
 };
+use hextk::{
+    check_button::CheckButton, entry::Entry, widget_box::WidgetBox, widget_object::OwnedWidget,
+    SpinButton,
+};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
-pub struct Store {
-    pub root: PathBuf,
-    pub catalog: Catalog,
-    _lock: LibraryLock,
+const MAX_DISK_GIB: f64 = 65536.0;
+const BUTTON_GAP: i16 = 8;
+const TRASH_ICON: u32 = 16;
+
+/// The new system disk offered while a machine is being created.
+struct SystemDisk {
+    create: CheckButton,
+    size: SpinButton,
 }
 
-/// Exclusive flock on manager.lock, held from Store::open until the Store drops.
-///
-/// flock belongs to the open file description, not to one descriptor. A child forked by
-/// any thread (for example a QEMU or helper launch) shares that description until its exec
-/// closes the close-on-exec copy, so closing our descriptor alone could leave the library
-/// locked for that window. Drop therefore unlocks the description explicitly. Children
-/// never keep the lock: the descriptor is close-on-exec and is unlocked here at drop.
-struct LibraryLock {
-    file: File,
+pub struct StorageForm {
+    list: Rc<DeviceList>,
+    shared: Entry,
+    system: Option<SystemDisk>,
 }
 
-impl LibraryLock {
-    fn acquire(path: &Path) -> Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(path)?;
-        // Lock is held for this store's lifetime; other managers cannot overwrite its catalog.
-        ensure!(
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-            "Another manager is already using this library."
-        );
-        Ok(Self { file })
-    }
+struct DeviceList {
+    app: App,
+    rows: WidgetBox,
+    draft: RefCell<Attachments>,
 }
 
-impl Drop for LibraryLock {
-    fn drop(&mut self) {
-        // Unlocking cannot fail for a valid descriptor that this value owns.
-        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
-    }
-}
-
-impl Store {
-    pub fn open(root: &Path) -> Result<Self> {
-        ensure!(!root.is_symlink(), "Data directory must not be a symlink");
-        fs::create_dir_all(root)?;
-        let root = root.canonicalize()?;
-        let lock = LibraryLock::acquire(&root.join("manager.lock"))?;
-        let path = root.join("machines.json");
-        let catalog: Catalog = if path.exists() {
-            serde_json::from_slice(&fs::read(path)?)?
+impl StorageForm {
+    pub fn build(
+        app: &App,
+        page: &WidgetBox,
+        machine: &Machine,
+        disk_gib: Option<u64>,
+    ) -> UiResult<Self> {
+        let list = Rc::new(DeviceList {
+            app: app.clone(),
+            rows: widgets::column(0),
+            draft: RefCell::new(Attachments::of(machine)),
+        });
+        widgets::add(page, list.rows.clone())?;
+        list.refresh()?;
+        widgets::add(page, list.clone().add_button()?)?;
+        hint(page, "Remove detaches the device. Image files are kept.")?;
+        let system = if let Some(size) = disk_gib {
+            Some(system_disk(page, machine, size)?)
         } else {
-            Catalog::default()
+            None
         };
-        ensure!(
-            catalog.version == SCHEMA_VERSION,
-            "Unsupported library version; no changes were made."
-        );
-        for machine in &catalog.machines {
-            machine.validate()?;
-        }
-        let mut ids: Vec<_> = catalog.machines.iter().map(|m| m.id).collect();
-        ids.sort();
-        ids.dedup();
-        ensure!(
-            ids.len() == catalog.machines.len(),
-            "Duplicate VM identity in catalog"
-        );
+        let folder = machine
+            .shared_folder
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (line, shared) = app.path_field(&folder, Pick::Folder)?;
+        captioned(page, "Shared folder · read/write", line)?;
+        hint(page, "Shared folders use 9p and need guest support.")?;
         Ok(Self {
-            root,
-            catalog,
-            _lock: lock,
+            list,
+            shared,
+            system,
         })
     }
 
-    pub fn persist(&self, machines: Vec<Machine>) -> Result<()> {
-        let catalog = Catalog {
-            version: SCHEMA_VERSION,
-            machines,
-        };
-        let mut temporary = tempfile::NamedTempFile::new_in(&self.root)?;
-        serde_json::to_writer_pretty(&mut temporary, &catalog)?;
-        temporary.write_all(b"\n")?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(self.root.join("machines.json"))?;
-        File::open(&self.root)?.sync_all()?;
-        Ok(())
-    }
-
-    pub fn save(&mut self, machine: Machine) -> Result<()> {
-        machine.validate()?;
-        let mut next = self.catalog.machines.clone();
-
-        if let Some(old) = next.iter_mut().find(|old| old.id == machine.id) {
-            *old = machine;
-        } else {
-            next.push(machine);
-        }
-        self.persist(next.clone())?;
-        self.catalog.machines = next;
-        Ok(())
-    }
-
-    pub fn remove(&mut self, id: uuid::Uuid) -> Result<()> {
-        let next: Vec<_> = self
-            .catalog
-            .machines
-            .iter()
-            .filter(|m| m.id != id)
-            .cloned()
-            .collect();
-        self.persist(next.clone())?;
-        self.catalog.machines = next;
-        Ok(())
-    }
-}
-
-pub fn image_command(binary: &Path, arguments: &[&str], paths: &[&Path]) -> Result<String> {
-    let result = Command::new(binary)
-        .args(arguments)
-        .args(paths)
-        .output()
-        .context("Could not run qemu-img")?;
-
-    if !result.status.success() {
-        bail!(
-            "Disk operation failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-    }
-    Ok(String::from_utf8(result.stdout)?)
-}
-
-pub fn inspect(binary: &Path, path: &Path) -> Result<Value> {
-    ensure!(
-        path.is_file(),
-        "Disk image does not exist: {}",
-        path.display()
-    );
-    Ok(serde_json::from_str(&image_command(
-        binary,
-        &["info", "--output=json"],
-        &[path],
-    )?)?)
-}
-
-/// Inspect an existing disk or definition without booting a guest or modifying its storage.
-pub fn open_machine(image_tool: &Path, path: &Path) -> Result<Machine> {
-    use std::io::Read;
-    const MAX_DEFINITION_BYTES: u64 = 1024 * 1024;
-    let path = path
-        .canonicalize()
-        .context("The selected VM file could not be opened")?;
-    let machine = if path.extension().and_then(|v| v.to_str()) == Some("json") {
-        let mut bytes = Vec::new();
-        File::open(&path)?
-            .take(MAX_DEFINITION_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= MAX_DEFINITION_BYTES,
-            "VM definition exceeds the size limit"
-        );
-        let mut machine: Machine =
-            serde_json::from_slice(&bytes).context("Choose an exported Qemu machine definition")?;
-        let directory = path.parent().context("Missing VM directory")?;
-
-        for disk in &mut machine.disks {
-            if disk.path.is_relative() {
-                disk.path = directory.join(&disk.path);
-            }
-        }
-        for path in machine
-            .optical
-            .iter_mut()
-            .chain(machine.floppies.iter_mut().map(|disk| &mut disk.path))
+    /// Store the draft and return the size of a disk to create, or zero.
+    pub fn apply(&self, machine: &mut Machine) -> UiResult<u64> {
+        let draft = self.list.draft.borrow();
+        draft.apply(machine);
+        let folder = self.shared.get_text().unwrap_or_default();
+        let folder = folder.trim();
+        machine.shared_folder = (!folder.is_empty()).then(|| PathBuf::from(folder));
+        if let Some(system) = self
+            .system
+            .as_ref()
+            .filter(|s| s.create.is_active() && !draft.has_disk())
         {
-            if path.is_relative() {
-                *path = directory.join(&*path);
-            }
+            system.size.update()?;
+            Ok(system.size.value() as u64)
+        } else {
+            Ok(0)
         }
-        if let Some(iso) = machine.iso.as_mut() {
-            if iso.is_relative() {
-                *iso = directory.join(&*iso);
-            }
-        }
-        machine
-    } else {
-        let info = inspect(image_tool, &path)?;
-        let format = info["format"].as_str().context("Disk format missing")?;
-        ensure!(
-            matches!(format, "raw" | "qcow2"),
-            "Choose a raw or qcow2 disk image"
-        );
-        let name = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let mut machine = Machine::new(name);
-        machine.disks.push(crate::model::Disk {
-            kind: crate::model::DiskKind::Hdd,
-            path,
-            format: format.into(),
-            read_only: false,
-        });
-        machine
-    };
-    machine.validate()?;
-    Ok(machine)
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn system_disk(page: &WidgetBox, machine: &Machine, disk_gib: u64) -> UiResult<SystemDisk> {
+    let create = CheckButton::new(tr("Create a system disk when no disk is attached"));
+    create.set_active(machine.disks.is_empty())?;
+    let size = SpinButton::with_range(1.0, MAX_DISK_GIB, 1.0)?;
+    size.set_value(disk_gib as f64)?;
+    size.widget().set_sensitive(create.is_active())?;
+    let control = size.clone();
+    create.connect_toggled(move |change| {
+        report(
+            control
+                .widget()
+                .set_sensitive(change.current)
+                .map_err(Into::into),
+        );
+    })?;
+    widgets::add(page, create.clone())?;
+    captioned(page, "New system disk · GiB", size.clone())?;
+    Ok(SystemDisk { create, size })
+}
 
-    /// A duplicated descriptor shares the open file description exactly as a forked,
-    /// not yet exec'd child does, so this reproduces that window deterministically.
-    #[test]
-    fn dropping_the_store_releases_a_lock_shared_with_a_forked_child() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(directory.path()).unwrap();
-        let forked_copy = store._lock.file.try_clone().unwrap();
-
-        assert!(Store::open(directory.path()).is_err());
-        drop(store);
-        assert!(Store::open(directory.path()).is_ok());
-        drop(forked_copy);
+impl DeviceList {
+    /// Rebuild later, because the button that asked for it is one of the rows.
+    fn refresh_later(self: &Rc<Self>) {
+        let list = self.clone();
+        self.app.context().post(move || report(list.refresh()));
     }
+
+    fn refresh(self: &Rc<Self>) -> UiResult {
+        widgets::clear(&self.rows)?;
+        let devices = self.draft.borrow().0.clone();
+
+        if devices.is_empty() {
+            hint(&self.rows, "No devices attached")?;
+        }
+        for (index, device) in devices.iter().enumerate() {
+            widgets::add(&self.rows, self.row(index, device)?)?;
+        }
+        OwnedWidget::new(self.rows.clone()).show_all()?;
+        Ok(())
+    }
+
+    fn row(self: &Rc<Self>, index: usize, device: &Device) -> UiResult<Panel> {
+        let buttons = widgets::row(BUTTON_GAP);
+        let edit = widgets::button(None, tr("Edit"), "ql-neutral ql-small")?;
+        let remove = widgets::icon_button(
+            Glyph::Trash,
+            TRASH_ICON,
+            Ink::Normal,
+            tr("Remove"),
+            "ql-round",
+        )?;
+        let list = self.clone();
+        let kept = device.clone();
+        edit.connect_clicked(move |_| {
+            let target = list.clone();
+            report(device_dialog(&list.app, &kept, move |device| {
+                if let Some(slot) = target.draft.borrow_mut().0.get_mut(index) {
+                    *slot = device;
+                }
+                target.refresh_later();
+            }));
+        })?;
+        let list = self.clone();
+        remove.connect_clicked(move |_| {
+            let mut draft = list.draft.borrow_mut();
+
+            if index < draft.0.len() {
+                draft.0.remove(index);
+            }
+            drop(draft);
+            list.refresh_later();
+        })?;
+        widgets::add(&buttons, edit)?;
+        widgets::add(&buttons, remove)?;
+        let name = device.disk.path.file_name().unwrap_or_default();
+        let detail = format!(
+            "{} · {} · {}",
+            device.kind.short(),
+            device.disk.format.to_uppercase(),
+            device.disk.path.display()
+        );
+        widgets::setting(
+            Some(Glyph::Disk),
+            &name.to_string_lossy(),
+            &detail,
+            Some(OwnedWidget::new(buttons)),
+        )
+    }
+
+    fn add_button(self: Rc<Self>) -> UiResult<WidgetBox> {
+        let line = widgets::row(BUTTON_GAP);
+        let button = widgets::button(Some(Glyph::Plus), tr("Add"), "ql-neutral ql-small")?;
+        let anchor = button.widget().clone();
+        let context = self.app.context().clone();
+        button.connect_clicked(move |_| {
+            let items = Kind::ALL
+                .into_iter()
+                .map(|kind| {
+                    let list = self.clone();
+                    Item::new(Mark::Icon(Glyph::Disk), tr(kind.add_title()), move || {
+                        list.add(kind)
+                    })
+                })
+                .collect();
+            report(menu::open(&anchor, &context, items));
+        })?;
+        widgets::add(&line, button)?;
+        Ok(line)
+    }
+
+    fn add(self: &Rc<Self>, kind: Kind) {
+        if let Some(limit) = self.draft.borrow().full(kind) {
+            let text = tr("Maximum number of devices:");
+            self.app.error(&format!("{text} {limit}"));
+            return;
+        }
+        let blank = Device {
+            kind,
+            disk: kind.blank(),
+        };
+        let list = self.clone();
+        report(device_dialog(&self.app, &blank, move |device| {
+            list.draft.borrow_mut().0.push(device);
+            list.refresh_later();
+        }));
+    }
+}
+
+fn device_dialog(app: &App, device: &Device, done: impl Fn(Device) + 'static) -> UiResult {
+    let form = widgets::column(FORM_GAP);
+    let (line, path) = app.path_field(&device.disk.path.to_string_lossy(), Pick::File)?;
+    app.accept_on_enter(&path);
+    captioned(&form, "Image file", line)?;
+    let format = widgets::drop_down()?;
+    format.append(Some("qcow2"), "QCOW2")?;
+    format.append(Some("raw"), tr("Raw"))?;
+    format.set_active_id(Some(&device.disk.format))?;
+    let read_only = CheckButton::new(tr("Read only"));
+    read_only.set_active(device.disk.read_only)?;
+
+    if device.kind != Kind::Optical {
+        captioned(&form, "Image format", format.clone())?;
+        widgets::add(&form, read_only.clone())?;
+    }
+    let target = app.clone();
+    let original = device.clone();
+    let field = path.clone();
+    let apply = Choice::primary("Apply", move || {
+        let mut device = original.clone();
+        device.disk.path = PathBuf::from(field.get_text().unwrap_or_default().trim());
+        device.disk.read_only = read_only.is_active();
+
+        if let Some(id) = format.get_active_id() {
+            device.disk.format = id;
+        }
+        if let Err(error) = validate_path(&device.disk.path) {
+            target.error(&error.to_string());
+            return false;
+        }
+        done(device);
+        true
+    });
+    app.show_modal(
+        Modal::new("Storage device", form, vec![Choice::cancel(), apply]).focused(path),
+    )?;
+    Ok(())
 }

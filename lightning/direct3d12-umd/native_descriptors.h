@@ -97,3 +97,10 @@ UINT APIENTRY ql_dx12_native_descriptor_public_increment(D3D12DDI_HDEVICE,D3D12D
 void APIENTRY ql_dx12_native_create_sampler(D3D12DDI_HDEVICE,const D3D12DDIARG_CREATE_SAMPLER *,D3D12DDI_CPU_DESCRIPTOR_HANDLE);
 HRESULT ql_dx12_native_descriptor_create_sampler(uintptr_t device,uint64_t cookie,const QLDX12_ND_SAMPLER *shape,uintptr_t destination);
 HRESULT ql_dx12_native_sampler_descriptor_shape(uintptr_t device,uint64_t cookie,uintptr_t handle,QLDX12_ND_SAMPLER *shape,uint64_t *generation);
+
+HRESULT ql_dx12_native_descriptor_create_sampled_image_mapping(uintptr_t,uint64_t,const QLDX12_ND_SAMPLED_IMAGE *,UINT,uintptr_t);
+
+HRESULT ql_dx12_native_descriptor_create_sampled_image_options(uintptr_t,uint64_t,const QLDX12_ND_SAMPLED_IMAGE *,UINT,UINT,uintptr_t);
+
+HRESULT ql_dx12_native_descriptor_create_attachment_public(uintptr_t,uint64_t,const QLDX12_ND_VIEW *,uintptr_t,UINT);
+void APIENTRY ql_dx12_native_create_rtv(D3D12DDI_HDEVICE,const D3D12DDIARG_CREATE_RENDER_TARGET_VIEW_0002 *,D3D12DDI_CPU_DESCRIPTOR_HANDLE);

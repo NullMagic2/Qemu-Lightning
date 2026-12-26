@@ -15,6 +15,7 @@
 #include "transport.h"
 #include "graphics_adapter.h"
 #include "memory_policy.h"
+C_ASSERT(sizeof(QLV_NATIVE_CONTEXT)==32);
 
 typedef struct QLV_KERNEL_CLIENT {
     void *device;
@@ -51,6 +52,23 @@ typedef struct QLV_KERNEL_ALLOCATION_LEASE {
     ULONG generation;
     BOOLEAN pending;
 } QLV_KERNEL_ALLOCATION_LEASE;
+typedef struct QLV_KERNEL_NATIVE_QUEUE {
+    LIST_ENTRY link, jobs;
+    UINT64 token, session, queue_key;
+    ULONG generation;
+    PEPROCESS process;
+} QLV_KERNEL_NATIVE_QUEUE;
+typedef struct QLV_KERNEL_NATIVE_JOB {
+    LIST_ENTRY link, all_link;
+    UINT64 token, queue_token, session, completion_sync;
+    ULONG generation;
+    PEPROCESS process;
+    BOOLEAN claimed, attempted, fence_sent, complete;
+    QLV_NATIVE_JOB_PACKET packet;
+    UCHAR payload[];
+} QLV_KERNEL_NATIVE_JOB;
+/* Module-lifetime token space: replacement adapters cannot reuse old handles. */
+static volatile LONG64 next_native_queue_token;
 typedef struct QLV_KERNEL_ADAPTER {
     DXGKRNL_INTERFACE kernel;
     KMUTEX guard;
@@ -80,6 +98,8 @@ typedef struct QLV_KERNEL_ADAPTER {
     BOOLEAN closing, lost, busy;
     void *request_dma, *response_dma, *large_request_dma;
     QLV_KERNEL_CLIENT clients[QLV_KERNEL_MAX_CLIENTS];
+    LIST_ENTRY native_queues, native_jobs;
+    ULONG native_job_count, native_claimed_count;
     QLV_KERNEL_MAPPING mappings[QLV_KERNEL_MAX_MAPPINGS];
     UINT64 allocation_context, next_allocation_lease;
     ULONG allocation_generation, allocation_host_flags;
@@ -849,6 +869,54 @@ done:
     return status;
 }
 
+NTSTATUS QlvKernelRegisterAllocationScanout(void *transport, UINT64 token, void *packet)
+{
+    QLV_KERNEL_ADAPTER *adapter = transport;
+    QLV_HEADER *output = packet, request, reply;
+    QLV_KERNEL_ALLOCATION_LEASE *lease = NULL;
+    NTSTATUS status;
+    SIZE_T index;
+    if (!adapter || !token || !output || output->magic != QLV_MAGIC ||
+        output->version != QLV_VERSION || output->operation != QLV_REGISTER_SCANOUT ||
+        output->payload_bytes || !qlv_kernel_request(output, sizeof(*output)))
+        return STATUS_INVALID_PARAMETER;
+    if (!ExAcquireRundownProtection(&adapter->rundown))
+        return STATUS_DEVICE_NOT_READY;
+    status = enter(adapter);
+    if (status != STATUS_SUCCESS)
+        goto done;
+    observe_worker_loss(adapter);
+    if (adapter->closing || adapter->lost || !adapter->interrupt_enabled) {
+        status = STATUS_DEVICE_NOT_READY;
+        goto unlocked;
+    }
+    for (index = 0; index < QLV_KERNEL_MAX_ALLOCATION_LEASES; ++index)
+        if (adapter->allocation_leases[index].token == token) {
+            lease = &adapter->allocation_leases[index];
+            break;
+        }
+    if (!lease || lease->pending || lease->generation != adapter->generation ||
+        adapter->allocation_generation != adapter->generation ||
+        (ULONG)output->resource != (ULONG)lease->resource) {
+        status = STATUS_INVALID_PARAMETER;
+        goto unlocked;
+    }
+    request = *output;
+    request.context = adapter->allocation_context;
+    request.resource = lease->resource;
+    status = exchange(adapter, &request, NULL, &reply, NULL, (ULONG)QLV_HEADER_BYTES);
+    if (NT_SUCCESS(status)) {
+        *output = reply;
+        if (reply.status != QLV_STATUS_SUCCESS)
+            status = reply.status == QLV_STATUS_UNSUPPORTED ? STATUS_NOT_SUPPORTED : STATUS_UNSUCCESSFUL;
+    }
+unlocked:
+    leave(adapter);
+done:
+    ExReleaseRundownProtection(&adapter->rundown);
+    return status;
+}
+
 void QlvKernelReleaseAllocation(void *transport, UINT64 token)
 {
     QLV_KERNEL_ADAPTER *adapter = transport;
@@ -1129,6 +1197,8 @@ NTSTATUS QlvKernelCreate(const DXGKRNL_INTERFACE *kernel, const CM_RESOURCE_LIST
     adapter->control = control;
     adapter->graphics_bar_base = graphics;
     adapter->generation = 1;
+    InitializeListHead(&adapter->native_queues);
+    InitializeListHead(&adapter->native_jobs);
     KeInitializeMutex(&adapter->guard, 0);
     KeInitializeEvent(&adapter->completion, SynchronizationEvent, FALSE);
     KeInitializeSpinLock(&adapter->watch_lock);
@@ -1183,6 +1253,92 @@ NTSTATUS QlvKernelCreate(const DXGKRNL_INTERFACE *kernel, const CM_RESOURCE_LIST
     return STATUS_SUCCESS;
 }
 
+#include "kernel_native_jobs.inc"
+
+NTSTATUS QlvKernelNativeQueueBind(void *transport,const QLV_NATIVE_CONTEXT *binding,
+                                  UINT64 *token)
+{
+    QLV_KERNEL_ADAPTER *adapter=transport;
+    QLV_KERNEL_NATIVE_QUEUE *queue;
+    QLV_KERNEL_CLIENT *client=NULL;
+    NTSTATUS status;
+    SIZE_T index;
+    if(!adapter || !binding || !token || KeGetCurrentIrql()!=PASSIVE_LEVEL ||
+       binding->magic!=QLV_NATIVE_CONTEXT_MAGIC || binding->version!=QLV_NATIVE_CONTEXT_VERSION ||
+       binding->bytes!=sizeof(*binding) || !binding->session || !binding->queue_key)
+        return STATUS_INVALID_PARAMETER;
+    if(!ExAcquireRundownProtection(&adapter->rundown))return STATUS_DEVICE_NOT_READY;
+    status=enter(adapter);
+    if(!NT_SUCCESS(status))goto done;
+    observe_worker_loss(adapter);
+    if(adapter->closing || adapter->lost){status=STATUS_DEVICE_REMOVED;goto unlocked;}
+    for(index=0;index<QLV_KERNEL_MAX_CLIENTS;++index)
+        if(adapter->clients[index].context==binding->session &&
+           adapter->clients[index].process==PsGetCurrentProcess()){
+            client=&adapter->clients[index];break;
+        }
+    if(!client){status=STATUS_ACCESS_DENIED;goto unlocked;}
+    if(stale(adapter,client)){status=STATUS_DEVICE_REMOVED;goto unlocked;}
+    for(LIST_ENTRY *entry=adapter->native_queues.Flink;entry!=&adapter->native_queues;entry=entry->Flink){
+        queue=CONTAINING_RECORD(entry,QLV_KERNEL_NATIVE_QUEUE,link);
+        if(queue->process==client->process && queue->queue_key==binding->queue_key){
+            status=STATUS_OBJECT_NAME_COLLISION;goto unlocked;
+        }
+    }
+    queue=ExAllocatePool2(POOL_FLAG_NON_PAGED,sizeof(*queue),(ULONG)QLV_KERNEL_POOL_TAG);
+    if(!queue){status=STATUS_INSUFFICIENT_RESOURCES;goto unlocked;}
+    LONG64 previous=InterlockedCompareExchange64(&next_native_queue_token,0,0);
+    for(;;){
+        if(previous==MAXLONGLONG){
+            ExFreePoolWithTag(queue,(ULONG)QLV_KERNEL_POOL_TAG);
+            status=STATUS_INSUFFICIENT_RESOURCES;goto unlocked;
+        }
+        LONG64 observed=InterlockedCompareExchange64(&next_native_queue_token,previous+1,previous);
+        if(observed==previous)break;
+        previous=observed;
+    }
+    queue->token=(UINT64)previous+1;
+    queue->session=client->context;queue->generation=client->generation;
+    queue->process=client->process;queue->queue_key=binding->queue_key;
+    ObReferenceObject(queue->process);
+    InitializeListHead(&queue->jobs);
+    InsertTailList(&adapter->native_queues,&queue->link);
+    *token=queue->token;
+    status=STATUS_SUCCESS;
+unlocked:
+    leave(adapter);
+done:
+    ExReleaseRundownProtection(&adapter->rundown);
+    return status;
+}
+
+NTSTATUS QlvKernelNativeQueueRelease(void *transport,UINT64 token)
+{
+    QLV_KERNEL_ADAPTER *adapter=transport;
+    if(!adapter || !token)return STATUS_SUCCESS;
+    if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_DEVICE_STATE;
+    if(!ExAcquireRundownProtection(&adapter->rundown))return STATUS_DEVICE_NOT_READY;
+    NTSTATUS status=enter(adapter);
+    if(NT_SUCCESS(status)){
+        /* Context destruction is the native UMD's OS drain barrier. Refuse
+         * it while the engine still owns any job from this context. */
+        for(LIST_ENTRY *e=adapter->native_jobs.Flink;e!=&adapter->native_jobs;e=e->Flink){
+            QLV_KERNEL_NATIVE_JOB *job=CONTAINING_RECORD(e,QLV_KERNEL_NATIVE_JOB,all_link);
+            if(job->queue_token==token && job->claimed){status=STATUS_DEVICE_BUSY;break;}
+        }
+        if(status==STATUS_SUCCESS)
+            for(LIST_ENTRY *entry=adapter->native_queues.Flink;entry!=&adapter->native_queues;entry=entry->Flink){
+                QLV_KERNEL_NATIVE_QUEUE *queue=CONTAINING_RECORD(entry,QLV_KERNEL_NATIVE_QUEUE,link);
+                if(queue->token==token){
+                    native_discard_staged(adapter,queue);RemoveEntryList(entry);
+                    ObDereferenceObject(queue->process);ExFreePoolWithTag(queue,(ULONG)QLV_KERNEL_POOL_TAG);break;
+                }
+            }
+        leave(adapter);
+    }
+    ExReleaseRundownProtection(&adapter->rundown);return status;
+}
+
 NTSTATUS QlvKernelDeviceClose(void *transport, void *device_owner)
 {
     QLV_KERNEL_ADAPTER *adapter = transport;
@@ -1232,8 +1388,13 @@ NTSTATUS QlvKernelDestroy(void *transport)
 
     if (adapter->interrupt_enabled)
         return STATUS_INVALID_DEVICE_STATE;
-    /* Miniport has stopped admitting new callbacks before entering Destroy.
-     * Existing Escape/DeviceClose owners release rundown before DMA/BAR free. */
+    /* Stop joins the engine and retires every claimed native job first. Close
+     * admission under the same mutex as Claim before draining short callbacks. */
+    status=enter(adapter);
+    if(!NT_SUCCESS(status))return status;
+    if(adapter->native_claimed_count){leave(adapter);return STATUS_DEVICE_BUSY;}
+    adapter->closing=TRUE;
+    leave(adapter);
     ExWaitForRundownProtectionRelease(&adapter->rundown);
     status = enter(adapter);
 
@@ -1268,6 +1429,13 @@ NTSTATUS QlvKernelDestroy(void *transport)
     for (index = 0; index < QLV_KERNEL_MAX_CLIENTS; index++)
         if (adapter->clients[index].process)
             release_client(adapter, &adapter->clients[index]);
+    while(!IsListEmpty(&adapter->native_queues)){
+        QLV_KERNEL_NATIVE_QUEUE *queue=CONTAINING_RECORD(RemoveHeadList(&adapter->native_queues),
+                                                        QLV_KERNEL_NATIVE_QUEUE,link);
+        native_discard_staged(adapter,queue);
+        ObDereferenceObject(queue->process);
+        ExFreePoolWithTag(queue,(ULONG)QLV_KERNEL_POOL_TAG);
+    }
     adapter->allocation_context = 0;
     adapter->allocation_host_flags = 0;
     status = adapter->kernel.DxgkCbUnmapMemory(adapter->kernel.DeviceHandle, adapter->registers);
@@ -1320,6 +1488,12 @@ NTSTATUS QlvKernelEscape(void *transport, void *device_owner, const DXGKARG_ESCA
     }
     request = snapshot;
 
+    if(((const QLV_NATIVE_JOB_PACKET*)snapshot)->magic==QLV_NATIVE_JOB_MAGIC){
+        status=native_job_escape(adapter,device_owner,args,snapshot);
+        ExFreePoolWithTag(snapshot,(ULONG)QLV_KERNEL_POOL_TAG);
+        ExReleaseRundownProtection(&adapter->rundown);
+        return status;
+    }
     if (!qlv_kernel_request(request, args->PrivateDriverDataSize)) {
         ExFreePoolWithTag(snapshot, (ULONG)QLV_KERNEL_POOL_TAG);
         ExReleaseRundownProtection(&adapter->rundown);
@@ -1392,6 +1566,9 @@ NTSTATUS QlvKernelEscape(void *transport, void *device_owner, const DXGKARG_ESCA
         reply.status = (LONG)QLV_STATUS_SUCCESS;
         reply.payload_bytes = 0;
         goto respond;
+    }
+    if(native_sync_mutation(adapter,request,(const UCHAR*)snapshot+sizeof(*request))){
+        status=STATUS_ACCESS_DENIED;goto unlocked;
     }
     if (request->operation == QLV_WATCH_SYNCS) {
         status = watch(adapter, client, request, (PUCHAR)snapshot + sizeof(*request), &reply);

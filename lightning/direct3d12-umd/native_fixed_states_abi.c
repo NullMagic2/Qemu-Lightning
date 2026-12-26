@@ -10,7 +10,7 @@
 #include <string.h>
 
 /* Shared Rust policy validates every normalized factor/operation, including
- * alpha restrictions and unsupported dual-source factors. */
+ * alpha restrictions and native secondary-source factors. */
 unsigned char ql_dx12_native_blend_supported(uint64_t value);
 static HRESULT blend_target_value(const D3D12DDI_RENDER_TARGET_BLEND_DESC *target, UINT *value)
 {
@@ -53,19 +53,19 @@ static HRESULT rasterizer_value(const D3D12DDI_RASTERIZER_DESC *args, UINT *valu
     if ((args->FillMode != D3D12DDI_FILL_MODE_SOLID && args->FillMode != D3D12DDI_FILL_MODE_WIREFRAME) ||
         (args->CullMode != D3D12DDI_CULL_MODE_NONE && args->CullMode != D3D12DDI_CULL_MODE_FRONT && args->CullMode != D3D12DDI_CULL_MODE_BACK) ||
         (args->FrontCounterClockwise != FALSE && args->FrontCounterClockwise != TRUE) ||
-        args->DepthBias != 0 || args->DepthBiasClamp != 0.0f ||
-        args->SlopeScaledDepthBias != 0.0f || args->DepthClipEnable != TRUE ||
+        !ql_dx12_native_raster_bias_supported(args->DepthBiasClamp,args->SlopeScaledDepthBias) || (args->DepthClipEnable != FALSE && args->DepthClipEnable != TRUE) ||
         args->ScissorEnable != TRUE || args->MultisampleEnable != FALSE ||
-        args->AntialiasedLineEnable != FALSE || args->ForcedSampleCount != 0 ||
+        args->AntialiasedLineEnable != FALSE || (args->ForcedSampleCount!=0 && args->ForcedSampleCount!=1 && args->ForcedSampleCount!=4 && args->ForcedSampleCount!=8 && args->ForcedSampleCount!=16) ||
         args->ConservativeRasterizationMode != D3D12DDI_CONSERVATIVE_RASTERIZATION_MODE_OFF) {
         return E_INVALIDARG;
     }
 
-    *value = QLDX12_NF_RASTER_SUPPORTED_FLAGS;
+    *value = QLDX12_NF_RASTER_SCISSOR | (args->DepthClipEnable ? QLDX12_NF_RASTER_DEPTH_CLIP : 0);
     if(args->CullMode==D3D12DDI_CULL_MODE_FRONT)*value|=QLDX12_NF_RASTER_CULL_FRONT;
     if(args->CullMode==D3D12DDI_CULL_MODE_BACK)*value|=QLDX12_NF_RASTER_CULL_BACK;
     if(args->FrontCounterClockwise)*value|=QLDX12_NF_RASTER_FRONT_CCW;
     if(args->FillMode==D3D12DDI_FILL_MODE_WIREFRAME)*value|=QLDX12_NF_RASTER_WIREFRAME;
+    *value|=args->ForcedSampleCount<<QLDX12_NF_RASTER_FORCED_SAMPLE_SHIFT;
     return S_OK;
 }
 
@@ -267,9 +267,9 @@ static void APIENTRY rasterizer_create(D3D12DDI_HDEVICE device,
         status = rasterizer_value(&snapshot, &value);
 
         if (SUCCEEDED(status)) {
-            status = ql_dx12_native_fixed_state_create((uintptr_t)device.pDrvPrivate,
-                device_cookie, (uintptr_t)state.pDrvPrivate,
-                QLDX12_NATIVE_KIND_RASTERIZER_STATE, value, &cookie);
+            status = ql_dx12_native_rasterizer_create((uintptr_t)device.pDrvPrivate,
+                device_cookie, (uintptr_t)state.pDrvPrivate,value,snapshot.DepthBias,
+                snapshot.DepthBiasClamp,snapshot.SlopeScaledDepthBias,&cookie);
         }
 
         if (SUCCEEDED(status)) {

@@ -52,6 +52,7 @@ libui = static_library('qemuui', libui_sources + genh,
   dependencies: [pixman, spice_headers],
   build_by_default: false)
 ui_link = []
+ui_deps = [pixman]
 if get_option('lightning')
   if host_os != 'linux' or meson.is_cross_build()
     error('Lightning supports native Linux builds only')
@@ -59,23 +60,79 @@ if get_option('lightning')
   # console.c belongs to libui and is also linked by standalone UI tools.
   # Keep its Lightning policy libraries with the UI dependency so every
   # consumer resolves the same presentation implementation.
-  scanout_policy = custom_target('lightning-scanout-policy',
-    input: '../lightning/core/scanout_library.rs',
-    depend_files: files('../lightning/core/src/scanout_contract.rs'),
-    output: 'liblightning-scanout.a',
-    command: [find_program('rustc'), '--edition=2024', '--crate-type=staticlib',
-              '-C', 'panic=abort', '-C', 'opt-level=2', '@INPUT@', '-o', '@OUTPUT@'])
-  display_present = static_library('lightning-display',
-    '../lightning/display/present.cpp',
-    '../lightning/display/cadence.cpp',
-    '../lightning/display/presentation_receipt.cpp',
-    include_directories: include_directories('../include'),
-    cpp_args: ['-fno-exceptions', '-fno-rtti'],
-    override_options: ['cpp_std=c++17'])
-  ui_link += [display_present, scanout_policy]
+  # Single unified QEMU Rust staticlib linking contracts, protocol, venus-device,
+  # and display once with panic=abort (zero duplicate std/alloc runtime symbols).
+  lightning_display_cfg = opengl.found() ? 'feature="opengl"' : ''
+  lightning_display_gl_deps = opengl.found() ? files(
+    '../lightning/display/src/cursor_gpu.rs',
+    '../lightning/display/src/gdi_gpu.rs',
+    '../lightning/display/src/gdi_publication.rs',
+    '../lightning/display/src/gl.rs',
+    '../lightning/display/src/gl_area_bridge.rs',
+  ) : files()
+  scanout_policy = custom_target('lightning-qemu-rust',
+    input: files(
+      '../lightning/contracts/src/lib.rs',
+      '../lightning/protocol/src/lib.rs',
+      '../lightning/venus-device/src/lib.rs',
+      '../lightning/display/src/lib.rs',
+      '../lightning/qemu_staticlib.rs',
+    ),
+    depend_files: files(
+      '../lightning/contracts/src/adapter.rs',
+      '../lightning/contracts/src/allocation.rs',
+      '../lightning/contracts/src/device_policy.rs',
+      '../lightning/contracts/src/ffi.rs',
+      '../lightning/contracts/src/header_emit.rs',
+      '../lightning/contracts/src/memory.rs',
+      '../lightning/contracts/src/scanout.rs',
+      '../lightning/contracts/src/transport.rs',
+      '../lightning/protocol/src/apps_wire.rs',
+      '../lightning/protocol/src/bundle.rs',
+      '../lightning/protocol/src/ffi.rs',
+      '../lightning/protocol/src/html.rs',
+      '../lightning/protocol/src/media.rs',
+      '../lightning/protocol/src/sha256.rs',
+      '../lightning/protocol/src/sha256_core.rs',
+      '../lightning/protocol/src/tree.rs',
+      '../lightning/protocol/src/uri_list.rs',
+      '../lightning/protocol/src/viewer_wire.rs',
+      '../lightning/protocol/src/wire.rs',
+      '../lightning/venus-device/src/host_ops.rs',
+      '../lightning/venus-device/src/socket.rs',
+      '../lightning/display/src/cadence.rs',
+      '../lightning/display/src/cursor_policy.rs',
+      '../lightning/display/src/gdi_controller.rs',
+      '../lightning/display/src/gdi_damage.rs',
+      '../lightning/display/src/gdi_protocol.rs',
+      '../lightning/display/src/gdi_runtime.rs',
+      '../lightning/display/src/gtk_damage.rs',
+      '../lightning/display/src/present.rs',
+      '../lightning/display/src/receipts.rs',
+      '../lightning/display/src/types.rs',
+    ) + lightning_display_gl_deps,
+    output: 'liblightning-qemu.a',
+    command: ['sh', '-e', '-c',
+      'd="$(dirname "$7")/lightning-qemu-rlibs" && mkdir -p "$d" && ' +
+      '"$1" --edition=2024 -Dwarnings --crate-type=rlib -C panic=abort -C opt-level=2 "$2" -o "$d/liblightning_contracts.rlib" && ' +
+      '"$1" --edition=2021 -Dwarnings --crate-type=rlib --crate-name lightning_protocol -C panic=abort -C opt-level=2 "$3" -o "$d/liblightning_protocol.rlib" && ' +
+      '"$1" --edition=2024 -Dwarnings --crate-type=rlib -C panic=abort -C opt-level=2 "$4" --extern "lightning_contracts=$d/liblightning_contracts.rlib" -o "$d/liblightning_venus_device.rlib" && ' +
+      '"$1" --edition=2024 -Dwarnings --crate-type=rlib -C panic=abort -C opt-level=2 ${8:+--cfg} ${8:+"$8"} "$5" --extern "lightning_contracts=$d/liblightning_contracts.rlib" -o "$d/liblightning_display.rlib" && ' +
+      '"$1" --edition=2024 -Dwarnings --crate-type=staticlib -C panic=abort -C opt-level=2 "$6" -L "dependency=$d" ' +
+      '--extern "lightning_contracts=$d/liblightning_contracts.rlib" ' +
+      '--extern "lightning_protocol=$d/liblightning_protocol.rlib" ' +
+      '--extern "lightning_venus_device=$d/liblightning_venus_device.rlib" ' +
+      '--extern "lightning_display=$d/liblightning_display.rlib" -o "$7" && ' +
+      'rm -rf "$d"',
+      'lightning-qemu-meson', find_program('rustc'), '@INPUT0@', '@INPUT1@', '@INPUT2@', '@INPUT3@', '@INPUT4@', '@OUTPUT@', lightning_display_cfg])
+  ui_link += [scanout_policy]
+  if opengl.found()
+    ui_deps += [opengl]
+  endif
+  system_ss.add(files('lightning-viewer.c'))
 endif
 ui = declare_dependency(objects: libui.extract_all_objects(recursive: false),
-  dependencies: [pixman], link_with: ui_link)
+  dependencies: ui_deps, link_with: ui_link)
 system_ss.add(png)
 system_ss.add(files(
   'input-barrier.c',
@@ -178,7 +235,6 @@ if gtk.found()
 
   gtk_ss = ss.source_set()
   gtk_ss.add(gtk, vte, pixman, files('gtk.c'))
-  gtk_ss.add(files('gtk-clipboard.c'))
   gtk_ss.add(when: x11, if_true: files('x_keymap.c'))
   gtk_ss.add(when: opengl, if_true: files('gtk-gl-area.c', 'gtk-gl-damage.c'))
   gtk_ss.add(when: [x11, opengl], if_true: files('gtk-egl.c'))

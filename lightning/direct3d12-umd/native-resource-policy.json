@@ -1727,5 +1727,895 @@
     "legacy_compatibility": "Diagnostic shared profiles3/4 may retain the original DeallocateCb if no Deallocate2Cb is provided.",
     "ownership": "Unconfirmed or failed destroy retains the exact OS allocation and Vulkan backing. Only S_OK releases the allocation; subsequent paging-queue cleanup is separately acknowledged. Pending mapping cancellation keeps the mapped fence and queue alive until deallocation acknowledgement.",
     "public_runtime_qualification": false
+  },
+  "native_typeless_color_views": {
+    "production_changes": [
+      "Implement nine ordinary color-only typeless resource families:RGBA32,RGBA16,RG32,RGB10A2,RGBA8,RG16,RG8,R8 and BGRA8. Resource geometry and copies preserve actual texel bit sizes while sampled,RTV and UAV descriptors require explicit same-family typed formats. Existing depth-capable R32 and R16 policies remain separate.",
+      "Create actual Vulkan mutable images and typed sampled/storage/attachment views with selected format-feature checks and exact mip/layer ranges. Typed array-of-one variants,descriptor copies and UAV clear views preserve their selected format. Three-dimensional storage views keep the existing selected sliced-view extension requirement.",
+      "Use typed attachment formats for descriptor reflection and selected blend-support queries instead of inheriting allocation defaults. Keep exact retained image generations and normal pending draw/descriptor/teardown ownership. Compatible typed footprints preserve bit patterns through native image-transfer admission;typeless descriptors and unrelated families remain invalid."
+    ],
+    "typeless_DXGI_families": [
+      1,
+      9,
+      15,
+      23,
+      27,
+      33,
+      48,
+      60,
+      90
+    ],
+    "typed_views": 33,
+    "verification": {
+      "passed": true,
+      "x64_native_ABI": {
+        "passed": 33,
+        "failed": 0,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-typeless-color-abi-final.log"
+      },
+      "pure_policy": {
+        "passed": 82,
+        "failed": 0,
+        "new_unique_tests": 2,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-typeless-color-unit.log"
+      },
+      "modeled_native_typeless_draw_histories": 99,
+      "real_Vulkan": {
+        "radeon": "PASS AMD Radeon RX 7900 XTX (RADV NAVI31): 9 typeless families,33 typed sampled views,31 storage views/2 unsupported storage formats,99 typed mip/layer renders with exact payload and guard readback",
+        "lavapipe": "PASS llvmpipe (LLVM 21.1.8, 256 bits): 9 typeless families,33 typed sampled views,31 storage views/2 unsupported storage formats,99 typed mip/layer renders with exact payload and guard readback",
+        "per_driver": {
+          "typeless_families": 9,
+          "typed_sampled_views": 33,
+          "typed_storage_views": 31,
+          "unsupported_storage_formats": 2,
+          "exact_typed_mip_layer_render_readbacks": 99
+        }
+      },
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "installed_runtime_changed": false,
+      "D1_complete": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Complete RGB32/BGRX and depth-capable typeless classes,packed depth/stencil view contracts,and all remaining native format requirements. Selected unsupported storage formats are declined.",
+      "Complete minimum shader/resource-binding capabilities,remaining mandatory callbacks,resource/heap/kernel contracts and Windows-managed device creation,execution,reuse,teardown and recovery. Full D1 remains the100% target."
+    ],
+    "public_native_d3d12_ready": false,
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-typeless-color.json",
+    "testing_credit": 0
+  },
+  "native_rgb32_textures": {
+    "production_changes": [
+      "Implement native RGB32 FLOAT,UINT,SINT and typeless texture allocation with actual RGBA32 Vulkan backing. Logical format families,dimensions and12-byte texel geometry remain distinct from128-bit physical storage;opaque layout avoids publishing a false row-major map.",
+      "Extend the existing internal GPU copy shader with three-to-four and four-to-three DWORD packing. General and legacy native upload/readback paths retain caller row/slice padding,checked logical offsets and exact source/destination owners. Predicated uploads preserve original texels when disabled;no CPU pixel conversion is used.",
+      "Create exact typed and array-of-one sampled views,including typeless RGB32 alternatives. Vulkan view alpha-one swizzles provide correct absent-channel defaults for float,uint and sint reads. Selected sampled-format reporting follows actual RGBA backing;RGB32 RTV/UAV formats remain outside the implemented contract.",
+      "Release completed command buffers before their retained helper scratch/pipelines. Internal layout and shader creation now publish ownership only after successful Vulkan creation;valid partial compute-pipeline outputs remain owned for cleanup. Allocation failures preserve closed native lists for retry."
+    ],
+    "typed_RGB32_formats": [
+      6,
+      7,
+      8
+    ],
+    "typeless_RGB32_family": 5,
+    "logical_texel_bytes": 12,
+    "physical_texel_bytes": 16,
+    "verification": {
+      "passed": true,
+      "x64_native_ABI": {
+        "passed": 33,
+        "failed": 0,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-rgb32-abi-qualified.log"
+      },
+      "pure_policy": {
+        "passed": 85,
+        "failed": 0,
+        "new_unique_tests": 2,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-rgb32-unit-qualified.log"
+      },
+      "native_R0_RGB32_transfer_draw_histories": 36,
+      "native_helper_allocation_failure_rollbacks": 108,
+      "native_qualification": "Modeled native R0 allocation,typed views,recording,actual Vulkan ABI submission,retry and lifetime;not Windows system-runtime qualification.",
+      "physical_Vulkan": {
+        "radeon": "PASS AMD Radeon RX 7900 XTX (RADV NAVI31):18 actual RGB32 typed/typeless images,1D/2D arrays/3D,four mips,432 GPU pack/unpack transfers,ordinary/false/true predicate histories,exact12-byte payload and padding,72 typed shader loads with alpha1,scratch ownership balanced",
+        "lavapipe": "PASS llvmpipe (LLVM 21.1.8, 256 bits):18 actual RGB32 typed/typeless images,1D/2D arrays/3D,four mips,432 GPU pack/unpack transfers,ordinary/false/true predicate histories,exact12-byte payload and padding,72 typed shader loads with alpha1,scratch ownership balanced",
+        "per_driver": {
+          "typed_and_typeless_images": 18,
+          "dimensions": [
+            "1D arrays",
+            "2D arrays",
+            "3D"
+          ],
+          "mip_levels": 4,
+          "exact_GPU_pack_unpack_transfers": 432,
+          "typed_shader_loads_alpha_one": 72,
+          "predication": [
+            "ordinary",
+            "disabled",
+            "enabled"
+          ],
+          "scratch_ownership_balanced": true
+        }
+      },
+      "remaining_RGB32": "Multisample-quality reporting and remaining required multisample load/resolve contracts.",
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "installed_runtime_changed": false,
+      "D1_complete": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Complete RGB32 multisample-quality reporting and remaining required multisample load/resolve behavior. Complete BGRX and depth-capable typeless/mutable views,packed depth/stencil contracts and remaining native formats.",
+      "Complete minimum native shader/resource-binding capabilities,the remaining mandatory callbacks,heap/resource/GPUVA/kernel contracts,and Windows-managed creation,execution,reuse,teardown and recovery. Full D1 remains the100% target;testing adds zero."
+    ],
+    "public_native_d3d12_ready": false,
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-rgb32.json",
+    "testing_credit": 0
+  },
+  "native_rgb32_multisampling": {
+    "production_changes": [
+      "Query RGB32 and ordinary typeless multisample availability from actual selected shader-image requirements,independently of logical typed render-target support. Unsupported sample counts return zero quality levels;typeless color format queries no longer fall through to depth-format errors.",
+      "Implement typed/typeless RGB32 FLOAT resolve compatibility through the public R0 command path. Source and destination use their own resolve states;INTEGER resolves remain unsupported. Existing selected RGBA32 backing preserves shader-only RGB32 resources and exact12-byte transfer geometry.",
+      "Connect typed and typeless multisample views to native shader draws and FLOAT resolves with retained source/destination owners,closed-list replay and completion retirement. Float,uint,sint sample loads retain alpha-one defaults from exact Vulkan image views."
+    ],
+    "verification": {
+      "passed": true,
+      "native_x64_ABI_cases": 33,
+      "pure_Rust_cases": 86,
+      "new_native_R0_FLOAT_resolve_histories": 12,
+      "native_R0_MS_shapes_and_selected_quality_queries": true,
+      "RADV": {
+        "images": 18,
+        "per_sample_loads": 168,
+        "FLOAT_resolves": 12,
+        "unsupported_combinations": 6
+      },
+      "Lavapipe": {
+        "images": 12,
+        "per_sample_loads": 144,
+        "FLOAT_resolves": 8,
+        "unsupported_combinations": 12
+      },
+      "pixel_scope": "Actual per-sample float,uint,sint loads and uniform-sample FLOAT resolves;exact logical12-byte readback and padding. Varying-sample average qualification remains pending.",
+      "pipeline_build_id": "b7b9733ab811444dd5f9ed6af6b41dfc90534a9f5e9f35a8a368a562f4f45dd2",
+      "source_build_fingerprint_verified": true,
+      "native_32bit_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Complete general standard/center sample-quality pattern contracts;current resources and PSOs accept quality0 only. Qualify varying-sample FLOAT averaging and public Windows runtime acceptance.",
+      "Complete BGRX and depth-capable typeless views,packed depth/stencil formats,minimum shader/resource-binding contracts,mandatory callbacks,heap/GPUVA/kernel execution and Windows-managed native creation,execution,repeat use,teardown and recovery."
+    ],
+    "public_native_d3d12_ready": false,
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-rgb32-ms.json",
+    "testing_credit": 0
+  },
+  "native_standard_sample_patterns": {
+    "production_changes": [
+      "Accept the D3D standard sample-quality sentinel for multisampled native images and graphics PSOs. Admission is conditional on the actual selected Vulkan standardSampleLocations property;quality0 retains its existing implementation-defined path. Center-pattern support remains open.",
+      "Retain the selected immutable sample-location property in backend/device ownership. Requirement,size and creation paths query it under existing device leases;unsupported requests publish no allocation output and clean up constructor claims.",
+      "Preserve the requested sample-quality pattern in normalized PSO recipe version2 without growing the908-byte format. Native PSO reconstruction restores the pattern and repeats selected-device admission instead of silently degrading imports to quality0."
+    ],
+    "verification": {
+      "passed": true,
+      "native_x64_ABI_cases": 33,
+      "pure_Rust_cases": 87,
+      "native_R0_RGB32_resolve_histories": 24,
+      "new_standard_pattern_R0_resolve_histories": 12,
+      "native_MRT_standard_pattern_PSO_recipe_and_blob_reconstructions": 2,
+      "nonstandard_device_rejection": true,
+      "selected_RADV_and_Lavapipe_standardSampleLocations": true,
+      "qualification_limit": "Physical Vulkan properties guarantee the standard pattern;this milestone does not measure fragment sample positions or qualify Windows-managed runtime creation.",
+      "pipeline_build_id": "80f46737af1aa360554912b7ae0525e421d75bb79314b4f86f19c31b1ee871bd",
+      "source_build_fingerprint_verified": true,
+      "native_32bit_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Implement the center multisample pattern and remaining required format/backing contracts. Varying-sample RGB32 FLOAT averaging,pixel-position and native32-bit qualification remain pending.",
+      "Complete minimum shader/resource-binding capabilities,mandatory driver callbacks,heap/GPUVA/kernel execution and Windows-managed native creation,execution,repeat use,teardown and recovery. Full D1 remains the100% target."
+    ],
+    "public_native_d3d12_ready": false,
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-standard-samples.json",
+    "testing_credit": 0
+  },
+  "shared_buffer_import_backend": {
+    "status": "owned shared-buffer backend implemented;public opened heap/resource integration incomplete",
+    "production_changes": [
+      "Shared buffer export records actual byte size,allocation size,memory type and Vulkan buffer usage alongside the paired ICD blob ID. The internal record does not substitute a blob ID for a Windows share handle.",
+      "The owned backend recreates compatible buffers and imports the actual shared allocation,using the original allocation size and memory type,dedicated allocation and required device-address flag. Import requires real importability and compatible handle types;it does not require export support on the importing device.",
+      "Each import owns its own Vulkan buffer and memory object. Failed allocation outputs establish no ownership;bind failures retire successfully allocated memory. Repeated allocation of an already-owned buffer is rejected rather than replacing its memory."
+    ],
+    "verification": {
+      "driver_build_exit": 0,
+      "ABI_executables_passed": 34,
+      "shared_allocation_cases": 6,
+      "surviving_independent_imports": 12,
+      "Vulkan_queue_receipts": 42,
+      "exact_DWORD_comparisons": 98304,
+      "post_import_source_writes_verified": true,
+      "imports_survive_exporter_and_blob_handle_retirement": true,
+      "import_only_without_export_function_verified": true,
+      "allocation_failure_poison_not_owned": true,
+      "bind_failure_memory_retired": true,
+      "import_backend": "Production C through a paired-ICD-shaped OPAQUE_WIN32/blob-to-OPAQUE_FD adapter;actual Lavapipe memory and queue execution",
+      "pipeline_build_id": "6e8b0952402badf5b43951bd772b4dc71b23dbd00862ea518a93e6f3e502a329",
+      "build_input_count": 141,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "public_opened_callbacks_connected": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Connect validated KMD shared-allocation metadata,opened sizing and the public OpenHeapAndResource callback to native heap/resource claims,including texture backing and cross-process Windows ownership.",
+      "Complete the remaining minimum shader and binding,resource/heap/GPUVA,mandatory native callback and kernel execution contracts.",
+      "Verify Windows-managed native device creation,execution,repeat use and teardown. Native32 and physical GPU qualification remain pending;D1 retains its100% target."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-buffer-import.json",
+    "testing_credit": 0
+  },
+  "shared_buffer_registry_import": {
+    "status": "native buffer registry import and lifecycle implemented;public/KMD opened resource integration incomplete",
+    "production_changes": [
+      "Native buffer imports now enter the existing Rust adapter/resource registry through the selected device. Copied immutable allocation facts retain the original physical memory type;native pool,cache policy,quota and token admission remain enforced.",
+      "Imported host backing is not zeroed or mapped during opening. Imported DEFAULT backing is already initialized,so later native initialization cannot clear the shared payload. Each import has an independent native token and actual Vulkan memory owner,with existing nested-map and completion/retirement bookkeeping.",
+      "The internal shared-allocation layout is generated from Rust with C size/offset assertions. A pinned metadata getter captures actual exporting allocation facts without re-exporting a handle. Private buffer ABI records and public opened callback slots remain unchanged.",
+      "Thin internal backend exports allow ownership diagnostics to use these production registry operations. Public heap/resource claims,KMD handle and private metadata decoding,external queue ownership and shared texture imports remain unfinished integration work."
+    ],
+    "verification": {
+      "driver_build_exit": 0,
+      "successful_build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-buffer-import-build2.log",
+      "ABI_executables_passed": 34,
+      "pure_Rust_cases_passed": 96,
+      "modeled_native_profiles": [
+        3,
+        4,
+        5
+      ],
+      "modeled_registry_import_histories": 6,
+      "modeled_independent_import_tokens": 12,
+      "modeled_exact_shared_byte_comparisons": 786432,
+      "imports_do_not_map_or_zero_payload": true,
+      "original_memory_type_retained": true,
+      "nested_maps_and_exporter_first_retirement_verified": true,
+      "invalid_facts_pool_and_real_import_failure_preserve_output": true,
+      "actual_Lavapipe_shared_allocation_cases": 6,
+      "actual_surviving_imports": 12,
+      "actual_Vulkan_queue_receipts": 42,
+      "actual_exact_DWORD_comparisons": 98304,
+      "actual_import_qualification": "Production C backend through paired-ICD-shaped Win32/blob-to-FD adapter;modeled Windows ABI dependency tests qualify registry ownership separately",
+      "pipeline_build_id": "ca5cfc2ae3e582bda212777561c6136506aae3fe5894d222f58938616239f1fb",
+      "build_input_count": 141,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "public_opened_callbacks_connected": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Connect validated KMD shared-allocation/resource metadata,opened sizing and OpenHeapAndResource to actual native heap/resource claims,GPUVA and original states;implement external queue ownership and required sharing synchronization.",
+      "Complete shared texture imports and the remaining minimum shader/binding,resource/heap,mapped execution and mandatory driver callback contracts.",
+      "Qualify Windows-managed D3D12 device creation,execution,repeat use,teardown and recovery,including native32 and physical GPU execution. Full D1 target remains100%."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-buffer-import.json",
+    "testing_credit": 0
+  },
+  "native_heap_allocation_extent": {
+    "status": "native heap allocation extent repaired;public shared metadata/open integration remains incomplete",
+    "production_changes": [
+      "Native buffer WDDM allocation association now registers the whole backing heap extent as its logical allocation size. A resource view keeps its original independent width in native Pair/reflection metadata.",
+      "Previously a257-byte view backed by a64KiB heap produced an allocation descriptor with bytes65536 and logical_bytes257. The actual kernel validator rejected it because allocation bytes must match the page-rounded logical allocation extent. The corrected descriptor uses65536 for both allocation extents;the application view remains257bytes."
+    ],
+    "verification": {
+      "driver_build_exit": 0,
+      "ABI_executables_passed": 34,
+      "pure_Rust_cases_passed": 96,
+      "actual_UMD_descriptors_captured_before": 27,
+      "before_rejected_by_actual_KMD_validator": 27,
+      "actual_UMD_descriptors_captured_after": 27,
+      "after_accepted_by_actual_KMD_validator": 27,
+      "after_rejected_by_actual_KMD_validator": 0,
+      "kernel_validator_source_unchanged": true,
+      "kernel_validator": "Actual state::qlg_validate_allocation linked from unchanged graphics-driver/state.rs and contract.rs,executed in a host validation harness",
+      "resource_width_and_subresource_row_stride_preserved": 257,
+      "allocation_and_logical_heap_extent": 65536,
+      "native_fixture_profiles": [
+        3,
+        4,
+        5
+      ],
+      "kernel_callbacks_executed_in_Windows": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "installed_runtime_changed": false,
+      "pipeline_build_id": "dd85c74d26c1c542f29631f4791416c8dbbeaaef95887bd2f71626a030b44d6a",
+      "build_input_count": 141,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Implement tagged per-allocation native sharing metadata carrying heap geometry,independent resource width and actual Vulkan import facts;connect public opened sizing and heap/resource callbacks with genuine kernel/runtime ownership.",
+      "Complete shared textures,external sharing synchronization,remaining minimum shader/binding/resource/heap/callback contracts and Windows-managed device create/execute/reuse/teardown. Full D1 target remains100%."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-buffer-allocation-extent.json",
+    "accounting": {
+      "D1_percent": 82.94977861569251,
+      "production_point_delta": 0,
+      "basis": "Repair of an already credited native heap/allocation association contract;no extra behavior or fixed patch increment is invented. The production correction makes the existing claim accurate. Tests earn zero.",
+      "testing_credit": 0
+    },
+    "testing_credit": 0
+  },
+  "kernel_native_buffer_share_metadata": {
+    "status": "kernel native allocation metadata,immutable retention and open validation implemented;public UMD integration incomplete",
+    "production_changes": [
+      "A tagged native buffer sharing suffix preserves heap size,independent resource width,allocation size,original memory type and exact Vulkan buffer usage. Rust owns the scalar schema and validation;generated C declarations assert every field offset and the160-byte composite layout. Existing80-byte allocation descriptors and their version remain unchanged.",
+      "The kernel accepts and validates the native record at allocation creation,retains an immutable copy in the existing OS-owned allocation object and holds the actual Venus backing lease. Failed records roll back before backing retention. Existing allocation families continue using the original descriptor.",
+      "Kernel OpenAllocation checks incoming native facts against the original allocation while the Dxgkrnl handle reference pins it. Changed resource width,blob identity,unknown versions and incompatible facts are refused. Successful independent device opens retain the allocation until their actual closes;final destruction releases the backing once.",
+      "This implements kernel metadata retention and open validation. The UMD still needs to construct/runtime-associate the record,decode opened allocation data and reconstruct public heap/resource ownership before its public opened callbacks can be connected."
+    ],
+    "verification": {
+      "full_kernel_build_exit": 0,
+      "kernel_profile": "WDDM2.2",
+      "kernel_ABI_executables_passed": 6,
+      "native_tagged_allocation_fixture_passed": true,
+      "independent_device_opens": 2,
+      "changed_width_and_blob_open_rejections": 4,
+      "Dxgkrnl_handle_acquire_release_pairs": 6,
+      "backing_retains": 1,
+      "final_backing_releases": 1,
+      "kernel_Rust_suites_passed": [
+        16,
+        22,
+        36
+      ],
+      "new_unique_metadata_unit_tests": 2,
+      "kernel_compile_profiles_passed": [
+        "1.3",
+        "2.0",
+        "2.2"
+      ],
+      "UMD_build_exit": 0,
+      "UMD_ABI_executables_passed": 34,
+      "source_snapshot_hashes_verified": 119,
+      "kernel_build_artifacts_verified": 25,
+      "legacy_descriptor_bytes": 80,
+      "native_descriptor_bytes": 160,
+      "legacy_descriptor_and_version_preserved": true,
+      "UMD_pipeline_build_id": "dd85c74d26c1c542f29631f4791416c8dbbeaaef95887bd2f71626a030b44d6a",
+      "UMD_build_input_count": 141,
+      "UMD_native_metadata_producer_connected": false,
+      "public_opened_callbacks_connected": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Implement the UMD producer and OS runtime resource association for native sharing records;decode the actual opened allocation private data and handles in public sizing/creation.",
+      "Restore native heap/resource claims,initial states,GPUVA and external sharing synchronization using the implemented buffer registry import;complete actual shared texture import.",
+      "Finish remaining minimum shader/binding,resource/heap/native callback and kernel execution contracts and Windows-managed create/execute/reuse/teardown. Full D1 remains the100% target."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-share-kernel.json",
+    "testing_credit": 0
+  },
+  "public_native_buffer_share_metadata": {
+    "status": "public buffer native sharing metadata and actual runtime association/retirement implemented;opened callbacks and Windows integration incomplete",
+    "production_changes": [
+      "Public native buffer creation now passes the actual runtime resource handle through the Rust claim constructor into AllocateCb. Standalone public heaps require their real runtime handle too;they still publish no fabricated driver resource key. The original private pair-creation ABI and device-owned allocation format remain unchanged.",
+      "The UMD constructs the tagged native sharing record from the original heap/resource description and actual exported allocation facts. The shared Rust kernel contract validates it before publication. Heap size and independent resource width,physical memory type and exact buffer usage survive the callback boundary.",
+      "The WDDM resource owner retains the runtime and returned kernel resource association. Deallocate/Deallocate2 uses the same runtime resource handle,including successful allocations with missing required output handles. Unconfirmed destruction preserves the owner for retry and acknowledged destruction is not repeated.",
+      "Queue callbacks and resource allocation callbacks now compile as separate C translation units,so the isolated queue fixture does not pull in unrelated resource-validation dependencies. The shader/PSO build identity also fingerprints the newly linked shared Rust contracts."
+    ],
+    "verification": {
+      "UMD_build_exit": 0,
+      "successful_build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-share-producer-build4.log",
+      "Rust_policy_cases_passed": 101,
+      "ABI_executables_qualified": 34,
+      "primary_ABI_passes": 33,
+      "stale_diagnostic_initial_exit": 49,
+      "rebuilt_diagnostic_exit": 0,
+      "primary_ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-share-producer-abi.log",
+      "qualified_ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-share-producer-abi-qualified.log",
+      "public_buffer_histories": 9,
+      "runtime_associated_buffer_successes": 6,
+      "legacy_profile3_compatibility_histories": 3,
+      "profiles": [
+        3,
+        4,
+        5
+      ],
+      "actual_native_records_accepted_by_KMD_validator": 30,
+      "actual_legacy_records_accepted_by_KMD_validator": 27,
+      "buffer_backing_kinds": 3,
+      "physical_memory_types_preserved": 2,
+      "standalone_heap_histories": 9,
+      "large_96MiB_upload_heap_verified": true,
+      "matching_runtime_resource_destruction_verified": true,
+      "missing_success_output_handle_rollbacks_verified": 12,
+      "resource_width_preserved": 257,
+      "heap_extent_preserved": 65536,
+      "legacy_private_ABI_preserved": true,
+      "pipeline_build_id": "615d79b3849ad14927ccf8cf081abe55871ba0aff35ce6e1661fd0e890623c04",
+      "functional_build_input_count": 145,
+      "shared_contract_fingerprints_included": true,
+      "public_opened_callbacks_connected": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Decode actual opened-allocation private data and handles in public opened sizing/creation. Import backing through the existing native registry and rebuild exact native heap/resource claims,initial states,GPUVA and OS view lifetime.",
+      "Implement external sharing synchronization and actual shared texture import. Complete native heap segment/cache placement from the retained memory-pool facts;the kernel currently still offers both local and aperture segments for generic GPU-VA buffers.",
+      "Finish remaining minimum shader/binding,resource/heap/driver callbacks and kernel execution requirements,and verify Windows-managed create/open/execute/reuse/teardown. Full D1 target remains100%."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-share-producer.json",
+    "testing_credit": 0
+  },
+  "public_native_opened_buffer_sizing": {
+    "status": "tagged native buffer/heap opened sizing and scalar metadata decoding implemented; actual opened creation and shared textures remain incomplete",
+    "production_changes": [
+      "The public core table now installs CalcPrivateOpenedHeapAndResourceSizes. It snapshots the original tagged native allocation, checks its OS allocation/resource handles and private-data shape, and returns exact native heap/resource storage sizes for the supported buffer descriptions. Heap-only records produce no synthetic resource key.",
+      "One Rust decoder reconstructs original heap extent and resource width, pool/cache classification,node masks,resource flags,initial state and exact Vulkan import facts from the immutable native record. Invalid versions, incompatible states and changed upload/readback roles are rejected before output publication. It does not import memory or call the OS."
+    ],
+    "verification": {
+      "UMD_build_exit": 0,
+      "build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-open-sizing-build.log",
+      "Rust_policy_cases_passed": 103,
+      "ABI_executables_passed": 34,
+      "ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-open-sizing-abi.log",
+      "public_buffer_sizing_histories": 6,
+      "invalid_inputs_per_buffer_history": 10,
+      "actual_heap_only_sizing_histories": 10,
+      "heap_only_backing_kinds": 3,
+      "large_heap_bytes": 100663296,
+      "extra_backing_allocation_or_mapping_during_sizing": false,
+      "source_metadata_mutation": false,
+      "pipeline_build_id": "a29b8d9409724048acb8d0cb1b6f5e2259fba3795e84b1ca17fa128885ea0dde",
+      "functional_build_input_count": 145,
+      "public_opened_sizing_connected": true,
+      "public_opened_creation_connected": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Implement actual public OpenHeapAndResource using owned native registry imports, exact heap/resource claims, initial states, process GPUVA and runtime-owned opened-view destruction. This sizing callback alone does not implement shared resource creation.",
+      "Implement external Vulkan queue ownership and sharing synchronization for real GPU use across imports, and actual shared texture reconstruction/sizing/import. Complete native heap segment/cache placement from retained pool facts.",
+      "Finish minimum native shader/resource-binding capabilities, remaining mandatory DDIs and compatible kernel scheduling. Verify actual Windows-managed create/open/execute/reuse/teardown; retain the full D1 100% target."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-open-sizing.json",
+    "testing_credit": 0
+  },
+  "native_kernel_heap_placement": {
+    "status": "kernel native buffer heap pool/CPU cache reporting implemented;actual Windows placement and broader public heap integration pending",
+    "production_changes": [
+      "Native tagged buffer allocations now select exactly the recorded pool: local-memory segment for L1 and system aperture for L0. Legacy buffers keep their existing placement masks.",
+      "Native CPU visibility and VidMm cache flags now follow the original page property: NOT_AVAILABLE is not CPU-visible,WRITE_BACK is CPU-visible and cached,WRITE_COMBINE is CPU-visible with the default write-combined backing. Reserved OS flags remain preserved."
+    ],
+    "verification": {
+      "kernel_WDDM2_2_build_exit": 0,
+      "kernel_ABI_executables_passed": 6,
+      "placement_histories": 16,
+      "heap_and_committed_resource_metadata_covered": true,
+      "native_pools_covered": [
+        "L0",
+        "L1"
+      ],
+      "native_page_properties_covered": [
+        "NOT_AVAILABLE",
+        "WRITE_COMBINE",
+        "WRITE_BACK"
+      ],
+      "OS_reserved_flags_preserved": true,
+      "allocation_and_blob_ownership_balanced": true,
+      "WDDM_interface_compilation": [
+        "1.3",
+        "2.0",
+        "2.2"
+      ],
+      "Windows_VidMm_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Actual Windows VidMm placement,page/cache coherence and native Windows public runtime acceptance remain unqualified; no driver was installed.",
+      "Complete remaining public heap classes and placed image/heap integration,actual opened native buffer and texture construction,and external Vulkan ownership/synchronization.",
+      "Finish all remaining minimum native D1 shaders,bindings,mandatory callbacks,kernel execution and Windows-managed creation,execution,reuse and teardown. Full target remains100%."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-heap-placement.json",
+    "testing_credit": 0
+  },
+  "native_external_buffer_queue_ownership": {
+    "status": "consumed native/shared buffer external queue ownership implemented;public opened reconstruction,texture sharing and Windows synchronization incomplete",
+    "production_changes": [
+      "Owned external buffers distinguish first local use, released external ownership and uncertain submitted ownership. Imported buffers start externally owned. Exact consumed owners are deduplicated in a stack-owned batch bounded by the existing32-buffer Rust registry;ordinary local buffers need no external transfer.",
+      "All buffer handle/address conversions in GPU backend calls collect actual consumed owners under the existing serialized device lease. Scoped batches cover private/native copies,initialization,compute,graphics and indexed work,image upload/readback,descriptor/root resources,counters,vertex/index/indirect/predicate and query destinations. No thread-local collector,global handle registry or new arbitrary resource limit is added.",
+      "The common recorded queue path emits EXTERNAL-to-selected-family acquire barriers before GPU work and selected-family-to-EXTERNAL releases afterward. First local use skips a synthetic external acquire. Barriers cover each complete original buffer and existing command/resource leases retain backing through completion. The actual recording family is retained separately from the private command pool family.",
+      "Ownership state changes only after an actual submit attempt. Confirmed submit acceptance publishes released ownership;failed attempts mark affected buffers uncertain and refuse further GPU reuse. Preflight or recording failure leaves prior ownership intact. Existing command drain/retirement rules remain authoritative."
+    ],
+    "verification": {
+      "UMD_build_exit": 0,
+      "successful_build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-buffer-ownership-build3.log",
+      "ABI_executables_passed": 34,
+      "ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-buffer-ownership-abi3.log",
+      "initial_ABI_passes": 33,
+      "initial_ABI_failure": "new initialization observer incorrectly required an external acquire on first use;corrected to require release,with acquisition checked by genuine execution histories",
+      "independent_Vulkan_instances": 2,
+      "matching_device_and_driver_UUIDs_verified": true,
+      "shared_allocation_cases": 6,
+      "surviving_imports": 13,
+      "Vulkan_queue_receipts": 28,
+      "production_external_acquires": 21,
+      "production_external_releases": 28,
+      "exact_DWORD_comparisons": 114688,
+      "integrated_production_queue_fill_copy_shared_writes_and_timeline_receipts": true,
+      "import_only_without_export_function": true,
+      "exporter_and_blob_retirement_survival": true,
+      "uncertain_submit_state_rejection": "state transition checked with a simulated failed-submit result;no actual device loss was induced",
+      "Vulkan_backend": "Lavapipe;production buffer and queue C through OPAQUE_WIN32/blob-to-OPAQUE_FD adapter",
+      "Vulkan_validation_layer_available": false,
+      "pipeline_build_id": "29424f44cf50a3f67240b5b60698b84e6212ad55c4309fe4b1a4a2c55ab37395",
+      "functional_build_input_count": 145,
+      "public_opened_creation_connected": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Connect actual public OpenHeapAndResource to owned buffer imports,exact native heap/resource claims,original initial states,per-process GPUVA and Windows runtime-owned opened-view destruction. Opened sizing exists;opened construction remains unimplemented.",
+      "Implement shared texture reconstruction/import and external texture ownership. Complete Windows-managed cross-process/API resource and fence synchronization;the current Vulkan buffer receipts do not qualify those public contracts.",
+      "Finish minimum native shader and binding capabilities,remaining mandatory resource/heap/DDI callbacks and kernel execution. Verify actual Windows-managed creation,execution,reuse,teardown and recovery under the full D1 target100%."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-buffer-ownership.json",
+    "testing_credit": 0
+  },
+  "public_native_buffer_heap_open": {
+    "status": "public native buffer/heap opening,imported runtime-view ownership and initial host publication implemented;shared textures and Windows qualification incomplete",
+    "production_changes": [
+      "The real core table now connects OpenHeapAndResource for tagged native buffers and buffer-only heaps. The entry snapshots original allocation metadata and OS handles, reconstructs the original shape, and claims independent native heap/resource storage. Heap-only opens publish no synthetic resource.",
+      "Creation and opening share the existing native claim,publication,rollback and retirement machinery. Opening imports actual backing through the owned native registry with exact memory type,size and usage. It never allocates a second kernel resource or clears imported content.",
+      "The WDDM owner adopts the actual opened allocation/kernel-resource handles and distinct runtime resource view. Each mapped view owns its own process GPUVA and paging queue;matched runtime-handle destruction,failed-map rollback and retry preserve other views and source backing.",
+      "New host-visible shared backing now completes a release-only Vulkan receipt before Windows allocation publication. The release preserves CPU-initialized bytes and reuses existing initialization pin,wait,quarantine and drain machinery. DEFAULT backing still uses its zero-fill initialization;imports are never reinitialized."
+    ],
+    "verification": {
+      "UMD_build_exit": 0,
+      "successful_build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-public-buffer-open-build5.log",
+      "Rust_policy_cases_passed": 103,
+      "host_publication_policy_histories": 4,
+      "ABI_executables_passed": 34,
+      "ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-public-buffer-open-abi5.log",
+      "public_buffer_open_histories": 6,
+      "public_heap_only_open_histories": 6,
+      "independent_successful_open_views": 24,
+      "profiles": [
+        4,
+        5
+      ],
+      "failed_GPUVA_open_rollbacks": 6,
+      "opened_deallocation_failure_retries": 12,
+      "native_resource_width_preserved": 257,
+      "native_heap_extent_preserved": 65536,
+      "shared_CPU_content_preserved": "first and final byte of each mapped imported heap",
+      "new_AllocateCb_calls_during_open": 0,
+      "CPU_initialization_or_GPU_clears_during_open": 0,
+      "separate_opened_GPUVA_and_paging_ownership_verified": true,
+      "initial_host_external_release_observed_before_OS_publication": true,
+      "initial_host_release_does_not_fill_memory": true,
+      "independent_component_Vulkan_instances": 2,
+      "component_surviving_imports": 14,
+      "component_Vulkan_queue_receipts": 31,
+      "component_production_external_acquires": 23,
+      "component_production_external_releases": 31,
+      "component_exact_DWORD_comparisons": 131072,
+      "component_source_first_GPU_use_after_import_verified": true,
+      "component_backend": "production buffer+queue C through OPAQUE_WIN32/blob-to-OPAQUE_FD adapter on Lavapipe;not Windows-managed execution",
+      "Vulkan_validation_layer_available": false,
+      "pipeline_build_id": "273a4f050545082c3a5cd6b25713c645a140cec242cf195c2d43047967c9a2ee",
+      "functional_build_input_count": 145,
+      "public_opened_creation_connected": true,
+      "shared_texture_open_connected": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0,
+      "verification_repairs": [
+        "Initial ABI run found the old command-table fixture still expected a NULL open callback;updated it for the implemented callback.",
+        "The new profile4 test called the profile5-only GPUVA function pointer;restricted that assertion to the mapped profile.",
+        "A full build caught a missing Rust queue:: namespace in the new release FFI declaration;corrected before the successful build."
+      ]
+    },
+    "remaining": [
+      "Implement native shared texture metadata,reconstruction,opened sizing and import,including exact layouts/geometry/memory facts and external texture ownership. Buffer-only opened support does not complete the full OpenHeapAndResource contract.",
+      "Qualify the public callback and runtime-view failure/unwind ordering under the actual Windows-managed runtime,cross-process/API resource/fence synchronization and native32. Current public DDI checks use genuine signatures with modeled OS/Vulkan callbacks;component GPU receipts use Lavapipe,not the Windows runtime.",
+      "Finish the remaining minimum native shader/resource-binding capabilities,required resource/heap/DDI callbacks and compatible kernel scheduling. Verify actual Windows-managed device creation,execution,reuse,teardown and recovery under full D1 target100%."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-public-buffer-open.json",
+    "testing_credit": 0
+  },
+  "native_shared_image_import_registry": {
+    "status": "dedicated shared texture import and owned native image registry implemented;kernel/public opening and external image queue integration incomplete",
+    "production_changes": [
+      "A generated immutable dedicated-image allocation record retains the original resource geometry,mips,samples,DXGI/Vulkan formats,creation flags,usage,memory type,allocation size and exact linear pitches without changing existing private image records.",
+      "The common Vulkan image constructor now distinguishes local,export and import modes. Import tests actual IMPORTABLE support and compatible handle types without requiring export support or vkGetMemoryWin32HandleKHR. It recreates the original flags/usage rather than silently adding features available only to the importer.",
+      "Dedicated VkImage import uses the original allocation size and memory type,checks compatible requirements and linear layout,and binds independently owned memory. Failed creation,allocation or binding rolls back unpublished owners and ignores poisoned failure outputs. Import neither initializes contents nor transitions image layouts.",
+      "The selected-device bridge and existing Rust native image registry now own texture imports. They retain exact memory choice,pool/quota admission,allocation extent and independent tokens under the existing operation lease. Imported content is already initialized;normal allocation and GPU clearing are skipped. Immutable fact queries pin the exact registered owner;failure cleanup and independent exporter/import retirement reuse existing lifetime machinery."
+    ],
+    "verification": {
+      "UMD_build_exit": 0,
+      "build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-import-registry-build.log",
+      "successful_UMD_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/build-umd.log",
+      "Rust_policy_cases_passed": 103,
+      "ABI_executables_passed": 34,
+      "ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-import-registry-abi4.log",
+      "registry_image_histories_passed": 18,
+      "registry_profiles": [
+        3,
+        4,
+        5
+      ],
+      "registry_successful_independent_imports": 36,
+      "registry_resource_variants": [
+        "1D array mip chain",
+        "2D array mip chain",
+        "3D mip chain",
+        "D32 depth array mip chain",
+        "linear 2D array",
+        "4-sample 2D"
+      ],
+      "registry_invalid_facts_per_history": 5,
+      "registry_actual_failed_import_rollbacks": 18,
+      "registry_exporter_first_retirement_verified": true,
+      "registry_no_GPU_work_or_initialization_during_import": true,
+      "real_Vulkan_image_cases_passed": 12,
+      "real_Vulkan_independent_instances": 2,
+      "real_Vulkan_surviving_imports": 24,
+      "real_Vulkan_queue_receipts": 48,
+      "exact_component_bytes_checked": 45464,
+      "real_Vulkan_cases": [
+        "RGBA8 odd extent,reduced exporter usage",
+        "R8 1D array",
+        "typeless RGBA8 cube-compatible array",
+        "RGBA16 FLOAT volume",
+        "linear R8 array",
+        "D32 depth array",
+        "D24S8 depth/stencil planes",
+        "RGBA8 4-sample array",
+        "BC1 full mip tail",
+        "typeless BC1 full mip tail",
+        "RGBA8 sRGB array",
+        "R32 UINT array"
+      ],
+      "real_Vulkan_import_only_support_checked": true,
+      "real_Vulkan_post_import_source_writes_checked": true,
+      "real_Vulkan_exporter_and_blob_retirement_checked": true,
+      "real_Vulkan_actual_creation_facts_compared": true,
+      "real_Vulkan_failure_cleanup": "invalid metadata,memory requirements,missing import capability/handle compatibility,poisoned failed allocation and injected failed binding",
+      "GPU_fixture": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/checks/image-import/gpu.c",
+      "GPU_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-import-registry-gpu.log",
+      "GPU_backend": "production backend_image/buffer through OPAQUE_WIN32/blob-to-OPAQUE_FD adapter on Lavapipe;fixture supplies explicit image ownership/layout barriers",
+      "Vulkan_validation_layer_available": false,
+      "pipeline_build_id": "413eeb619a4ca2978ed2ba6415f3a3c87679f79dd6e5a325d99c57cef5fd8df9",
+      "functional_build_input_count": 145,
+      "public_texture_open_connected": false,
+      "production_external_image_ownership_connected": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0,
+      "verification_repairs": [
+        "The modeled image format query previously reported only EXPORTABLE. Added IMPORTABLE to model its implemented import path;the production importer correctly refused the earlier export-only fixture."
+      ]
+    },
+    "remaining": [
+      "Connect native shared texture metadata to the immutable kernel allocation contract and UMD producer/open decoder. Preserve original heap/resource shape,state and layout,and implement texture opened sizing and public OpenHeapAndResource claims without reinitialization.",
+      "Connect external image acquire/release and original layouts to production queue recording and cross-process/API synchronization. The current independent Vulkan component fixture supplies its own explicit image ownership/layout barriers;it does not prove this missing driver integration.",
+      "Finish remaining minimum native shader/resource-binding capabilities,required DDI and kernel integration,then verify Windows-managed creation,execution,repeat use and teardown under the unchanged D1 target100%. Actual Windows runtime,native32 and physical-GPU qualification remain pending."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-image-import-registry.json",
+    "testing_credit": 0
+  },
+  "kernel_native_image_share_metadata": {
+    "status": "immutable native texture kernel metadata and independent allocation/open ownership implemented;UMD producer,public texture opening and queue integration incomplete",
+    "production_changes": [
+      "The existing Rust kernel allocation contract now defines a distinct generated native texture record. Its31 immutable fields preserve original native heap/resource geometry,format,mips,samples,quality,flags,state,layout,pool/cache,nodes and exact Vulkan image import facts. Existing legacy and tagged buffer records retain their ABIs.",
+      "CreateAllocation validates the tagged native texture scalar contract before retaining and publishing the allocation. The allocation owns its immutable snapshot and the existing independent Venus backing lease;native images use the recorded local-memory pool without CPU-visible or cached placement.",
+      "OpenAllocation compares incoming texture facts against the original snapshot while the real kernel allocation handle reference is held. Metadata class changes,truncation and changed import/shape/state facts fail before any opened object is published. Independent device opens reuse existing close,device and final allocation retirement ownership."
+    ],
+    "verification": {
+      "WDDM_2_2_build_exit": 0,
+      "kernel_build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-kernel-build.log",
+      "genuine_WDK_interface_compilation": [
+        "1.3",
+        "2.0",
+        "2.2"
+      ],
+      "WDK_interface_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-kernel-interfaces.log",
+      "kernel_ABI_executables_passed": 6,
+      "kernel_ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-kernel-abi.log",
+      "new_native_texture_metadata_histories_passed": 6,
+      "texture_variants": [
+        "1D mip array",
+        "2D mip array",
+        "3D mip chain",
+        "D32 depth array",
+        "linear array",
+        "4-sample image"
+      ],
+      "immutable_fields_checked_per_device": 31,
+      "independent_device_opens_per_history": 2,
+      "changed_metadata_open_rejections": 372,
+      "truncated_open_rejections": 12,
+      "invalid_version_create_rejections": 6,
+      "independent_backing_retains_and_releases": 6,
+      "busy_destruction_and_final_retirement_checked": true,
+      "native_local_nonCPU_placement_checked": true,
+      "UMD_rebuild_exit": 0,
+      "UMD_build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-kernel-umd-build.log",
+      "UMD_ABI_executables_passed": 34,
+      "UMD_ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-kernel-umd-abi.log",
+      "Rust_policy_cases_passed": 103,
+      "pipeline_build_id": "60c9bf5365b3cf58d767db2fe7803f09a2bad7ad7f07064148cb27d63fc28fbb",
+      "functional_build_input_count": 145,
+      "UMD_tagged_texture_producer_connected": false,
+      "public_texture_open_connected": false,
+      "production_external_image_ownership_connected": false,
+      "actual_Windows_kernel_loaded": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Publish the tagged texture record from the public native UMD allocation path using actual runtime resource association. Decode the opened record back into original heap/resource shapes and exact backend import facts;implement public texture sizing and OpenHeapAndResource claims.",
+      "Connect external image acquire/release and original layouts to production queue recording and cross-process/API synchronization. Dedicated image import and kernel metadata alone do not complete public shared texture execution.",
+      "Finish remaining minimum native shader/resource-binding capabilities,required DDI and kernel integration,then qualify Windows-managed creation,execution,repeat use and teardown under the unchanged D1 target100%."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-image-kernel-metadata.json",
+    "testing_credit": 0
+  },
+  "public_native_image_open": {
+    "status": "public native texture metadata production,opened sizing,shared opening and independent runtime-view lifetime implemented;external image queue integration and Windows qualification incomplete",
+    "production_changes": [
+      "Public native texture creation now publishes the generated tagged texture record from original heap/resource descriptors and actual selected Vulkan allocation facts. The WDDM allocation receives the actual runtime resource association and retains the returned kernel resource/OS allocation owner. Original private image creation keeps its ABI.",
+      "One Rust scalar decoder reconstructs native heap/resource shape,mips,samples,quality,format,flags,original layout and exact backend import facts from immutable kernel texture metadata. It validates the original and runtime-requested initial states. CalcPrivateOpenedHeapAndResourceSizes dispatches tagged texture records through this decoder without allocating or importing backing.",
+      "The real public OpenHeapAndResource callback now opens tagged textures. It claims independent native heap/resource storage,imports original dedicated backing through the owned image registry,and publishes the runtime-requested logical states. Opening skips fresh-image allocation queries,normal allocation and GPU initialization,so extra importer capabilities cannot silently change original creation flags or content.",
+      "The common WDDM resource owner now adopts opened texture allocation/kernel-resource handles with the exact independent runtime view. Opaque textures do not create buffer GPUVA mappings. Matched runtime-resource destruction,failed imported creation and deallocation retry reuse existing cleanup. Successful associations with missing OS output handles remain owned for rollback;the image path now records this owner before checking the late failure."
+    ],
+    "verification": {
+      "UMD_build_exit": 0,
+      "build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-public-image-open-build3.log",
+      "Rust_policy_cases_passed": 103,
+      "ABI_executables_passed": 34,
+      "ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-public-image-open-abi3.log",
+      "public_texture_open_histories_passed": 6,
+      "public_texture_variants": [
+        "2D single mip",
+        "1D single mip",
+        "3D volume",
+        "2D array mip chain",
+        "1D array mip chain",
+        "4-sample 2D"
+      ],
+      "independent_public_imported_views": 12,
+      "opened_sizing_invalid_inputs_per_history": 12,
+      "actual_failed_import_rollbacks": 6,
+      "missing_OS_output_association_rollbacks": 12,
+      "opened_deallocation_failure_retries": 12,
+      "original_resource_retires_before_imported_views": true,
+      "opened_initial_states": [
+        "COMMON",
+        "COPY_SOURCE"
+      ],
+      "native_shape_and_OS_handle_reflection_checked": true,
+      "original_tagged_metadata_preserved": true,
+      "new_AllocateCb_calls_during_open": 0,
+      "new_GPU_work_or_initialization_during_open": 0,
+      "opened_sizing_Vulkan_or_OS_objects_created": 0,
+      "native_image_registry_histories_passed": 18,
+      "public_indexed_graphics_and_compute_regressions_passed": true,
+      "public_typed_driver_callbacks_connected": true,
+      "pipeline_build_id": "8ee0029eeff437c7ad079bff0848ebff17c0292a994b822edc302da50ae7b1fe",
+      "functional_build_input_count": 145,
+      "production_external_image_ownership_connected": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0,
+      "verification_repairs": [
+        "The resource-header generator needed to declare native_images after the common resource decoder gained texture types;added that module before the successful build."
+      ]
+    },
+    "remaining": [
+      "Connect external image acquire/release and original layouts to production queue recording,including initial publication and imported first use. Public texture creation/opening is connected,but general shared texture GPU execution remains unfinished without that integration.",
+      "Finish remaining required heap/resource-class callbacks and native minimum shader/binding requirements. Qualify full public creation,execution,repeat use,teardown and cross-process/API synchronization in the actual Windows runtime under the unchanged D1 target100%."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-public-image-open.json",
+    "testing_credit": 0
+  },
+  "native_external_image_queue_ownership": {
+    "status": "external image ownership and layout transfers implemented for paired native recorded work and presentation source copies;Windows qualification and remaining D1 prerequisites incomplete",
+    "production_changes": [
+      "External image owners now distinguish new local backing,released shared backing and uncertain submitted ownership. Imported images begin externally owned. Image views identify their exact existing backing owner;scoped batches deduplicate it using the unchanged16-image native registry capacity.",
+      "Sixteen typed device-operation scopes collect actual consumed buffers and images across initialization,copy/resolve,upload/readback,render targets,graphics/indexed/MRT streams and sampled/storage descriptors. The original direct image/view conversions now pin their exact backing to the same recorded work receipt. No process-global or thread-local handle registry is added.",
+      "Common queue recording acquires external images in GENERAL before local layout changes and work. After work it restores GENERAL and releases ownership. Ownership transfers use matching GENERAL-to-GENERAL records;local layout changes are separate. Barriers preserve complete original mip/layer ranges and depth/stencil aspects. New local initialization skips a fabricated acquire and releases backing before OS publication.",
+      "The presentation copy submission uses the same source ownership/layout sequence inside its actual Vulkan submit. Existing Rust owners retain pending work. Ownership state changes only after a real submit attempt:accepted submission publishes released ownership;failed attempts mark affected images uncertain and refuse reuse. Recording/preflight failures leave ownership unchanged;existing safe drain and retirement rules remain authoritative."
+    ],
+    "verification": {
+      "UMD_build_exit": 0,
+      "build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-ownership-build4.log",
+      "Rust_policy_cases_passed": 103,
+      "ABI_executables_passed": 34,
+      "ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-ownership-abi5.log",
+      "strengthened_shared_image_execution_assertions_passed": true,
+      "scoped_typed_device_operations": 16,
+      "raw_image_handle_conversions_tracked": 11,
+      "image_copy_pair_conversions_tracked": 2,
+      "image_resolve_pair_conversions_tracked": 2,
+      "image_view_borrow_conversions_tracked": 12,
+      "existing_image_backing_capacity_preserved": 16,
+      "real_Vulkan_image_cases_passed": 12,
+      "real_Vulkan_independent_instances": 2,
+      "real_Vulkan_surviving_image_imports": 24,
+      "real_Vulkan_image_queue_receipts": 48,
+      "real_Vulkan_image_external_acquires": 36,
+      "real_Vulkan_image_external_releases": 48,
+      "real_Vulkan_separate_local_layout_transitions": 70,
+      "image_exact_component_bytes_checked": 45464,
+      "image_GPU_fixture": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/checks/image-ownership/gpu.c",
+      "image_GPU_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-ownership-images-gpu4.log",
+      "image_GPU_backend": "production backend_image ownership/import through OPAQUE_WIN32/blob-to-OPAQUE_FD adapter on Lavapipe;fixture records real local copy/render work and waits actual queues",
+      "real_Vulkan_buffer_imports": 14,
+      "real_Vulkan_buffer_queue_receipts": 31,
+      "real_Vulkan_buffer_external_acquires": 23,
+      "real_Vulkan_buffer_external_releases": 31,
+      "buffer_exact_DWORD_comparisons": 131072,
+      "buffer_GPU_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-ownership-buffers-gpu4.log",
+      "buffer_GPU_backend": "production backend_buffer and recorded backend_queue through the same paired handle adapter on Lavapipe",
+      "actual_modeled_initial_publication_release_checked": true,
+      "actual_modeled_graphics_descriptor_and_shared_image_barriers_checked": true,
+      "model_validates_exact_ownership_family_layout_masks_and_ranges": true,
+      "WSI_source_ownership_connected_in_production": true,
+      "standalone_WSI_fixture_scope": "call order/fences/resize only;its borrowed source has no native image batch and fixture asserts NULL",
+      "standalone_native_submit_fixture_scope": "buffer/OS scheduling only;fixture asserts no image batch",
+      "actual_Windows_WSI_owned_source_qualified": false,
+      "Vulkan_validation_layer_available": false,
+      "pipeline_build_id": "e93fa3840fe1e57f95f446e6ba1daa256ab192aa84b8e5af275b53c847b079de",
+      "functional_build_input_count": 145,
+      "production_external_image_ownership_connected": true,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0,
+      "verification_repairs": [
+        "Two standalone fixtures needed explicit no-image boundaries after common recorded/WSI submissions gained image helper calls. Their stubs assert NULL batches;owned image behavior is checked independently.",
+        "Spec review required matching external ownership layout records. Separated local layout changes from GENERAL-to-GENERAL ownership transfers before final verification."
+      ]
+    },
+    "remaining": [
+      "Complete remaining required heap/resource-class callbacks and the minimum native shader/resource-binding capability requirements. Keep public native feature-level readiness truthful until the full minimum contract is implemented.",
+      "Verify Windows-managed discovery,D3D12CreateDevice,execution,repeat use,shared views and teardown on the actual runtime,including native32 and cross-process/API synchronization. Lavapipe and modeled ABI receipts do not establish physical-GPU or Windows acceptance. D1 remains active with target100%."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-image-ownership.json",
+    "testing_credit": 0
   }
 }

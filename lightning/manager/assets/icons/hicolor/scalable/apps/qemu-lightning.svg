@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none" stroke-linejoin="round" stroke-linecap="round">
+  <title>Qemu Lightning</title>
+  <defs>
+    <linearGradient id="ql-shell" x1=".4" y1="0" x2=".6" y2="1">
+      <stop stop-color="#86cfff"/><stop offset=".47" stop-color="#5389ed"/><stop offset="1" stop-color="#8c5bd2"/>
+    </linearGradient>
+    <linearGradient id="ql-flash" x1=".35" y1="0" x2=".65" y2="1">
+      <stop stop-color="#fff999"/><stop offset=".5" stop-color="#ffda56"/><stop offset="1" stop-color="#ff9d32"/>
+    </linearGradient>
+    <linearGradient id="ql-stand" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#776f9f"/><stop offset=".7" stop-color="#c5c1db"/><stop offset="1" stop-color="#928bb2"/>
+    </linearGradient>
+  </defs>
+  <path d="M19.5 34h9l1 7H35q2 0 2 3H11q0-3 2-3h5.5Z" fill="url(#ql-stand)" stroke="#534476" stroke-width="1.8"/>
+  <rect x="2" y="7" width="44" height="30" rx="5" fill="url(#ql-shell)" stroke="#423b85" stroke-width="2"/>
+  <path d="M5.6 16.5V13Q5.6 10.6 8 10.6H17" stroke="#fff" stroke-opacity=".87" stroke-width="1.8"/>
+  <path d="M26 3h9l-8 14h10L16 41l5-17H11Z" fill="url(#ql-flash)" stroke="#80384f" stroke-width="1.85"/>
+  <path d="M17 19 27 5.6h4" stroke="#fffde5" stroke-width="1.55"/>
+</svg>

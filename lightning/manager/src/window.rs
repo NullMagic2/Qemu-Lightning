@@ -1,0 +1,379 @@
+//! Module: lightning.manager.window
+//! Purpose: Lay out the title bar, library, tabs and pages of the manager window.
+//! Created: 2026-12-25
+//! Architecture: Built once per language. Each render compares a small key with the last one, so
+//! an unchanged part of the window is never rebuilt while the backend is polled.
+use crate::{
+    app::App,
+    corners, layers,
+    pages::{self, tabs::Tabs},
+    sidebar::Sidebar,
+    state::{Power, State, Tab},
+    titlebar,
+    widgets::{self, Panel, UiResult},
+};
+use hextk::{
+    gdk_desktop::{GdkCursor, GdkCursorTheme},
+    gdk_event::{GdkEventMask, GdkEventPayload, GdkEventType},
+    signal::HandlerId,
+    widget::WidgetState,
+    widget_box::WidgetBox,
+    widget_layout::{WidgetAlignment, WidgetLayoutAxis},
+    widget_object::OwnedWidget,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+const MAIN_GAP: i16 = 20;
+const TITLE_GAP: i16 = 19;
+const CONTROL_GAP: i16 = 13;
+const DIVIDER_WIDTH: i32 = 6;
+const PRIMARY_BUTTON: u32 = 1;
+/// Three frames without a new width end a resize.
+const SETTLE_MS: u64 = 50;
+/// Below these window widths the controls, then the tabs, show icons only.
+const CONTROL_TEXT_WIDTH: i32 = 1080;
+const TAB_TEXT_WIDTH: i32 = 1000;
+
+pub struct Shell {
+    head: WidgetState,
+    side: Sidebar,
+    divider: WidgetState,
+    divider_win: (WidgetState, HandlerId),
+    main: Panel,
+    title: WidgetState,
+    tabs: Tabs,
+    controls: WidgetBox,
+    controls_key: RefCell<String>,
+    /// The display, then the scrolled page of the other tabs.
+    shown: [WidgetState; 2],
+    page: WidgetBox,
+    page_key: RefCell<String>,
+    expanded: Cell<bool>,
+}
+
+impl Shell {
+    pub fn build(app: &App) -> UiResult<Self> {
+        let head = titlebar::build(app)?;
+        let head_widget = OwnedWidget::new(head.clone());
+        head_widget.show_all()?;
+        app.window().set_titlebar(Some(&head_widget))?;
+
+        let side = Sidebar::build(app)?;
+        let tabs = Tabs::build(app)?;
+        let controls = widgets::row(CONTROL_GAP);
+        let title = widgets::row(TITLE_GAP);
+        widgets::grow(&title, tabs.widget())?;
+        widgets::add(&title, controls.clone())?;
+
+        let page = widgets::column(0);
+        let framed = widgets::panel(page.clone(), "ql-page")?;
+        widgets::align(&framed, WidgetLayoutAxis::Vertical, WidgetAlignment::Start)?;
+        let scroll = widgets::scrolled(framed)?;
+        let display = app.display().detached()?;
+        let shown = [display.widget_state(), scroll.widget().clone()];
+
+        let content = widgets::column(MAIN_GAP);
+        widgets::add(&content, title.clone())?;
+        content.pack_start(display, true, true, 0)?;
+        widgets::grow(&content, scroll.clone())?;
+        let main = widgets::panel(content, "ql-main")?;
+        layers::show_through(app, &scroll, Vec::new())?;
+        let (divider, divider_win) = build_divider(app, &side)?;
+        let body = widgets::row(0);
+        widgets::add(&body, side.widget())?;
+        widgets::add(&body, divider.clone())?;
+        widgets::grow(&body, main.clone())?;
+        let body = OwnedWidget::new(body);
+        body.show_all()?;
+        replace_content(app, &body)?;
+
+        let shell = Self {
+            head: head.widget(),
+            side,
+            divider: divider.widget(),
+            divider_win,
+            main,
+            title: title.widget(),
+            tabs,
+            controls,
+            controls_key: RefCell::default(),
+            shown,
+            page,
+            page_key: RefCell::default(),
+            expanded: Cell::new(false),
+        };
+        connect_width(app, &body)?;
+        Ok(shell)
+    }
+
+    pub fn render(&self, app: &App) -> UiResult {
+        let width = app.window().widget().allocation().width;
+        let filled = corners::radius(app.window()) == 0;
+        widgets::set_class(&app.window().widget(), "filled", filled)?;
+        let power = app.current().map(|view| Power::of(&view));
+        let (tab, expanded) = app.read(|state| (state.tab, state.expanded));
+        self.side.render(app)?;
+        self.tabs.render(tab, width >= TAB_TEXT_WIDTH)?;
+        self.render_controls(app, power, width >= CONTROL_TEXT_WIDTH)?;
+        self.render_expanded(app, expanded)?;
+        app.display().render(app, power, expanded)?;
+
+        if tab != Tab::Display {
+            self.render_page(app, tab)?;
+        }
+        let [display, page] = &self.shown;
+        app.display().set_visible(tab == Tab::Display);
+        widgets::set_shown(display, tab == Tab::Display)?;
+        widgets::set_shown(page, tab != Tab::Display)
+    }
+
+    fn render_controls(&self, app: &App, power: Option<Power>, text: bool) -> UiResult {
+        let key = format!("{power:?}{text}");
+
+        if self.controls_key.replace(key.clone()) == key {
+            return Ok(());
+        }
+        widgets::clear(&self.controls)?;
+
+        let shown = power.is_some_and(|power| !matches!(power, Power::Off | Power::Stopping));
+        if let Some(power) = power.filter(|power| !matches!(power, Power::Off | Power::Stopping)) {
+            pages::controls::fill(app, &self.controls, power, text)?;
+        }
+        OwnedWidget::new(self.controls.clone()).show_all()?;
+        widgets::set_shown(&self.controls.widget(), shown)?;
+        self.title.queue_resize()?;
+        self.title.queue_draw()?;
+        Ok(())
+    }
+
+    fn render_expanded(&self, app: &App, expanded: bool) -> UiResult {
+        if self.expanded.replace(expanded) == expanded {
+            return Ok(());
+        }
+        widgets::set_shown(&self.head, !expanded)?;
+        widgets::set_shown(&self.side.widget().widget(), !expanded)?;
+        widgets::set_shown(&self.divider, !expanded)?;
+        widgets::set_shown(&self.title, !expanded)?;
+        widgets::set_class(&self.main.widget(), "expanded", expanded)?;
+        self.main.widget().queue_resize()?;
+        app.window().widget().queue_draw()?;
+        Ok(())
+    }
+
+    fn render_page(&self, app: &App, tab: Tab) -> UiResult {
+        let key = app.read(|state| page_key(app, state, tab));
+
+        if self.page_key.replace(key.clone()) == key {
+            return Ok(());
+        }
+        widgets::clear(&self.page)?;
+        pages::fill(app, &self.page, tab)?;
+        OwnedWidget::new(self.page.clone()).show_all()?;
+        Ok(())
+    }
+}
+
+/// Render again once a changed width has settled. Replacing captions while the toolkit is still
+/// laying out the old width would leave the new ones without a place.
+fn connect_width(app: &App, body: &OwnedWidget) -> UiResult {
+    let app = app.clone();
+    let widget = body.widget_state().downgrade();
+    let last = Rc::new(Cell::new(0));
+    let waiting = Rc::new(Cell::new(false));
+    body.widget_state().connect_size_allocate(move |area| {
+        // Only a changed width can cross a breakpoint.
+        if last.replace(area.width) == area.width || waiting.replace(true) {
+            return;
+        }
+        let (handle, widget) = (app.clone(), widget.clone());
+        let (last, waiting) = (last.clone(), waiting.clone());
+        let seen = Cell::new(area.width);
+        let started = app.main_loop().timeout_add(SETTLE_MS, move || {
+            if seen.replace(last.get()) != last.get() {
+                return true;
+            }
+            waiting.set(false);
+            handle.render_later();
+
+            if let Some(widget) = widget.upgrade() {
+                widgets::report(widget.queue_resize().map_err(Into::into));
+            }
+            false
+        });
+        widgets::report(started.map(drop).map_err(Into::into));
+    })?;
+    Ok(())
+}
+
+/// Everything a page shows, as text. A new key means the page must be filled again.
+fn page_key(app: &App, state: &State, tab: Tab) -> String {
+    let machine = state
+        .current()
+        .map(|view| format!("{:?}{}{}", view.machine, view.state, view.details));
+    match tab {
+        Tab::Usb => format!("{tab:?}{machine:?}{:?}", state.usb),
+        Tab::Snapshots => format!("{tab:?}{machine:?}{:?}", state.snapshots),
+        Tab::Applications => format!("{tab:?}{machine:?}{}", app.seamless().signature()),
+        _ => format!(
+            "{tab:?}{machine:?}{}{:?}",
+            state.remote,
+            (crate::shortcut::current(), crate::shortcut::release())
+        ),
+    }
+}
+
+/// The page is the overlay's main child; dialogs are its other children and stay on top.
+fn replace_content(app: &App, body: &OwnedWidget) -> UiResult {
+    app.set_main_content(body)
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.divider_win.0.disconnect_event(self.divider_win.1);
+    }
+}
+
+/// Windowless resize handle between the sidebar and main area, preserving the window gradient.
+fn build_divider(app: &App, side: &Sidebar) -> UiResult<(Panel, (WidgetState, HandlerId))> {
+    let divider = widgets::empty_panel()?;
+    widgets::style(&divider, "ql-divider")?;
+    divider.widget().set_size_request(DIVIDER_WIDTH, -1);
+    divider
+        .widget()
+        .set_expand(WidgetLayoutAxis::Horizontal, false)?;
+    divider
+        .widget()
+        .set_expand(WidgetLayoutAxis::Vertical, true)?;
+    let handle_widget = divider.widget();
+    widgets::listen(
+        &handle_widget,
+        &[
+            widgets::interest::ENTER_NOTIFY,
+            widgets::interest::LEAVE_NOTIFY,
+            GdkEventMask::BUTTON_PRESS,
+            GdkEventMask::BUTTON_RELEASE,
+            GdkEventMask::POINTER_MOTION,
+        ],
+    )?;
+
+    let dragging = Rc::new(Cell::new(false));
+    let hovered = Rc::new(Cell::new(false));
+
+    let set_resize_cursor = |app: &App, active: bool| {
+        let Some(window) = app.window().widget().get_window() else {
+            return;
+        };
+        let cursor = if active {
+            app.window()
+                .widget()
+                .get_display()
+                .ok()
+                .and_then(|display| {
+                    GdkCursor::new_from_name(&display, "col-resize", &GdkCursorTheme::default())
+                        .ok()
+                })
+        } else {
+            None
+        };
+        app.context().spawn_local(async move {
+            widgets::report(window.set_cursor(cursor.as_ref()).await.map_err(Into::into));
+        });
+    };
+
+    let (app_ev, div_ev, drag_ev, hov_ev) = (
+        app.clone(),
+        handle_widget.clone(),
+        dragging.clone(),
+        hovered.clone(),
+    );
+    handle_widget.connect_event(move |event| {
+        match event.event.get_event_type() {
+            GdkEventType::EnterNotify => {
+                hov_ev.set(true);
+                widgets::report(widgets::set_class(&div_ev, "active", true));
+                set_resize_cursor(&app_ev, true);
+            }
+            GdkEventType::LeaveNotify => {
+                hov_ev.set(false);
+                if !drag_ev.get() {
+                    widgets::report(widgets::set_class(&div_ev, "active", false));
+                    set_resize_cursor(&app_ev, false);
+                }
+            }
+            GdkEventType::ButtonPress => {
+                if let GdkEventPayload::Button { button, .. } = event.event.payload() {
+                    if *button == PRIMARY_BUTTON {
+                        drag_ev.set(true);
+                        widgets::report(widgets::set_class(&div_ev, "active", true));
+                        set_resize_cursor(&app_ev, true);
+                        return true;
+                    }
+                }
+            }
+            GdkEventType::ButtonRelease => {
+                if drag_ev.replace(false) {
+                    if !hov_ev.get() {
+                        widgets::report(widgets::set_class(&div_ev, "active", false));
+                        set_resize_cursor(&app_ev, false);
+                    }
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    })?;
+
+    // Track motion and release on the toplevel window so fast drags never slip off the 6 px handle.
+    let win_widget = app.window().widget();
+    if !win_widget.get_realized() {
+        widgets::listen(
+            &win_widget,
+            &[GdkEventMask::POINTER_MOTION, GdkEventMask::BUTTON_RELEASE],
+        )?;
+    }
+    let (app_win, side_win, div_win, drag_win, hov_win) = (
+        app.clone(),
+        side.widget(),
+        handle_widget.clone(),
+        dragging,
+        hovered,
+    );
+    let win_handler = win_widget.connect_event(move |event| {
+        if !drag_win.get() {
+            return false;
+        }
+        match event.event.get_event_type() {
+            GdkEventType::MotionNotify => {
+                if let GdkEventPayload::Motion { pointer, .. } = event.event.payload() {
+                    let window_width = app_win.window().widget().allocation().width;
+                    let desired = pointer.position.x.round() as i32 - DIVIDER_WIDTH / 2;
+                    let clamped = if window_width > 0 {
+                        Sidebar::clamp_width(window_width, desired)
+                    } else {
+                        desired.max(crate::sidebar::MIN_WIDTH)
+                    };
+                    app_win.set_sidebar_width(clamped);
+                    side_win.widget().set_size_request(clamped, -1);
+                    widgets::report(side_win.widget().queue_resize().map_err(Into::into));
+                    return true;
+                }
+            }
+            GdkEventType::ButtonRelease => {
+                drag_win.set(false);
+                if !hov_win.get() {
+                    widgets::report(widgets::set_class(&div_win, "active", false));
+                    set_resize_cursor(&app_win, false);
+                }
+                return true;
+            }
+            _ => {}
+        }
+        false
+    })?;
+
+    Ok((divider, (win_widget, win_handler)))
+}

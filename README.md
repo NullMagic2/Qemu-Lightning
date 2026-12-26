@@ -15,6 +15,14 @@ Choose a download from the [releases page](https://github.com/NullMagic2/Qemu-Li
 
 On Linux, install the downloaded package with `sudo apt install ./qemu-lightning_*.deb` from its download directory, then open **Qemu-Lightning** from the applications menu. Create a VM and select your Windows installation ISO.
 
+On Linux, press **Ctrl+Alt+F** to release the mouse and keyboard and leave fullscreen. Click inside the VM to resume input. **F11** toggles fullscreen. Change either shortcut in **Settings → Workspace**. BIOS, DOS and VGA text fill the display automatically. Graphics retain their aspect ratio. The manager uses HexTk for GPU scaling when DMA-BUF import is available and falls back to software scaling otherwise. Enlarged text uses nearest-neighbor filtering to keep character edges sharp.
+
+The manager builds against the local HexTk checkout specified in `lightning/manager/Cargo.toml`. The GUI build refreshes the HexTk lock entry offline before building. Update that checkout to select a newer release.
+
+Windows Guest Tools run in the background after sign-in. With clipboard sharing enabled, use Ctrl+C and Ctrl+V directly between Ubuntu and Windows for files, folders, photos, and formatted text. You can also drag files and folders between the file managers. Choose shared Windows applications in Qemu on the host.
+
+To update Windows Guest Tools, run `QemuGuestSetup.exe` from the attached Guest Tools drive. A standalone update containing both setup and `QemuTransfers.exe` can reuse the existing VM configuration. After the new version starts, setup offers to remove older packages and keeps the previous version for rollback. To uninstall, use Windows Settings → Apps → Installed apps → Qemu Guest Tools. Downloads stay in place.
+
 The Windows host build uses standard emulated graphics. The Lightning accelerated display and its guest driver currently require a Linux host. The guest graphics wizard requires the Windows Driver Kit signing tools and test signing in the guest. Native Direct3D 12 support is experimental.
 
 ## License

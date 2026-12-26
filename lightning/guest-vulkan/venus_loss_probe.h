@@ -1,52 +1,35 @@
 /* Module: lightning.guest_vulkan.venus_loss_probe
- * Purpose: Pace the kernel session-state probe of a Venus wait that never reaches the kernel.
+ * Purpose: C ABI declaration for the `#![no_std]` Rust Venus worker-loss probe (`LossProbe`).
  * Created: 2026-10-26
- * Architecture: venus-supervise (VM check 1). Pure decisions over the caller's clock; the
- * caller issues the probe. Any number of threads may wait at once: exactly one of them
- * probes per period, a lost answer sticks, and a kernel without the probe is never asked
- * again. A transient failure is retried one period later.
+ * Architecture: All atomic pacing and terminal state transitions live in
+ * `lightning_contracts::transport::LossProbe` and are exported via `extern "C"`.
  */
 #ifndef QLV_VENUS_LOSS_PROBE_H
 #define QLV_VENUS_LOSS_PROBE_H
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 
 #define QLV_LOSS_PROBE_PERIOD_NS INT64_C(100000000)
 
 enum qlv_loss_answer {
-    QLV_LOSS_TRANSIENT = -2,   /* the probe failed this time; ask again later */
-    QLV_LOSS_UNSUPPORTED = -1, /* an older kernel: never ask again */
+    QLV_LOSS_TRANSIENT = -2,
+    QLV_LOSS_UNSUPPORTED = -1,
     QLV_LOSS_LIVE = 0,
     QLV_LOSS_LOST = 1,
 };
 
-/* Zero-initialized storage is a valid initial state (first wait probes). */
+/* Zero-initialized storage is a valid initial state (first wait probes).
+ * Matches `#[repr(C, align(8))] pub struct LossProbe` in `lightning-contracts`. */
 struct qlv_loss_probe {
-    atomic_bool lost;
-    atomic_bool unsupported;
-    atomic_int_fast64_t due;
+    _Alignas(8) uint8_t lost;
+    uint8_t unsupported;
+    uint8_t reserved[6];
+    int64_t due;
 };
 
-/* True for exactly one caller once per period while neither lost nor unsupported. */
-static inline bool qlv_loss_probe_due(struct qlv_loss_probe *probe, int64_t now)
-{
-    int_fast64_t due;
+_Static_assert(sizeof(struct qlv_loss_probe) == 16, "Rust/C LossProbe size");
+_Static_assert(_Alignof(struct qlv_loss_probe) == 8, "Rust/C LossProbe alignment");
 
-    if (atomic_load(&probe->lost) || atomic_load(&probe->unsupported))
-        return false;
-    due = atomic_load(&probe->due);
-    return now >= due &&
-           atomic_compare_exchange_strong(&probe->due, &due, now + QLV_LOSS_PROBE_PERIOD_NS);
-}
-
-/* Records one probe answer; returns true when the connection is (now) lost. */
-static inline bool qlv_loss_probe_record(struct qlv_loss_probe *probe, int answer)
-{
-    if (answer == QLV_LOSS_LOST)
-        atomic_store(&probe->lost, true);
-    else if (answer == QLV_LOSS_UNSUPPORTED)
-        atomic_store(&probe->unsupported, true);
-    return atomic_load(&probe->lost);
-}
+bool qlv_loss_probe_due(const struct qlv_loss_probe *probe, int64_t now);
+bool qlv_loss_probe_record(const struct qlv_loss_probe *probe, int32_t answer);
 #endif

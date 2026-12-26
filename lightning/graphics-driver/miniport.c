@@ -73,6 +73,62 @@ static void venus_allocation_release(void *context, UINT64 lease)
     KeReleaseMutex(&miniport->venus_guard, FALSE);
 }
 
+static NTSTATUS venus_native_queue_bind(void *context,const void *binding,UINT64 *token)
+{
+    QLG_MINIPORT *miniport=context;
+    NTSTATUS status=venus_enter(miniport);
+    if(status!=STATUS_SUCCESS)return status;
+    status=!miniport->started || miniport->stopping ? STATUS_DEVICE_NOT_READY :
+        QlvKernelNativeQueueBind(miniport->venus_transport,binding,token);
+    KeReleaseMutex(&miniport->venus_guard,FALSE);
+    return status;
+}
+static NTSTATUS venus_native_queue_release(void *context,UINT64 token)
+{
+    QLG_MINIPORT *miniport=context;
+    NTSTATUS status=venus_enter(miniport);
+    if(status!=STATUS_SUCCESS)return status;
+    status=QlvKernelNativeQueueRelease(miniport->venus_transport,token);
+    KeReleaseMutex(&miniport->venus_guard,FALSE);return status;
+}
+
+static NTSTATUS venus_native_job_cancel(void *context,UINT64 queue,UINT64 token)
+{
+    if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_DEVICE_STATE;
+    QLG_MINIPORT *miniport=context;
+    NTSTATUS status=venus_enter(miniport);
+    if(status!=STATUS_SUCCESS)return status;
+    status=QlvKernelNativeJobCancel(miniport->venus_transport,queue,token);
+    KeReleaseMutex(&miniport->venus_guard,FALSE);return status;
+}
+static NTSTATUS venus_native_job_claim(void *context,UINT64 queue,UINT64 token,void **job)
+{
+    /* Native virtual submit is PASSIVE. Refuse the legacy DISPATCH path
+     * before it can enter this mutex-backed transport. */
+    if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_DEVICE_STATE;
+    QLG_MINIPORT *miniport=context;
+    NTSTATUS status=venus_enter(miniport);
+    if(status!=STATUS_SUCCESS)return status;
+    status=!miniport->started || miniport->stopping ? STATUS_DEVICE_NOT_READY :
+        QlvKernelNativeJobClaim(miniport->venus_transport,queue,token,job);
+    KeReleaseMutex(&miniport->venus_guard,FALSE);return status;
+}
+/* Run/retire belong to the engine worker or its joined recovery owner. Stop
+ * cannot replace/free the transport until those callbacks have returned. Do
+ * not hold venus_guard across waits: another CPU queue may signal a dependency. */
+static NTSTATUS venus_native_job_run(void *context,void *job)
+{return QlvKernelNativeJobRun(((QLG_MINIPORT*)context)->venus_transport,job);}
+static NTSTATUS venus_native_job_retire(void *context,void *job)
+{return QlvKernelNativeJobRetire(((QLG_MINIPORT*)context)->venus_transport,job);}
+static NTSTATUS venus_native_job_requeue(void *context,void *job)
+{
+    QLG_MINIPORT *miniport=context;
+    NTSTATUS status=venus_enter(miniport);
+    if(status!=STATUS_SUCCESS)return status;
+    status=QlvKernelNativeJobRequeue(miniport->venus_transport,job);
+    KeReleaseMutex(&miniport->venus_guard,FALSE);return status;
+}
+
 /* Resolve the runtime allocation while its handle is retained. A user-mode
  * registration cannot attach an image to another device's allocation. */
 static NTSTATUS register_scanout(QLG_MINIPORT *miniport, QLG_OBJECT *device,
@@ -100,6 +156,13 @@ static NTSTATUS register_scanout(QLG_MINIPORT *miniport, QLG_OBJECT *device,
         (UINT)packet->bytes == opened->resource->width &&
         (UINT)(packet->bytes >> QLV_PACKED_WORD_SHIFT) == opened->resource->height) {
         allocation = opened->resource;
+        if(allocation->has_native_image_allocation){
+            QLG_NATIVE_PRIMARY_LAYOUT primary;
+            if(!qlg_native_image_primary_layout(&allocation->native_image_allocation,&primary) ||
+                (UINT)packet->resource!=primary.shared_id || (UINT)packet->offset!=primary.pitch ||
+                (UINT)(packet->offset>>QLV_PACKED_WORD_SHIFT)!=primary.offset ||
+                packet->flags!=(primary.format==QLG_FORMAT_BGRA8?QLV_SCANOUT_BGRA8:QLV_SCANOUT_RGBA8))goto done;
+        }
         retained = QlgNewObject(device->adapter, QLG_KIND_OPEN);
 
         if (!retained) {
@@ -111,8 +174,13 @@ static NTSTATUS register_scanout(QLG_MINIPORT *miniport, QLG_OBJECT *device,
         device->adapter->services.unlock(device->adapter->services.context, level);
 
         if (NT_SUCCESS(status)) {
-            local.pPrivateDriverData = packet;
-            status = QlvKernelEscape(miniport->venus_transport, device, &local);
+            if (allocation->has_native_image_allocation) {
+                status = QlvKernelRegisterAllocationScanout(miniport->venus_transport,
+                    allocation->shared_image_lease, packet);
+            } else {
+                local.pPrivateDriverData = packet;
+                status = QlvKernelEscape(miniport->venus_transport, device, &local);
+            }
 
             if (NT_SUCCESS(status) && packet->status == QLV_STATUS_SUCCESS)
                 InterlockedExchange64(&allocation->gpu_scanout_resource, (LONG64)packet->resource);
@@ -429,6 +497,13 @@ NTSTATUS QlgMiniportStart(void *context, DXGK_START_INFO *start, DXGKRNL_INTERFA
     miniport->lifecycle.adapter->venus_device_close = venus_close;
     miniport->lifecycle.adapter->venus_allocation_retain = venus_allocation_retain;
     miniport->lifecycle.adapter->venus_allocation_release = venus_allocation_release;
+    miniport->lifecycle.adapter->venus_native_queue_bind = venus_native_queue_bind;
+    miniport->lifecycle.adapter->venus_native_queue_release = venus_native_queue_release;
+    miniport->lifecycle.adapter->venus_native_job_cancel=venus_native_job_cancel;
+    miniport->lifecycle.adapter->venus_native_job_claim=venus_native_job_claim;
+    miniport->lifecycle.adapter->venus_native_job_requeue=venus_native_job_requeue;
+    miniport->lifecycle.adapter->venus_native_job_run=venus_native_job_run;
+    miniport->lifecycle.adapter->venus_native_job_retire=venus_native_job_retire;
     InterlockedExchange(&miniport->start_stage, QLGA_START_COMPLETION);
     status =
         QlgCompletionInitialize(&miniport->completion, &miniport->kernel,
@@ -686,3 +761,7 @@ NTSTATUS APIENTRY QlgMiniportRestart(HANDLE handle)
                ? QlgRestartFromTimeout(miniport->lifecycle.adapter)
                : STATUS_DEVICE_NOT_READY;
 }
+
+#define QLG_DEFINE_QUERY_BRIDGE
+#define QLG_DEFINE_CONTRACTS_BRIDGE
+#include "miniport_wdk_bridge.h"

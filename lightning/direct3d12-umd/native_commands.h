@@ -8,6 +8,8 @@
 #pragma once
 #include "native_objects.h"
 #include "native_command_contract.h"
+HRESULT ql_dx12_native_predication_record(uintptr_t,uint64_t,uintptr_t,uint64_t,uint64_t,uint32_t);
+
 
 /* Runtime keeps immutable descriptors, handle arrays and aligned private storage
  * valid through each call, retirement and all overlapping calls. Each recording
@@ -79,8 +81,13 @@ HRESULT ql_dx12_native_compute_root_srv(uintptr_t list,uint64_t cookie,UINT para
 HRESULT ql_dx12_native_graphics_root_uav(uintptr_t list,uint64_t cookie,UINT parameter,UINT64 address);
 HRESULT ql_dx12_native_compute_root_uav(uintptr_t list,uint64_t cookie,UINT parameter,UINT64 address);
 
-HRESULT ql_dx12_native_set_descriptor_heap(uintptr_t list,uint64_t cookie,uintptr_t heap,uint64_t heap_cookie);
+HRESULT ql_dx12_native_set_descriptor_heaps(uintptr_t list, uint64_t cookie, uintptr_t first, uint64_t first_cookie, uintptr_t second, uint64_t second_cookie);
 HRESULT ql_dx12_native_root_descriptor_table(uintptr_t,uint64_t,UINT,UINT64,unsigned char);
 
 /* Genuine R0 state clear; private bundle layouts remain unchanged. */
 HRESULT ql_dx12_native_clear_root_arguments(uintptr_t, uint64_t);
+
+/* Genuine runtime queues have scheduler-owned first-use admission. */
+HRESULT ql_dx12_native_runtime_queue_create(uintptr_t,uint64_t,uintptr_t,uintptr_t,UINT,uint64_t*);
+
+HRESULT ql_dx12_native_image_blit_record(uintptr_t,uint64_t,uintptr_t,uint64_t,uintptr_t,uint64_t,const QLDX12_NC_IMAGE_BLIT_INPUT*);

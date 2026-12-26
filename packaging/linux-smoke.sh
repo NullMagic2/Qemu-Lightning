@@ -16,7 +16,7 @@ for f in "$runtime/bin/"* "$runtime/tools/virgl_render_server" "$runtime/lib/lig
     if grep 'not found' "$work/libs"; then exit 1; fi
 done
 mkdir -m 700 "$work/session"
-XDG_RUNTIME_DIR="$work/session" HOME="$work" GTK_USE_PORTAL=0 timeout 45 xvfb-run -a \
+env -u WAYLAND_DISPLAY -u EGL_PLATFORM XDG_RUNTIME_DIR="$work/session" HOME="$work" timeout 45 xvfb-run -a \
     "$runtime/bin/qemu-lightning-manager" --binaries "$runtime" --data-dir "$work/machines" --smoke-screenshot "$work/manager.png"
 test -s "$work/manager.png"
-echo "Emulator, disk tool, Lightning device registration, runtime libraries and GTK manager passed."
+echo "Emulator, disk tool, Lightning device registration, runtime libraries and HexTk manager passed."

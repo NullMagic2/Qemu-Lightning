@@ -17,9 +17,9 @@
 #include "ui/gtk.h"
 #include "ui/egl-helpers.h"
 #if defined(CONFIG_LIGHTNING)
-#include "hw/misc/lightning-cursor-gpu.h"
-#include "hw/misc/lightning-gl-area-bridge.h"
-#include "hw/misc/lightning-gtk-damage.h"
+#include "hw/lightning/lightning-cursor-gpu.h"
+#include "hw/lightning/lightning-gl-area-bridge.h"
+#include "hw/lightning/lightning-gtk-damage.h"
 #endif
 
 #include "system/system.h"

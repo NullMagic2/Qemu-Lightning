@@ -13,6 +13,7 @@
 
 #define QEMU_ALLOCATED_FLAG     0x01
 #define QEMU_PLACEHOLDER_FLAG   0x02
+#define QEMU_VGA_TEXT_FLAG      0x04
 
 typedef struct DisplaySurface {
     pixman_image_t *image;

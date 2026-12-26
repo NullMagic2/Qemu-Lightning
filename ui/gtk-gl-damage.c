@@ -4,7 +4,7 @@
  * consumers and trace queued, repainted and swapped damage per frame.
  * Created: 2026-10-23
  * Architecture: Thin C glue between ui/gtk.c, ui/gtk-gl-area.c, ui/gtk-egl.c
- * and the C++17 policy behind include/hw/misc/lightning-gtk-damage.h. GTK owns
+ * and the Rust policy behind include/hw/lightning/lightning-gtk-damage.h. GTK owns
  * invalidation; GDK composites and swaps the GtkGLArea toplevel, while
  * ui/gtk-egl.c swaps its own X11 EGL surface. Presentation cadence, receipts
  * and cursor ownership stay in ui/gtk.c and ui/console.c.
@@ -21,8 +21,8 @@
 #include "ui/gtk.h"
 
 #if defined(CONFIG_LIGHTNING)
-#include "hw/misc/lightning-cursor-gpu.h"
-#include "hw/misc/lightning-gtk-damage.h"
+#include "hw/lightning/lightning-cursor-gpu.h"
+#include "hw/lightning/lightning-gtk-damage.h"
 
 static uint64_t
 gd_gl_damage_region_pixels(const LightningGtkDamageRegion *region,

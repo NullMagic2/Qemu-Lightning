@@ -24,7 +24,7 @@
 
 #include "system/system.h"
 #if defined(CONFIG_LIGHTNING)
-#include "hw/misc/lightning-gtk-damage.h"
+#include "hw/lightning/lightning-gtk-damage.h"
 #endif
 
 #if defined(CONFIG_LIGHTNING)

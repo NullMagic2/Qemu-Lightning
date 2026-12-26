@@ -6,18 +6,46 @@
  */
 #include "internal.h"
 #include "engine.h"
+#include "../guest-vulkan/native_job.h"
 struct QLG_ENGINE {
     QLG_ADAPTER *adapter;
     QLG_ENGINE_SERVICES services;
     QLG_PAGING_SUBMIT_CONTEXT paging;
     void *policy;
     QLE_TASK active;
+    /* Shares the existing ordered context-switch task quota. A slot retains
+     * its owned job until actual completion, preemption return or safe abort. */
+    struct {UINT64 identity;void *job;} native_jobs[QLV_NATIVE_JOB_SLOTS];
     /* Present packets awaiting execution, keyed by their engine identity. */
     struct {
         UINT64 identity;
         QLG_PRESENT_COMMAND command;
     } presents[QLG_PRESENT_SLOTS];
 };
+static UINT native_slot(QLG_ENGINE *engine,UINT64 identity)
+{
+    for(UINT i=0;i<QLV_NATIVE_JOB_SLOTS;++i)
+        if(engine->native_jobs[i].identity==identity && engine->native_jobs[i].job)return i;
+    return (UINT)QLV_NATIVE_JOB_SLOTS;
+}
+/* Caller holds no adapter lock during the transport callback. The policy's
+ * preemption/closing state excludes admission while recovery returns jobs. */
+static NTSTATUS return_native(QLG_ENGINE *engine,UINT64 key,BOOLEAN requeue)
+{
+    KIRQL level=engine->adapter->services.lock(engine->adapter->services.context);
+    UINT index=native_slot(engine,key);
+    void *job=index<QLV_NATIVE_JOB_SLOTS ? engine->native_jobs[index].job : NULL;
+    engine->adapter->services.unlock(engine->adapter->services.context,level);
+    if(!job)return STATUS_SUCCESS;
+    NTSTATUS status=requeue ? engine->adapter->venus_native_job_requeue(engine->adapter->services.context,job) :
+        engine->adapter->venus_native_job_retire(engine->adapter->services.context,job);
+    if(status==STATUS_SUCCESS){
+        level=engine->adapter->services.lock(engine->adapter->services.context);
+        engine->native_jobs[index].identity=0;engine->native_jobs[index].job=NULL;
+        engine->adapter->services.unlock(engine->adapter->services.context,level);
+    }
+    return status;
+}
 /* Under the adapter lock: release a present slot when its packet leaves the queue. */
 static BOOLEAN take_present(QLG_ENGINE *engine, UINT64 identity, QLG_PRESENT_COMMAND *command)
 {
@@ -242,8 +270,10 @@ static NTSTATUS preempt_boundary(QLG_ENGINE *engine)
         if (task.kind == QLE_PAGING)
             status = QlgPagingRequeueLocked(&engine->paging, task.key);
 
-        else
-            (void)take_present(engine, task.key, NULL);
+        else {
+            unlock(engine,level);status=return_native(engine,task.key,TRUE);level=lock(engine);
+            if(status==STATUS_SUCCESS)(void)take_present(engine,task.key,NULL);
+        }
         if (status == STATUS_SUCCESS)
             status = qle_preempt_remove(engine->policy, task.identity);
 
@@ -296,6 +326,20 @@ NTSTATUS QlgEngineDrain(void *context)
     } else {
         QLG_PRESENT_COMMAND command;
         BOOLEAN present;
+        level=lock(engine);
+        UINT native=native_slot(engine,task.key);
+        void *job=native<QLV_NATIVE_JOB_SLOTS ? engine->native_jobs[native].job : NULL;
+        unlock(engine,level);
+        if(job){
+            status=engine->adapter->venus_native_job_run(engine->adapter->services.context,job);
+            if(status==STATUS_SUCCESS)status=return_native(engine,task.key,FALSE);
+            if(status!=STATUS_SUCCESS){
+                level=lock(engine);
+                if(!NT_SUCCESS(qle_failed(engine->policy,task.identity)))QlgPanic();
+                unlock(engine,level);RtlZeroMemory(&engine->active,sizeof(engine->active));
+                return status;
+            }
+        }
         level = lock(engine);
         present = take_present(engine, task.key, &command);
         unlock(engine, level);
@@ -352,14 +396,24 @@ NTSTATUS QlgEngineCancelQuiesced(QLG_ENGINE *engine)
             if (!NT_SUCCESS(status))
                 return status;
         }
+        if(task.kind!=QLE_PAGING){
+            status=return_native(engine,task.key,FALSE);
+            if(status!=STATUS_SUCCESS)return status;
+        }
         level = lock(engine);
-
         if (task.kind != QLE_PAGING)
             (void)take_present(engine, task.key, NULL);
         status = qle_cancel(engine->policy, task.identity);
         unlock(engine, level);
         if (!NT_SUCCESS(status))
             return status;
+    }
+    /* A failed admission can retain a job if returning it also failed. */
+    for(UINT i=0;i<QLV_NATIVE_JOB_SLOTS;++i){
+        if(engine->native_jobs[i].job){
+            status=return_native(engine,engine->native_jobs[i].identity,FALSE);
+            if(status!=STATUS_SUCCESS)return status;
+        }
     }
     level = lock(engine);
     status = qle_stopped(engine->policy);
@@ -386,6 +440,7 @@ void QlgEngineRestartLocked(QLG_ENGINE *engine)
 
 BOOLEAN QlgEngineDestroyReadyLocked(QLG_ENGINE *engine)
 {
+    for(UINT i=0;i<QLV_NATIVE_JOB_SLOTS;++i)if(engine->native_jobs[i].job)return FALSE;
     return NT_SUCCESS(qle_restart_ready(engine->policy));
 }
 
@@ -432,8 +487,13 @@ NTSTATUS QlgEngineReset(QLG_ENGINE *engine, UINT *aborted)
                 break;
             }
             status = QlgPagingRequeueLocked(&engine->paging, task.key);
-        } else
-            (void)take_present(engine, task.key, NULL);
+        } else {
+            if(native_slot(engine,task.key)<QLV_NATIVE_JOB_SLOTS && task.phase!=QLE_QUEUED){
+                status=STATUS_NOT_SUPPORTED;break;
+            }
+            unlock(engine,level);status=return_native(engine,task.key,TRUE);level=lock(engine);
+            if(status==STATUS_SUCCESS)(void)take_present(engine,task.key,NULL);
+        }
         if (status == STATUS_SUCCESS)
             status = qle_cancel(engine->policy, task.identity);
 
@@ -474,6 +534,48 @@ NTSTATUS QlgEngineSubmitSwitch(QLG_ENGINE *engine, const DXGKARG_SUBMITCOMMAND *
             args->DmaBufferPrivateDataSubmissionEndOffset)
         return STATUS_INVALID_PARAMETER;
     return submit_fence(engine, args->SubmissionFenceId);
+}
+
+NTSTATUS QlgEngineSubmitNative(QLG_ENGINE *engine,const DXGKARG_SUBMITCOMMAND *args)
+{
+    QLG_ADAPTER *adapter=engine->adapter;
+    QLG_OBJECT *context=args->hContext;
+    QLV_NATIVE_COMMAND command;
+    void *job=NULL;
+    const UINT64 key=(UINT64)args->SubmissionFenceId+1;
+    if(!context || context->adapter!=adapter || context->kind!=QLG_KIND_CONTEXT || !context->native_queue_token ||
+       args->Flags.Value || args->NodeOrdinal!=QLG_RENDER_NODE || args->EngineOrdinal!=QLG_RENDER_ENGINE ||
+       args->DmaBufferSize!=sizeof(command) || args->DmaBufferSubmissionStartOffset ||
+       args->DmaBufferSubmissionEndOffset!=sizeof(command) || !args->pDmaBufferPrivateData ||
+       args->DmaBufferPrivateDataSubmissionStartOffset || args->DmaBufferPrivateDataSubmissionEndOffset!=sizeof(command) ||
+       args->DmaBufferPrivateDataSize<sizeof(command))return STATUS_INVALID_PARAMETER;
+    if(!adapter->venus_native_job_claim || !adapter->venus_native_job_run ||
+       !adapter->venus_native_job_requeue || !adapter->venus_native_job_retire)return STATUS_NOT_SUPPORTED;
+    RtlCopyMemory(&command,args->pDmaBufferPrivateData,sizeof(command));
+    if(command.magic!=QLV_NATIVE_COMMAND_MAGIC || command.version!=QLV_NATIVE_JOB_VERSION ||
+       command.bytes!=sizeof(command) || !command.job || command.reserved)return STATUS_INVALID_PARAMETER;
+    KIRQL level=lock(engine);
+    NTSTATUS status=qle_check(engine->policy,args->SubmissionFenceId);
+    UINT index;
+    for(index=0;index<QLV_NATIVE_JOB_SLOTS && engine->native_jobs[index].identity;++index){}
+    if(status==STATUS_SUCCESS && index==QLV_NATIVE_JOB_SLOTS)status=STATUS_DEVICE_BUSY;
+    if(status==STATUS_SUCCESS)engine->native_jobs[index].identity=key;
+    unlock(engine,level);
+    if(status!=STATUS_SUCCESS)return status;
+    status=adapter->venus_native_job_claim(adapter->services.context,context->native_queue_token,command.job,&job);
+    level=lock(engine);
+    if(status==STATUS_SUCCESS){
+        engine->native_jobs[index].job=job;
+        status=qle_submit(engine->policy,QLE_CONTEXT_SWITCH,key,args->SubmissionFenceId);
+        if(status==STATUS_SUCCESS)engine->services.wake(engine->services.context);
+    } else engine->native_jobs[index].identity=0;
+    unlock(engine,level);
+    if(status!=STATUS_SUCCESS && job){
+        NTSTATUS returned=return_native(engine,key,TRUE);
+        if(returned!=STATUS_SUCCESS)returned=return_native(engine,key,FALSE);
+        if(returned!=STATUS_SUCCESS)return returned;
+    }
+    return status;
 }
 
 NTSTATUS QlgEngineSubmitPresent(QLG_ENGINE *engine, const DXGKARG_SUBMITCOMMAND *args)

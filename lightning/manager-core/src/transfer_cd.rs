@@ -1,0 +1,136 @@
+//! Build per-VM guest tools media from the current runtime, independently of the TCP listener.
+use anyhow::{ensure, Context, Result};
+use lightning_protocol::sha256::digest_reader_hex;
+use std::{fs, path::Path, process::Command};
+
+pub(crate) fn prepare(tools: &Path, root: &Path, configuration: String, force: bool) -> Result<()> {
+    let mut files = vec![
+        (
+            "QemuTransfers.exe",
+            fs::read(tools.join("QemuTransfers.exe"))
+                .context("Build the Windows transfer helper first")?,
+        ),
+        (
+            "QemuGuestSetup.exe",
+            fs::read(tools.join("QemuGuestSetup.exe"))
+                .context("Rebuild guest tools to include the installer")?,
+        ),
+        ("transfer.conf", configuration.into_bytes()),
+        (
+            "autorun.inf",
+            b"[autorun]\r\nopen=QemuGuestSetup.exe\r\nlabel=Qemu Guest Setup\r\n".to_vec(),
+        ),
+    ];
+    let catalog_root = tools.join("guest-packages");
+    if let Ok(catalog) = lightning_guest_packages::Catalog::load(&catalog_root) {
+        if let Ok(Some((pkg, installer))) =
+            catalog.verified_standalone_installer(&catalog_root, "windows")
+        {
+            files.push(("QemuGraphicsSetup.exe", installer));
+            files.push(("graphics.version", pkg.version.as_bytes().to_vec()));
+        }
+    }
+    let mut digest = lightning_protocol::sha256::Sha256::new();
+    for (name, contents) in &files {
+        ensure!(!contents.is_empty(), "Empty guest tools file: {name}");
+        digest.update(name.as_bytes());
+        digest.update(&(contents.len() as u64).to_le_bytes());
+        digest.update(contents);
+    }
+    let signature = digest.finalize_hex();
+    let iso = root.join("helper.iso");
+    let stamp = root.join("helper.sha256");
+    // A matching input stamp alone cannot distinguish a stale or truncated ISO.
+    if !force && iso.is_file() {
+        if let Ok(saved) = fs::read_to_string(&stamp) {
+            if let Some((inputs, image)) = saved.split_once(' ') {
+                if inputs == signature && image == digest_reader_hex(&mut fs::File::open(&iso)?)? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let staging = tempfile::tempdir_in(root)?;
+    let media = staging.path().join("media");
+    fs::create_dir(&media)?;
+    for (name, contents) in files {
+        fs::write(media.join(name), contents)?;
+    }
+    let output = staging.path().join("helper.iso");
+    let result = Command::new("xorriso")
+        .args([
+            "-as",
+            "mkisofs",
+            "-quiet",
+            "-J",
+            "-R",
+            "-V",
+            "QEMU_TRANSFERS",
+            "-o",
+        ])
+        .arg(&output)
+        .arg(&media)
+        .output()
+        .context("Creating the guest tools CD requires xorriso")?;
+    ensure!(
+        result.status.success(),
+        "Could not create helper ISO: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let image = digest_reader_hex(&mut fs::File::open(&output)?)?;
+    fs::rename(output, iso)?;
+    fs::write(
+        staging.path().join("helper.sha256"),
+        format!("{signature} {image}"),
+    )?;
+    fs::rename(staging.path().join("helper.sha256"), stamp)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_cd_tracks_both_binaries_and_repairs_stale_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let setup = root.join("QemuGuestSetup.exe");
+        let helper = root.join("QemuTransfers.exe");
+        let iso = root.join("helper.iso");
+        let make = |force| prepare(root, root, "test configuration".to_owned(), force);
+        fs::write(&setup, b"setup one").unwrap();
+        fs::write(&helper, b"helper one").unwrap();
+        make(true).unwrap();
+        let first = fs::read(&iso).unwrap();
+        fs::write(&setup, b"setup two").unwrap();
+        make(false).unwrap();
+        let second = fs::read(&iso).unwrap();
+        assert_ne!(first, second);
+        fs::write(&helper, b"helper two").unwrap();
+        make(false).unwrap();
+        let third = fs::read(&iso).unwrap();
+        assert_ne!(second, third);
+        fs::write(&iso, first).unwrap();
+        make(false).unwrap();
+        let out = root.join("extracted");
+        assert!(Command::new("xorriso")
+            .args(["-osirrox", "on", "-indev"])
+            .arg(&iso)
+            .args(["-extract", "/"])
+            .arg(&out)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        for file in [&setup, &helper] {
+            assert_eq!(
+                fs::read(out.join(file.file_name().unwrap())).unwrap(),
+                fs::read(file).unwrap()
+            );
+        }
+        fs::remove_file(setup).unwrap();
+        assert!(make(false).is_err());
+        assert!(make(true).is_err());
+    }
+}

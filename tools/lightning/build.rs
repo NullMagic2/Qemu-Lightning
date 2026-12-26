@@ -8,7 +8,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -35,11 +35,25 @@ fn rustc() -> Command {
     Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
 }
 
-fn test_rust(source: &Path, output: &Path) -> io::Result<()> {
+fn build_contracts_rlib(source_root: &Path, scratch: &Path) -> io::Result<PathBuf> {
+    let rlib = scratch.join("liblightning_contracts.rlib");
+    checked(
+        rustc()
+            .args(["--edition=2024", "-Dwarnings", "--crate-type=rlib"])
+            .arg(source_root.join("lightning/contracts/src/lib.rs"))
+            .arg("-o")
+            .arg(&rlib),
+    )?;
+    Ok(rlib)
+}
+
+fn test_rust(source: &Path, contracts_rlib: &Path, output: &Path) -> io::Result<()> {
     checked(
         rustc()
             .args(["--edition=2021", "--test"])
             .arg(source)
+            .arg("--extern")
+            .arg(format!("lightning_contracts={}", contracts_rlib.display()))
             .arg("-o")
             .arg(output),
     )?;
@@ -228,6 +242,8 @@ pub fn run(layout: &Layout, options: &[OsString]) -> io::Result<()> {
         }
     }
     if deb {
+        // The published runtime may still contain a helper from a previous build.
+        crate::gui::guest(layout)?;
         return crate::deb::build(layout);
     }
     if venus_host {
@@ -247,6 +263,13 @@ pub fn run(layout: &Layout, options: &[OsString]) -> io::Result<()> {
     }
     if driver_package {
         crate::driver_package::build(layout)?;
+    }
+    if gui {
+        // All workspace builds below use --locked, including the prerequisites.
+        // Follow the local HexTk checkout without upgrading unrelated crates.
+        checked(Command::new("cargo")
+            .current_dir(&layout.source)
+            .args(["update", "--offline", "--package", "hex-toolkit"]))?;
     }
     if guest || gui {
         crate::guest_packages::build(layout)?;
@@ -274,8 +297,15 @@ pub fn run(layout: &Layout, options: &[OsString]) -> io::Result<()> {
     }
     layout.prepare()?;
     crate::contract::generate(&layout.source)?;
+    let contracts_rlib = build_contracts_rlib(&layout.source, &layout.scratch)?;
+    test_rust(
+        &layout.source.join("lightning/contracts/src/lib.rs"),
+        &contracts_rlib,
+        &layout.scratch.join("contracts-tests"),
+    )?;
     test_rust(
         &layout.source.join("tools/lightning/main.rs"),
+        &contracts_rlib,
         &layout.scratch.join("build-tests"),
     )?;
     let qemu_build = layout.scratch.join("qemu");
@@ -335,7 +365,9 @@ pub fn run(layout: &Layout, options: &[OsString]) -> io::Result<()> {
     checked(
         rustc()
             .args(["--edition=2024", "-Dwarnings"])
-            .arg(layout.source.join("lightning/guest-vulkan/irq_fixture.rs"))
+            .arg(layout.source.join("lightning/guest-vulkan/src/bin/irq_fixture.rs"))
+            .arg("--extern")
+            .arg(format!("lightning_contracts={}", contracts_rlib.display()))
             .arg("-o")
             .arg(&irq_smoke),
     )?;

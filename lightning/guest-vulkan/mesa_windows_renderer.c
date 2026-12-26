@@ -6,6 +6,10 @@
  * Venus context. Missing kernel support fails creation, never selects CPU Vulkan.
  */
 #include "vn_renderer.h"
+#include "vn_queue.h"
+#include "vn_device.h"
+#include "vn_protocol_driver_queue.h"
+#include "native_queue_submit.h"
 #include "windows_platform.h"
 #include "graphics_adapter.h"
 #include "util/u_debug.h"
@@ -881,6 +885,123 @@ int qlv_dependency_sync_binding(struct vn_renderer *base, struct vn_renderer_syn
     struct qlv_renderer *renderer = (struct qlv_renderer *)base;
     *resource = ((struct qlv_sync *)object)->resource;
     return *resource != 0 && !atomic_load(&renderer->lost);
+}
+
+/* Allocate an input identity for each WDDM queue, even when several native
+ * queues share the backend VkQueue. No host calls or command publication. */
+static atomic_uint_fast64_t native_queue_key;
+VKAPI_ATTR VkResult VKAPI_CALL QemuLightningVulkanGetQueueBinding(
+    VkQueue handle,uint32_t bytes,QLV_NATIVE_CONTEXT *output)
+{
+    if(!handle || !output || bytes!=sizeof(*output))return VK_ERROR_INITIALIZATION_FAILED;
+    struct vn_queue *queue=vn_queue_from_handle(handle);
+    if(!queue->base.vk.base.device)return VK_ERROR_INITIALIZATION_FAILED;
+    struct vn_device *device=vn_device_from_vk(queue->base.vk.base.device);
+    struct vn_renderer *base=device->renderer;
+    if(!base || base->ops.submit!=qlv_submit)return VK_ERROR_INITIALIZATION_FAILED;
+    struct qlv_renderer *renderer=(void*)base;
+    if(atomic_load(&renderer->lost))return VK_ERROR_DEVICE_LOST;
+    const uint64_t session=qlv_native_session_context(renderer->session);
+    if(!session)return VK_ERROR_DEVICE_LOST;
+    /* Saturating identity allocator: never wrap and reuse an older live key. */
+    uint_fast64_t previous=atomic_load(&native_queue_key);
+    do {
+        if(previous==UINT64_MAX)return VK_ERROR_TOO_MANY_OBJECTS;
+    } while(!atomic_compare_exchange_weak(&native_queue_key,&previous,previous+1));
+    const QLV_NATIVE_CONTEXT binding={QLV_NATIVE_CONTEXT_MAGIC,
+        QLV_NATIVE_CONTEXT_VERSION,sizeof(binding),session,(uint64_t)previous+1};
+    *output=binding;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL QemuLightningVulkanStageQueueBatch(
+    const QLV_NATIVE_QUEUE_BATCH *batch,uint64_t key,uint64_t *job)
+{
+    if(!batch || batch->version!=1 || batch->bytes!=sizeof(*batch) || batch->reserved)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    return (VkResult)qlv_native_job_stage(batch->session,key,batch->ring_index,
+        batch->command_bytes,batch->commands,batch->sync_count,batch->syncs,job);
+}
+VKAPI_ATTR VkResult VKAPI_CALL QemuLightningVulkanCancelQueueBatch(
+    QLV_NATIVE_SESSION *session,uint64_t key,uint64_t job)
+{return (VkResult)qlv_native_job_cancel(session,key,job);}
+
+/* Scope exactly one native queue call. Protocol traffic and other threads
+ * retain the ordinary renderer path,including command-buffer preparation. */
+struct qlv_native_queue_scope {
+    VkQueue queue;
+    VkStructureType type;
+    QLV_NATIVE_QUEUE_SCHEDULE schedule;
+    void *cookie;
+};
+static _Thread_local const struct qlv_native_queue_scope *native_queue_scope;
+
+VKAPI_ATTR VkResult VKAPI_CALL QemuLightningVulkanQueueSubmit2Scheduled(
+    VkQueue queue,uint32_t count,const VkSubmitInfo2 *submits,VkFence fence,
+    QLV_NATIVE_QUEUE_SCHEDULE schedule,void *cookie)
+{
+    if(!queue || count!=1 || !submits || !schedule || native_queue_scope)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    const struct qlv_native_queue_scope scope={queue,VK_STRUCTURE_TYPE_SUBMIT_INFO_2,schedule,cookie};
+    native_queue_scope=&scope;
+    const VkResult result=vn_QueueSubmit2(queue,count,submits,fence);
+    native_queue_scope=NULL;
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL QemuLightningVulkanQueueBindSparseScheduled(
+    VkQueue queue,uint32_t count,const VkBindSparseInfo *binds,VkFence fence,
+    QLV_NATIVE_QUEUE_SCHEDULE schedule,void *cookie)
+{
+    if(!queue || count!=1 || !binds || !schedule || native_queue_scope)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    const struct qlv_native_queue_scope scope={queue,VK_STRUCTURE_TYPE_BIND_SPARSE_INFO,schedule,cookie};
+    native_queue_scope=&scope;
+    const VkResult result=vn_QueueBindSparse(queue,count,binds,fence);
+    native_queue_scope=NULL;
+    return result;
+}
+
+int qlv_dependency_schedule_queue(struct vn_renderer *base,struct vn_ring *ring,
+    VkQueue queue,VkStructureType type,const void *batch,VkFence fence,
+    uint32_t sync_count,struct vn_renderer_sync *const *syncs,
+    const uint64_t *values,uint32_t ring_index,VkResult *result)
+{
+    const struct qlv_native_queue_scope *scope=native_queue_scope;
+    if(!scope || scope->queue!=queue)return 0;
+    *result=VK_ERROR_DEVICE_LOST;
+    if(!base || base->ops.submit!=qlv_submit || !ring ||
+        type!=scope->type || !batch ||
+        (type!=VK_STRUCTURE_TYPE_SUBMIT_INFO_2 && type!=VK_STRUCTURE_TYPE_BIND_SPARSE_INFO) ||
+        sync_count>QLV_MAX_SUBMIT_SYNCS || ring_index>=QLV_MAX_TIMELINES ||
+        (sync_count && (!syncs || !values)))return 1;
+    struct qlv_renderer *renderer=(void*)base;
+    const size_t bytes=type==VK_STRUCTURE_TYPE_SUBMIT_INFO_2?
+        vn_sizeof_vkQueueSubmit2(queue,1,batch,fence):vn_sizeof_vkQueueBindSparse(queue,1,batch,fence);
+    if(bytes>QLV_MAX_PAYLOAD_BYTES-sync_count*sizeof(QLV_SYNC_POINT)){
+        *result=VK_ERROR_OUT_OF_HOST_MEMORY;return 1;
+    }
+    uint32_t *commands=malloc(bytes);
+    if(!commands){*result=VK_ERROR_OUT_OF_HOST_MEMORY;return 1;}
+    struct vn_cs_encoder encoder=VN_CS_ENCODER_INITIALIZER_LOCAL(commands,bytes);
+    if(type==VK_STRUCTURE_TYPE_SUBMIT_INFO_2)vn_encode_vkQueueSubmit2(&encoder,0,queue,1,batch,fence);
+    else vn_encode_vkQueueBindSparse(&encoder,0,queue,1,batch,fence);
+    if(vn_cs_encoder_get_fatal(&encoder) || vn_cs_encoder_get_len(&encoder)!=bytes){free(commands);return 1;}
+    QLV_SYNC_POINT points[QLV_MAX_SUBMIT_SYNCS];
+    for(uint32_t i=0;i<sync_count;++i){
+        if(!qlv_dependency_sync_binding(base,syncs[i],&points[i].sync)){free(commands);return 1;}
+        points[i].value=values[i];
+    }
+    // Complete prior protocol preparation without publishing this queue call.
+    // Merely delaying a renderer notification cannot hold a shared-ring command.
+    vn_ring_wait_all(ring);
+    if(!atomic_load(&renderer->lost)){
+        const QLV_NATIVE_QUEUE_BATCH packet={1,sizeof(packet),renderer->session,
+            ring_index,(uint32_t)bytes,sync_count,0,commands,points};
+        *result=scope->schedule(scope->cookie,&packet);
+    }
+    free(commands);
+    return 1;
 }
 
 VkResult vn_renderer_create_windows(struct vn_instance *instance,

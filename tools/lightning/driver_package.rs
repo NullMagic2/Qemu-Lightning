@@ -1,21 +1,44 @@
 //! Module: lightning.tools.driver_package
-//! Purpose: Assemble the Windows driver package and compile setup.exe.
+//! Purpose: Assemble the Windows driver package and emit self-extracting setup.exe in pure Rust.
 //! Created: 2026-10-09
-//! Architecture: Collects the miniport image, INF, ICD, the setup engine script and
-//! the optional application-local loader and DXVK from earlier builds, then runs
-//! NSIS (MAKENSIS, NSISDIR) on setup.nsi. Signing happens on the Windows target
-//! inside Setup.exe; nothing here is installed or signed.
+//! Architecture: Collects the miniport image, INF, ICD, the native 64-bit Rust setup engine
+//! (`QemuLightningDriverInstall.exe`) and optional loader/Direct3D bridge DLLs, then packs them
+//! into a single self-extracting `setup.exe` (`QLPKG001` footer) with zero NSIS/PowerShell dependency.
 use crate::{
-    build::{checked, publish},
+    build::publish,
     layout::{reject_symlink, Layout},
 };
-use std::{env, fs, io, path::Path, process::Command};
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::Path,
+};
 
 const PACKAGE_NAME: &str = "qemu-lightning-driver";
 const SETUP_NAME: &str = "setup.exe";
+const SFX_MAGIC: &[u8; 8] = b"QLPKG001";
 
 fn present(path: &Path) -> bool {
     path.is_file() && path.metadata().map(|m| m.len() > 0).unwrap_or(false)
+}
+
+fn pack_sfx(stub_exe: &Path, files: &[(&Path, &str)], output_exe: &Path) -> io::Result<()> {
+    let stub = fs::read(stub_exe)?;
+    let archive_offset = stub.len() as u64;
+    let mut out = fs::File::create(output_exe)?;
+    out.write_all(&stub)?;
+    out.write_all(&(files.len() as u32).to_le_bytes())?;
+    for (src, rel) in files {
+        let data = fs::read(src)?;
+        let rel_bytes = rel.as_bytes();
+        out.write_all(&(rel_bytes.len() as u32).to_le_bytes())?;
+        out.write_all(rel_bytes)?;
+        out.write_all(&(data.len() as u64).to_le_bytes())?;
+        out.write_all(&data)?;
+    }
+    out.write_all(&archive_offset.to_le_bytes())?;
+    out.write_all(SFX_MAGIC)?;
+    out.flush()
 }
 
 pub fn build(layout: &Layout) -> io::Result<()> {
@@ -28,25 +51,20 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     fs::create_dir_all(&inf_output)?;
     let wddm = env::var("QLG_WDDM").unwrap_or_else(|_| "1_3".to_owned());
     let inf = crate::graphics_driver::package_inf(&source, &inf_output, &wddm)?;
+    let installer_stub = graphics.join("QemuLightningDriverInstall.exe");
     let required = [
         (
             graphics.join("QemuLightningSingleDisplay.exe"),
             "QemuLightningSingleDisplay.exe",
         ),
+        (installer_stub.clone(), "QemuLightningDriverInstall.exe"),
         (
             layout
                 .scratch
                 .join("graphics-driver/QemuLightningGraphics.sys"),
             "QemuLightningGraphics.sys",
         ),
-        (
-            inf,
-            "QemuLightningGraphics.inf",
-        ),
-        (
-            source.join("Install-QemuLightning.ps1"),
-            "Install-QemuLightning.ps1",
-        ),
+        (inf, "QemuLightningGraphics.inf"),
         (source.join("driver-package.json"), "driver-package.json"),
         (
             graphics.join("vulkan/QemuLightningVulkan.dll"),
@@ -60,9 +78,18 @@ pub fn build(layout: &Layout) -> io::Result<()> {
             graphics.join("vulkan/QemuLightningD3D10.dll"),
             "QemuLightningD3D10.dll",
         ),
-        (graphics.join("native-d3d12/QemuLightningD3D12Bootstrap.dll"), "QemuLightningD3D12Bootstrap.dll"),
-        (graphics.join("native-d3d12/QemuLightningShader.dll"), "QemuLightningShader.dll"),
-        (graphics.join("native-d3d12/QemuLightningD3D12Probe.exe"), "QemuLightningD3D12Probe.exe"),
+        (
+            graphics.join("native-d3d12/QemuLightningD3D12Bootstrap.dll"),
+            "QemuLightningD3D12Bootstrap.dll",
+        ),
+        (
+            graphics.join("native-d3d12/QemuLightningShader.dll"),
+            "QemuLightningShader.dll",
+        ),
+        (
+            graphics.join("native-d3d12/QemuLightningD3D12Probe.exe"),
+            "QemuLightningD3D12Probe.exe",
+        ),
         (graphics.join("vulkan-loader/vulkan-1.dll"), "vulkan-1.dll"),
     ];
 
@@ -80,8 +107,10 @@ pub fn build(layout: &Layout) -> io::Result<()> {
         fs::remove_dir_all(&package)?;
     }
     fs::create_dir_all(package.join("direct3d"))?;
+    let mut bundle: Vec<(std::path::PathBuf, &'static str)> = Vec::new();
     for (path, name) in &required {
         publish(path, &package, name)?;
+        bundle.push((path.clone(), *name));
     }
     let optional = [
         (
@@ -102,35 +131,18 @@ pub fn build(layout: &Layout) -> io::Result<()> {
                 target.parent().unwrap(),
                 target.file_name().unwrap().to_str().unwrap(),
             )?;
+            bundle.push((path.clone(), *name));
         } else {
             println!("Optional {} not built; the installer skips it.", name);
         }
     }
-    let version = fs::read_to_string(source.join("QemuLightningGraphics.inf"))?
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("DriverVer=")
-                .and_then(|v| v.split(',').nth(1))
-        })
-        .map(str::to_owned)
-        .ok_or_else(|| io::Error::other("INF has no DriverVer"))?;
     let setup = layout.scratch.join(SETUP_NAME);
-    let mut makensis = Command::new(env::var_os("MAKENSIS").unwrap_or_else(|| "makensis".into()));
-
-    if let Some(directory) = env::var_os("NSISDIR") {
-        makensis.env("NSISDIR", directory);
-    }
-    checked(
-        makensis
-            .arg(format!("-DPACKAGE={}", package.display()))
-            .arg(format!("-DOUTPUT={}", setup.display()))
-            .arg(format!("-DVERSION={version}"))
-            .arg(source.join("setup.nsi")),
-    )?;
+    let refs: Vec<(&Path, &str)> = bundle.iter().map(|(p, n)| (p.as_path(), *n)).collect();
+    pack_sfx(&installer_stub, &refs, &setup)?;
     let destination = layout.binaries.join("share/qemu-lightning");
     publish(&setup, &destination, SETUP_NAME)?;
     println!(
-        "Windows installer published to {}. Run it inside the guest.",
+        "Pure-Rust 64-bit Windows installer published to {}. Run it inside the guest.",
         destination.join(SETUP_NAME).display()
     );
     Ok(())

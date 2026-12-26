@@ -1,4 +1,124 @@
 {
+  "Sound output": [
+    "Saída de som",
+    "Έξοδος ήχου",
+    "Salida de sonido"
+  ],
+  "Output device": [
+    "Dispositivo de saída",
+    "Συσκευή εξόδου",
+    "Dispositivo de salida"
+  ],
+  "Test sound": [
+    "Testar som",
+    "Δοκιμή ήχου",
+    "Probar sonido"
+  ],
+  "VM volume": [
+    "Volume da VM",
+    "Ένταση εικονικής μηχανής",
+    "Volumen de la VM"
+  ],
+  "Microphone access": [
+    "Acesso ao microfone",
+    "Πρόσβαση στο μικρόφωνο",
+    "Acceso al micrófono"
+  ],
+  "Allow this VM to use your microphone.": [
+    "Permitir que esta máquina virtual use seu microfone.",
+    "Επιτρέψτε στην εικονική μηχανή να χρησιμοποιεί το μικρόφωνό σας.",
+    "Permitir que esta máquina virtual use el micrófono."
+  ],
+  "Input device": [
+    "Dispositivo de entrada",
+    "Συσκευή εισόδου",
+    "Dispositivo de entrada"
+  ],
+  "Advanced audio": [
+    "Áudio avançado",
+    "Ρυθμίσεις ήχου για προχωρημένους",
+    "Audio avanzado"
+  ],
+  "Sound card": [
+    "Placa de som",
+    "Κάρτα ήχου",
+    "Tarjeta de sonido"
+  ],
+  "Audio backend": [
+    "Sistema de áudio",
+    "Σύστημα ήχου",
+    "Sistema de audio"
+  ],
+  "Automatic": [
+    "Automático",
+    "Αυτόματο",
+    "Automático"
+  ],
+  "Sample rate": [
+    "Taxa de amostragem",
+    "Συχνότητα δειγματοληψίας",
+    "Frecuencia de muestreo"
+  ],
+  "Output channels": [
+    "Canais de saída",
+    "Κανάλια εξόδου",
+    "Canales de salida"
+  ],
+  "Mono": [
+    "Mono",
+    "Μονοφωνικός",
+    "Mono"
+  ],
+  "Stereo": [
+    "Estéreo",
+    "Στερεοφωνικός",
+    "Estéreo"
+  ],
+  "Buffer size": [
+    "Tamanho do buffer",
+    "Μέγεθος προσωρινής μνήμης",
+    "Tamaño del búfer"
+  ],
+  "Target latency": [
+    "Latência desejada",
+    "Επιθυμητή καθυστέρηση",
+    "Latencia deseada"
+  ],
+  "Could not play the test sound.": [
+    "Não foi possível reproduzir o som de teste.",
+    "Αδυναμία αναπαραγωγής δοκιμαστικού ήχου.",
+    "No se pudo reproducir el sonido de prueba."
+  ],
+  "Audio devices are managed on the remote host.": [
+    "Os dispositivos de áudio são gerenciados no computador remoto.",
+    "Η διαχείριση των συσκευών ήχου γίνεται στον απομακρυσμένο υπολογιστή.",
+    "Los dispositivos de audio se gestionan en el equipo remoto."
+  ],
+  "ALSA uses the system default devices.": [
+    "O ALSA usa os dispositivos padrão do sistema.",
+    "Το ALSA χρησιμοποιεί τις προεπιλεγμένες συσκευές του συστήματος.",
+    "ALSA usa los dispositivos predeterminados del sistema."
+  ],
+  "Guest integration": [
+    "Integração com o convidado",
+    "Ενσωμάτωση επισκέπτη",
+    "Integración del invitado"
+  ],
+  "Name, firmware and CPU settings.": [
+    "Nome, firmware e configurações da CPU.",
+    "Όνομα, υλικολογισμικό και ρυθμίσεις επεξεργαστή.",
+    "Nombre, firmware y configuración de CPU."
+  ],
+  "Guest tools are managed by the Qemu-Lightning window that started this VM.": [
+    "Use a janela do Qemu-Lightning que iniciou esta máquina virtual para gerenciar as ferramentas do convidado.",
+    "Η διαχείριση των εργαλείων επισκέπτη γίνεται από το παράθυρο του Qemu-Lightning που εκκίνησε την εικονική μηχανή.",
+    "Usa la ventana de Qemu-Lightning que inició esta máquina virtual para gestionar las herramientas del invitado."
+  ],
+  "Another manager is updating this library. Try again later.": [
+    "Outro gerenciador está atualizando esta biblioteca. Tente novamente mais tarde.",
+    "Άλλος διαχειριστής ενημερώνει τη βιβλιοθήκη. Δοκιμάστε ξανά αργότερα.",
+    "Otro gestor está actualizando esta biblioteca. Vuelve a intentarlo más tarde."
+  ],
   "Language": [
     "Idioma",
     "Γλώσσα",
@@ -29,55 +149,10 @@
     "Ορισμοί Qemu και εικόνες δίσκου",
     "Definiciones de Qemu e imágenes de disco"
   ],
-  "A little space for something new.": [
-    "Um espaço para algo novo.",
-    "Χώρος για κάτι καινούριο.",
-    "Un espacio para algo nuevo."
-  ],
-  "Create a virtual machine. Keep your experiments, work and worlds together.": [
-    "Crie uma máquina virtual. Reúna seus projetos, trabalho e experiências.",
-    "Δημιουργήστε μια εικονική μηχανή. Συγκεντρώστε τα πειράματα, τη δουλειά και τους κόσμους σας.",
-    "Crea una máquina virtual. Reúne tus experimentos, trabajo y mundos."
-  ],
-  "Find a machine…": [
-    "Encontrar uma máquina…",
-    "Εύρεση μηχανής…",
-    "Buscar una máquina…"
-  ],
-  "VIRTUAL MACHINES": [
-    "MÁQUINAS VIRTUAIS",
-    "ΕΙΚΟΝΙΚΕΣ ΜΗΧΑΝΕΣ",
-    "MÁQUINAS VIRTUALES"
-  ],
-  "VM display": [
-    "Tela da VM",
-    "Οθόνη VM",
-    "Pantalla de la VM"
-  ],
-  "VM display area": [
-    "Área da tela da VM",
-    "Περιοχή οθόνης VM",
-    "Área de pantalla de la VM"
-  ],
-  "VM operations": [
-    "Operações da VM",
-    "Λειτουργίες VM",
-    "Operaciones de la VM"
-  ],
-  "Start a machine to view its display here.": [
-    "Inicie uma máquina para ver sua tela aqui.",
-    "Εκκινήστε μια μηχανή για να δείτε την οθόνη της εδώ.",
-    "Inicia una máquina para ver su pantalla aquí."
-  ],
   "This computer": [
     "Este computador",
     "Αυτός ο υπολογιστής",
     "Este equipo"
-  ],
-  "Direct QEMU · Rust management": [
-    "QEMU direto · Gerenciamento em Rust",
-    "Άμεσο QEMU · Διαχείριση σε Rust",
-    "QEMU directo · Gestión en Rust"
   ],
   "Change workspace": [
     "Alterar espaço de trabalho",
@@ -99,115 +174,25 @@
     "Συνέχιση",
     "Reanudar"
   ],
-  "Reconnect": [
-    "Reconectar",
-    "Επανασύνδεση",
-    "Reconectar"
-  ],
-  "Reset": [
-    "Reiniciar",
-    "Επανεκκίνηση",
-    "Reiniciar"
-  ],
   "Shut down": [
     "Desligar",
     "Τερματισμός",
     "Apagar"
-  ],
-  "Enter fullscreen": [
-    "Entrar em tela cheia",
-    "Πλήρης οθόνη",
-    "Entrar en pantalla completa"
-  ],
-  "Exit fullscreen": [
-    "Sair da tela cheia",
-    "Έξοδος από πλήρη οθόνη",
-    "Salir de pantalla completa"
-  ],
-  "Enter fullscreen · Ctrl+Alt+F": [
-    "Tela cheia · Ctrl+Alt+F",
-    "Πλήρης οθόνη · Ctrl+Alt+F",
-    "Pantalla completa · Ctrl+Alt+F"
-  ],
-  "CTRL + ALT: release keyboard\nCTRL + ALT + F: toggle fullscreen": [
-    "CTRL + ALT: liberar teclado\nCTRL + ALT + F: alternar tela cheia",
-    "CTRL + ALT: αποδέσμευση πληκτρολογίου\nCTRL + ALT + F: εναλλαγή πλήρους οθόνης",
-    "CTRL + ALT: liberar teclado\nCTRL + ALT + F: alternar pantalla completa"
-  ],
-  "Connecting to display…": [
-    "Conectando à tela…",
-    "Σύνδεση με την οθόνη…",
-    "Conectando a la pantalla…"
-  ],
-  "Connecting to workspace…": [
-    "Conectando ao espaço de trabalho…",
-    "Σύνδεση στον χώρο εργασίας…",
-    "Conectando al espacio de trabajo…"
-  ],
-  "Display disconnected. Use Reconnect to try again.": [
-    "Tela desconectada. Use Reconectar para tentar novamente.",
-    "Η οθόνη αποσυνδέθηκε. Επιλέξτε Επανασύνδεση για νέα προσπάθεια.",
-    "Pantalla desconectada. Usa Reconectar para volver a intentarlo."
-  ],
-  "Settings…": [
-    "Configurações…",
-    "Ρυθμίσεις…",
-    "Configuración…"
   ],
   "Applications": [
     "Aplicativos",
     "Εφαρμογές",
     "Aplicaciones"
   ],
-  "Files": [
-    "Arquivos",
-    "Αρχεία",
-    "Archivos"
-  ],
-  "Overview": [
-    "Visão geral",
-    "Επισκόπηση",
-    "Resumen"
-  ],
   "Snapshots": [
-    "Snapshots",
+    "Capturas",
     "Στιγμιότυπα",
-    "Instantáneas"
+    "Capturas"
   ],
   "Activity": [
     "Atividade",
     "Δραστηριότητα",
     "Actividad"
-  ],
-  "PROCESSOR": [
-    "PROCESSADOR",
-    "ΕΠΕΞΕΡΓΑΣΤΗΣ",
-    "PROCESADOR"
-  ],
-  "MEMORY": [
-    "MEMÓRIA",
-    "ΜΝΗΜΗ",
-    "MEMORIA"
-  ],
-  "STORAGE": [
-    "ARMAZENAMENTO",
-    "ΑΠΟΘΗΚΕΥΣΗ",
-    "ALMACENAMIENTO"
-  ],
-  "KVM hardware acceleration": [
-    "Aceleração por hardware KVM",
-    "Επιτάχυνση υλικού KVM",
-    "Aceleración por hardware KVM"
-  ],
-  "Software emulation": [
-    "Emulação por software",
-    "Εξομοίωση λογισμικού",
-    "Emulación por software"
-  ],
-  "Assigned to this machine": [
-    "Atribuída a esta máquina",
-    "Εκχωρημένη σε αυτή τη μηχανή",
-    "Asignada a esta máquina"
   ],
   "Powered off": [
     "Desligada",
@@ -254,11 +239,6 @@
     "Ενεργοποίηση ήχου",
     "Activar sonido"
   ],
-  "Sound unavailable until the display connects": [
-    "Áudio indisponível até a tela conectar",
-    "Ο ήχος δεν είναι διαθέσιμος μέχρι να συνδεθεί η οθόνη",
-    "Sonido no disponible hasta conectar la pantalla"
-  ],
   "Cancel": [
     "Cancelar",
     "Ακύρωση",
@@ -278,11 +258,6 @@
     "Aplicar",
     "Εφαρμογή",
     "Aplicar"
-  ],
-  "Choose": [
-    "Escolher",
-    "Επιλογή",
-    "Elegir"
   ],
   "Choose a path": [
     "Escolher um caminho",
@@ -313,11 +288,6 @@
     "Nome",
     "Όνομα",
     "Nombre"
-  ],
-  "Notes": [
-    "Observações",
-    "Σημειώσεις",
-    "Notas"
   ],
   "CPU cores": [
     "Núcleos de CPU",
@@ -364,21 +334,6 @@
     "ISO εγκατάστασης",
     "ISO de instalación"
   ],
-  "Existing system disk": [
-    "Disco de sistema existente",
-    "Υπάρχων δίσκος συστήματος",
-    "Disco de sistema existente"
-  ],
-  "Existing disk format": [
-    "Formato do disco existente",
-    "Μορφή υπάρχοντος δίσκου",
-    "Formato del disco existente"
-  ],
-  "New disk size · GiB": [
-    "Tamanho do novo disco · GiB",
-    "Μέγεθος νέου δίσκου · GiB",
-    "Tamaño del disco nuevo · GiB"
-  ],
   "Legacy BIOS": [
     "BIOS legado",
     "Παλιό BIOS",
@@ -409,16 +364,6 @@
     "Όνομα γέφυρας",
     "Nombre del puente"
   ],
-  "Port forwarding": [
-    "Encaminhamento de portas",
-    "Προώθηση θυρών",
-    "Reenvío de puertos"
-  ],
-  "Paravirtualized disk & network": [
-    "Disco e rede paravirtualizados",
-    "Παραεικονικός δίσκος και δίκτυο",
-    "Disco y red paravirtualizados"
-  ],
   "VirtIO disk & network": [
     "Disco e rede VirtIO",
     "Δίσκος και δίκτυο VirtIO",
@@ -444,31 +389,6 @@
     "Φόρτωση συσκευών…",
     "Cargando dispositivos…"
   ],
-  "Capture": [
-    "Capturar",
-    "Δέσμευση",
-    "Capturar"
-  ],
-  "Release": [
-    "Liberar",
-    "Αποδέσμευση",
-    "Liberar"
-  ],
-  "Refresh": [
-    "Atualizar",
-    "Ανανέωση",
-    "Actualizar"
-  ],
-  "Save startup selection": [
-    "Salvar seleção de inicialização",
-    "Αποθήκευση επιλογής εκκίνησης",
-    "Guardar selección de inicio"
-  ],
-  "Hardware settings": [
-    "Configurações de hardware",
-    "Ρυθμίσεις υλικού",
-    "Configuración de hardware"
-  ],
   "Clone machine": [
     "Clonar máquina",
     "Κλωνοποίηση μηχανής",
@@ -484,30 +404,15 @@
     "Ρυθμίσεις για προχωρημένους",
     "Configuración avanzada"
   ],
-  "Advanced machine configuration": [
-    "Configuração avançada da máquina",
-    "Προχωρημένες ρυθμίσεις μηχανής",
-    "Configuración avanzada de la máquina"
-  ],
   "QMP monitor": [
     "Monitor QMP",
     "Παρακολούθηση QMP",
     "Monitor QMP"
   ],
-  "QMP command · advanced": [
-    "Comando QMP · Avançado",
-    "Εντολή QMP · Για προχωρημένους",
-    "Comando QMP · Avanzado"
-  ],
   "Force power off": [
     "Forçar desligamento",
     "Αναγκαστική απενεργοποίηση",
     "Forzar apagado"
-  ],
-  "Force power off?": [
-    "Forçar desligamento?",
-    "Αναγκαστική απενεργοποίηση;",
-    "¿Forzar apagado?"
   ],
   "Restart immediately?": [
     "Reiniciar imediatamente?",
@@ -534,16 +439,6 @@
     "Η μηχανή πρέπει να είναι απενεργοποιημένη. Οι εικόνες δίσκου και τα στιγμιότυπα θα διατηρηθούν.",
     "La máquina debe estar apagada. Se conservarán las imágenes de disco y las instantáneas."
   ],
-  "Show snapshots": [
-    "Mostrar snapshots",
-    "Εμφάνιση στιγμιότυπων",
-    "Mostrar instantáneas"
-  ],
-  "Create snapshot": [
-    "Criar snapshot",
-    "Δημιουργία στιγμιότυπου",
-    "Crear instantánea"
-  ],
   "Delete snapshot": [
     "Excluir snapshot",
     "Διαγραφή στιγμιότυπου",
@@ -554,30 +449,10 @@
     "Επαναφορά",
     "Restaurar"
   ],
-  "Keep a point to come back to": [
-    "Guarde um ponto para voltar",
-    "Κρατήστε ένα σημείο επιστροφής",
-    "Guarda un punto al que volver"
-  ],
-  "A clear view of what happened": [
-    "Veja o que aconteceu",
-    "Δείτε τι συνέβη",
-    "Consulta lo que ocurrió"
-  ],
-  "Open activity log": [
-    "Abrir registro de atividades",
-    "Άνοιγμα αρχείου δραστηριότητας",
-    "Abrir registro de actividad"
-  ],
   "Live disk statistics": [
     "Estatísticas de disco em tempo real",
     "Στατιστικά δίσκου σε πραγματικό χρόνο",
     "Estadísticas de disco en tiempo real"
-  ],
-  "Inspect QEMU output, serial boot messages and live block statistics.": [
-    "Veja a saída do QEMU, as mensagens de inicialização serial e as estatísticas de disco.",
-    "Δείτε την έξοδο QEMU, τα μηνύματα σειριακής εκκίνησης και τα στατιστικά δίσκου.",
-    "Consulta la salida de QEMU, los mensajes de arranque serie y las estadísticas de disco."
   ],
   "Machine definition · copy to export": [
     "Definição da máquina · Copie para exportar",
@@ -589,25 +464,10 @@
     "Διατηρήστε την ταυτότητα αυτής της μηχανής.",
     "Mantén la identidad de esta máquina."
   ],
-  "Enter the snapshot name. Use letters, digits, underscores or hyphens.": [
-    "Digite o nome do snapshot. Use letras, números, sublinhados ou hífens.",
-    "Εισαγάγετε όνομα στιγμιότυπου με γράμματα, ψηφία, κάτω παύλες ή παύλες.",
-    "Introduce el nombre de la instantánea. Usa letras, números, guiones bajos o guiones."
-  ],
   "This changes the selected snapshot or the VM's active disk configuration.": [
     "Isso altera o snapshot selecionado ou a configuração de disco ativa da VM.",
     "Αυτό αλλάζει το επιλεγμένο στιγμιότυπο ή την ενεργή ρύθμιση δίσκου της VM.",
     "Esto cambia la instantánea seleccionada o la configuración activa de discos de la VM."
-  ],
-  "Creates independent copies of all disks. The source must be shut down.": [
-    "Cria cópias independentes de todos os discos. A máquina de origem deve estar desligada.",
-    "Δημιουργεί ανεξάρτητα αντίγραφα όλων των δίσκων. Η αρχική μηχανή πρέπει να είναι απενεργοποιημένη.",
-    "Crea copias independientes de todos los discos. La máquina original debe estar apagada."
-  ],
-  "Connect to a workspace": [
-    "Conectar a um espaço de trabalho",
-    "Σύνδεση σε χώρο εργασίας",
-    "Conectar a un espacio de trabajo"
   ],
   "Connection": [
     "Conexão",
@@ -629,100 +489,25 @@
     "Τοποθεσία απομακρυσμένης βιβλιοθήκης",
     "Ubicación de la biblioteca remota"
   ],
-  "Absolute path to qemu-lightning-manager on the remote host.": [
-    "Caminho absoluto do qemu-lightning-manager no host remoto.",
-    "Απόλυτη διαδρομή του qemu-lightning-manager στον απομακρυσμένο υπολογιστή.",
-    "Ruta absoluta de qemu-lightning-manager en el anfitrión remoto."
-  ],
-  "Absolute path to the remote VM library.": [
-    "Caminho absoluto da biblioteca remota de VMs.",
-    "Απόλυτη διαδρομή της απομακρυσμένης βιβλιοθήκης VM.",
-    "Ruta absoluta de la biblioteca remota de VMs."
-  ],
   "Path to an existing disk or Qemu definition on the remote host.": [
     "Caminho de um disco existente ou definição do Qemu no host remoto.",
     "Διαδρομή υπάρχοντος δίσκου ή ορισμού Qemu στον απομακρυσμένο υπολογιστή.",
     "Ruta de un disco existente o definición de Qemu en el anfitrión remoto."
-  ],
-  "Leave empty for this computer, or enter user@host for SSH. Remote hosts need the same Qemu manager installed and working SSH keys.": [
-    "Deixe vazio para este computador ou digite usuário@host para SSH. O host remoto precisa do mesmo gerenciador Qemu e de chaves SSH funcionais.",
-    "Αφήστε κενό για αυτόν τον υπολογιστή ή εισαγάγετε χρήστης@υπολογιστής για SSH. Ο απομακρυσμένος υπολογιστής χρειάζεται την ίδια διαχείριση Qemu και λειτουργικά κλειδιά SSH.",
-    "Déjalo vacío para este equipo o escribe usuario@anfitrión para SSH. El anfitrión remoto necesita el mismo gestor Qemu y claves SSH funcionales."
   ],
   "The management worker has stopped.": [
     "O serviço de gerenciamento parou.",
     "Η υπηρεσία διαχείρισης σταμάτησε.",
     "El servicio de gestión se ha detenido."
   ],
-  "The console could not be opened": [
-    "Não foi possível abrir o console",
-    "Δεν ήταν δυνατό το άνοιγμα της κονσόλας",
-    "No se pudo abrir la consola"
-  ],
-  "Files · Qemu": [
-    "Arquivos · Qemu",
-    "Αρχεία · Qemu",
-    "Archivos · Qemu"
-  ],
-  "Files between host and guest": [
-    "Arquivos entre host e VM",
-    "Αρχεία μεταξύ κεντρικού υπολογιστή και VM",
-    "Archivos entre anfitrión y VM"
-  ],
   "Attach guest tools": [
     "Anexar ferramentas da VM",
     "Σύνδεση εργαλείων VM",
     "Adjuntar herramientas de la VM"
   ],
-  "Guest helper connected": [
-    "Auxiliar da VM conectado",
-    "Ο βοηθός της VM συνδέθηκε",
-    "Asistente de la VM conectado"
-  ],
-  "Waiting for the Windows helper": [
-    "Aguardando o auxiliar do Windows",
-    "Αναμονή για τον βοηθό των Windows",
-    "Esperando al asistente de Windows"
-  ],
-  "Waiting for the Windows helper…": [
-    "Aguardando o auxiliar do Windows…",
-    "Αναμονή για τον βοηθό των Windows…",
-    "Esperando al asistente de Windows…"
-  ],
   "Waiting for the Windows helper and application-sharing permission…": [
     "Aguardando o auxiliar do Windows e a permissão para compartilhar aplicativos…",
     "Αναμονή για τον βοηθό των Windows και άδεια κοινής χρήσης εφαρμογών…",
     "Esperando al asistente de Windows y el permiso para compartir aplicaciones…"
-  ],
-  "Drop files to send →": [
-    "Solte arquivos para enviar →",
-    "Αποθέστε αρχεία για αποστολή →",
-    "Suelta archivos para enviar →"
-  ],
-  "Received from Windows": [
-    "Recebidos do Windows",
-    "Παραλήφθηκαν από τα Windows",
-    "Recibidos de Windows"
-  ],
-  "No files received yet.": [
-    "Nenhum arquivo recebido ainda.",
-    "Δεν έχουν ληφθεί αρχεία ακόμη.",
-    "Aún no se han recibido archivos."
-  ],
-  "Refresh received files": [
-    "Atualizar arquivos recebidos",
-    "Ανανέωση ληφθέντων αρχείων",
-    "Actualizar archivos recibidos"
-  ],
-  "Transfer files with the Windows helper on this host.": [
-    "Transfira arquivos com o auxiliar do Windows neste host.",
-    "Μεταφέρετε αρχεία με τον βοηθό των Windows σε αυτόν τον υπολογιστή.",
-    "Transfiere archivos con el asistente de Windows en este anfitrión."
-  ],
-  "Seamless applications": [
-    "Aplicativos integrados",
-    "Ενσωματωμένες εφαρμογές",
-    "Aplicaciones integradas"
   ],
   "Open apps in Windows, then enable the ones to show on Linux.": [
     "Abra aplicativos no Windows e ative os que deseja mostrar no Linux.",
@@ -734,20 +519,10 @@
     "Συνδεδεμένο · Επιλέξτε έως τέσσερις εφαρμογές",
     "Conectado · Elige hasta cuatro aplicaciones"
   ],
-  "Choose a local path. For a remote workspace, type its host path.": [
-    "Escolha um caminho local. Para um espaço remoto, digite o caminho no host.",
-    "Επιλέξτε τοπική διαδρομή. Για απομακρυσμένο χώρο εργασίας, πληκτρολογήστε τη διαδρομή στον υπολογιστή του.",
-    "Elige una ruta local. Para un espacio remoto, escribe la ruta en su anfitrión."
-  ],
   "Windows 11 uses UEFI Secure Boot and TPM 2.0. TPM requires swtpm on the host.": [
     "O Windows 11 usa UEFI com inicialização segura e TPM 2.0. O TPM requer swtpm no host.",
     "Τα Windows 11 χρησιμοποιούν UEFI Secure Boot και TPM 2.0. Το TPM απαιτεί swtpm στον κεντρικό υπολογιστή.",
     "Windows 11 usa UEFI Secure Boot y TPM 2.0. El TPM requiere swtpm en el anfitrión."
-  ],
-  "Applies at next start. Shut down before changing this setting.": [
-    "Aplicado na próxima inicialização. Desligue antes de alterar esta configuração.",
-    "Εφαρμόζεται στην επόμενη εκκίνηση. Τερματίστε τη μηχανή πριν αλλάξετε αυτή τη ρύθμιση.",
-    "Se aplica en el próximo inicio. Apaga la máquina antes de cambiar esta opción."
   ],
   "Change disk and network drivers?": [
     "Alterar drivers de disco e rede?",
@@ -759,35 +534,10 @@
     "Αλλαγή προγραμμάτων οδήγησης της VM;",
     "¿Cambiar controladores de la VM?"
   ],
-  "Install the destination disk and network drivers first. A controller change may prevent an existing guest from booting.": [
-    "Instale primeiro os drivers de disco e rede de destino. A troca do controlador pode impedir a inicialização da VM.",
-    "Εγκαταστήστε πρώτα τα νέα προγράμματα οδήγησης δίσκου και δικτύου. Η αλλαγή ελεγκτή μπορεί να εμποδίσει την εκκίνηση της VM.",
-    "Instala primero los controladores de disco y red de destino. Cambiar el controlador puede impedir que la VM arranque."
-  ],
   "The guest must have the destination drivers installed. Keep a snapshot before changing its boot controller.": [
     "A VM precisa dos drivers de destino instalados. Guarde um snapshot antes de alterar o controlador de inicialização.",
     "Η VM πρέπει να έχει εγκατεστημένα τα νέα προγράμματα οδήγησης. Κρατήστε στιγμιότυπο πριν αλλάξετε τον ελεγκτή εκκίνησης.",
     "La VM debe tener los controladores de destino instalados. Guarda una instantánea antes de cambiar el controlador de arranque."
-  ],
-  "The experimental transport is included automatically. GPU rendering and the Windows graphics driver are not implemented yet.": [
-    "O transporte experimental é incluído automaticamente. A renderização por GPU e o driver gráfico do Windows ainda não estão implementados.",
-    "Η πειραματική μεταφορά συμπεριλαμβάνεται αυτόματα. Η απόδοση μέσω GPU και το πρόγραμμα οδήγησης γραφικών των Windows δεν έχουν υλοποιηθεί ακόμη.",
-    "El transporte experimental se incluye automáticamente. El renderizado por GPU y el controlador gráfico de Windows aún no están implementados."
-  ],
-  "Use protocol:host_port:guest_port for each forward": [
-    "Use protocolo:porta_host:porta_vm para cada encaminhamento",
-    "Χρησιμοποιήστε πρωτόκολλο:θύρα_host:θύρα_vm για κάθε προώθηση",
-    "Usa protocolo:puerto_host:puerto_vm para cada reenvío"
-  ],
-  "Qemu": [
-    "Qemu",
-    "Qemu",
-    "Qemu"
-  ],
-  "Lightning": [
-    "Lightning",
-    "Lightning",
-    "Lightning"
   ],
   "USB": [
     "USB",
@@ -809,11 +559,6 @@
     "QCOW2",
     "QCOW2"
   ],
-  "CTRL + ALT + DEL": [
-    "CTRL + ALT + DEL",
-    "CTRL + ALT + DEL",
-    "CTRL + ALT + DEL"
-  ],
   "Raw": [
     "Raw",
     "Raw",
@@ -824,40 +569,25 @@
     "Σύνδεση ή ενημέρωση εργαλείων VM",
     "Adjuntar o actualizar herramientas de la VM"
   ],
-  "Drop files here to send to Windows Downloads\\Qemu. Drop files into the Windows helper to send them back. Drag received files below into a host folder. Up to 1 GiB per file; archive folders first.": [
-    "Solte arquivos aqui para enviar a Downloads\\Qemu no Windows. Solte arquivos no auxiliar do Windows para enviá-los de volta. Arraste os recebidos abaixo para uma pasta do host. Até 1 GiB por arquivo; compacte pastas primeiro.",
-    "Αποθέστε αρχεία εδώ για αποστολή στο Downloads\\Qemu των Windows. Αποθέστε αρχεία στον βοηθό των Windows για επιστροφή. Σύρετε τα ληφθέντα σε φάκελο του κεντρικού υπολογιστή. Έως 1 GiB ανά αρχείο· συμπιέστε πρώτα τους φακέλους.",
-    "Suelta archivos aquí para enviarlos a Downloads\\Qemu en Windows. Suéltalos en el asistente de Windows para devolverlos. Arrastra los recibidos a una carpeta del anfitrión. Hasta 1 GiB por archivo; comprime las carpetas primero."
+  "Guest tools": [
+    "Ferramentas da VM",
+    "Εργαλεία VM",
+    "Herramientas de la VM"
   ],
-  "Example: tcp:2222:22, tcp:3389:3389. Host ports bind to localhost. Bridge mode requires an existing bridge and host bridge-helper permissions.": [
-    "Exemplo: tcp:2222:22, tcp:3389:3389. As portas do host usam localhost. O modo bridge requer uma ponte existente e permissões do bridge-helper no host.",
-    "Παράδειγμα: tcp:2222:22, tcp:3389:3389. Οι θύρες του κεντρικού υπολογιστή δεσμεύονται στο localhost. Η γέφυρα απαιτεί υπάρχουσα γέφυρα και δικαιώματα bridge-helper.",
-    "Ejemplo: tcp:2222:22, tcp:3389:3389. Los puertos del anfitrión usan localhost. El modo puente requiere un puente existente y permisos de bridge-helper."
+  "Guest tools CD attached": [
+    "CD de ferramentas da VM anexado",
+    "Συνδέθηκε το CD εργαλείων VM",
+    "CD de herramientas de la VM adjuntado"
   ],
-  "Experimental · install updated tools with QemuGuestSetup.exe from the guest tools CD, then enable application sharing in the helper. Ordinary desktop apps only; elevated, protected and some GPU windows may not work. Closing a Linux view stops sharing that app; it does not quit the Windows app.": [
-    "Experimental · Instale as ferramentas atualizadas com QemuGuestSetup.exe no CD da VM e ative o compartilhamento de aplicativos no auxiliar. Apenas aplicativos comuns; janelas elevadas, protegidas e algumas que usam GPU podem não funcionar. Fechar a visualização no Linux interrompe o compartilhamento, sem encerrar o aplicativo no Windows.",
-    "Πειραματικό · Εγκαταστήστε ενημερωμένα εργαλεία με το QemuGuestSetup.exe από το CD εργαλείων και ενεργοποιήστε την κοινή χρήση εφαρμογών στον βοηθό. Μόνο απλές εφαρμογές· παράθυρα με αυξημένα δικαιώματα, προστασία ή ορισμένες GPU μπορεί να μη λειτουργούν. Το κλείσιμο της προβολής Linux σταματά την κοινή χρήση, όχι την εφαρμογή Windows.",
-    "Experimental · Instala las herramientas actualizadas con QemuGuestSetup.exe desde el CD y activa el uso compartido de aplicaciones en el asistente. Solo aplicaciones normales; algunas ventanas con privilegios, protegidas o con GPU pueden no funcionar. Cerrar la vista de Linux deja de compartirla, sin cerrar la aplicación de Windows."
+  "Guest tools CD ready for startup": [
+    "CD de ferramentas da VM pronto para a inicialização",
+    "Το CD εργαλείων VM είναι έτοιμο για την εκκίνηση",
+    "CD de herramientas listo para el inicio de la VM"
   ],
   "Faster storage and networking. Install the VirtIO drivers in Windows before enabling this for an existing installation. A disk-controller change can prevent booting.": [
     "Armazenamento e rede mais rápidos. Instale os drivers VirtIO no Windows antes de ativar em uma instalação existente. Mudar o controlador de disco pode impedir a inicialização.",
     "Ταχύτερη αποθήκευση και δίκτυο. Εγκαταστήστε τα προγράμματα οδήγησης VirtIO στα Windows πριν από την ενεργοποίηση σε υπάρχουσα εγκατάσταση. Η αλλαγή ελεγκτή δίσκου μπορεί να εμποδίσει την εκκίνηση.",
     "Almacenamiento y red más rápidos. Instala los controladores VirtIO en Windows antes de activarlo en una instalación existente. Cambiar el controlador de disco puede impedir el arranque."
-  ],
-  "Leave the existing disk empty to create a new sparse QCOW2 image. Shared folders use 9p and need guest support. Additional disks are available in Advanced configuration.": [
-    "Deixe o disco existente vazio para criar uma imagem QCOW2 esparsa. Pastas compartilhadas usam 9p e precisam de suporte na VM. Discos adicionais estão na Configuração avançada.",
-    "Αφήστε κενό τον υπάρχοντα δίσκο για να δημιουργήσετε αραιή εικόνα QCOW2. Οι κοινόχρηστοι φάκελοι χρησιμοποιούν 9p και απαιτούν υποστήριξη από τη VM. Πρόσθετοι δίσκοι διατίθενται στις ρυθμίσεις για προχωρημένους.",
-    "Deja vacío el disco existente para crear una imagen QCOW2 dispersa. Las carpetas compartidas usan 9p y requieren soporte en la VM. Hay discos adicionales en Configuración avanzada."
-  ],
-  "Offline snapshots include every disk, UEFI variables, TPM state and VM settings. Shut down first. Restoring creates new disks and preserves the current ones; RAM is not captured.": [
-    "Snapshots offline incluem todos os discos, variáveis UEFI, estado do TPM e configurações da VM. Desligue primeiro. A restauração cria novos discos e preserva os atuais; a RAM não é capturada.",
-    "Τα στιγμιότυπα εκτός λειτουργίας περιλαμβάνουν όλους τους δίσκους, μεταβλητές UEFI, κατάσταση TPM και ρυθμίσεις VM. Τερματίστε πρώτα τη μηχανή. Η επαναφορά δημιουργεί νέους δίσκους διατηρώντας τους τρέχοντες· η RAM δεν αποθηκεύεται.",
-    "Las instantáneas sin conexión incluyen todos los discos, variables UEFI, estado TPM y configuración de la VM. Apaga primero. Restaurar crea discos nuevos y conserva los actuales; no se captura la RAM."
-  ],
-  "Shut down the guest, then attach the tools CD. In Windows, open QEMU_TRANSFERS and run QemuGuestSetup.exe to install or update. Close any running helper first. Guest tools start at sign-in; keep Qemu open on the host. Shared internet (NAT) is required.": [
-    "Desligue a VM e anexe o CD de ferramentas. No Windows, abra QEMU_TRANSFERS e execute QemuGuestSetup.exe para instalar ou atualizar. Feche o auxiliar antes. As ferramentas iniciam no login; mantenha o Qemu aberto no host. É necessária internet compartilhada (NAT).",
-    "Τερματίστε τη VM και συνδέστε το CD εργαλείων. Στα Windows ανοίξτε το QEMU_TRANSFERS και εκτελέστε το QemuGuestSetup.exe για εγκατάσταση ή ενημέρωση. Κλείστε πρώτα τον βοηθό. Τα εργαλεία ξεκινούν κατά τη σύνδεση· κρατήστε το Qemu ανοιχτό στον κεντρικό υπολογιστή. Απαιτείται κοινόχρηστο διαδίκτυο (NAT).",
-    "Apaga la VM y adjunta el CD de herramientas. En Windows, abre QEMU_TRANSFERS y ejecuta QemuGuestSetup.exe para instalar o actualizar. Cierra antes el asistente. Las herramientas se inician al entrar en sesión; mantén Qemu abierto en el anfitrión. Se requiere internet compartido (NAT)."
   ],
   "Missing execute field": [
     "Campo execute ausente",
@@ -869,16 +599,6 @@
     "Μια άλλη διαχείριση χρησιμοποιεί ήδη αυτή τη βιβλιοθήκη.",
     "Otro gestor ya está usando esta biblioteca."
   ],
-  "cores": [
-    "núcleos",
-    "πυρήνες",
-    "núcleos"
-  ],
-  "disk": [
-    "disco",
-    "δίσκος",
-    "disco"
-  ],
   "disks": [
     "discos",
     "δίσκοι",
@@ -889,45 +609,10 @@
     "Οθόνη",
     "Pantalla"
   ],
-  "Network unavailable until a machine is running": [
-    "Rede indisponível até que uma máquina esteja em execução",
-    "Το δίκτυο δεν είναι διαθέσιμο μέχρι να εκκινηθεί μια μηχανή",
-    "Red no disponible hasta que una máquina esté en ejecución"
-  ],
-  "Sound": [
-    "Som",
-    "Ήχος",
-    "Sonido"
-  ],
-  "core": [
-    "núcleo",
-    "πυρήνας",
-    "núcleo"
-  ],
-  "Edit…": [
-    "Editar…",
-    "Επεξεργασία…",
-    "Editar…"
-  ],
-  "Edit processor": [
-    "Editar processador",
-    "Επεξεργασία επεξεργαστή",
-    "Editar procesador"
-  ],
-  "Edit memory": [
-    "Editar memória",
-    "Επεξεργασία μνήμης",
-    "Editar memoria"
-  ],
   "Edit storage": [
     "Editar armazenamento",
     "Επεξεργασία αποθήκευσης",
     "Editar almacenamiento"
-  ],
-  "Processor and memory": [
-    "Processador e memória",
-    "Επεξεργαστής και μνήμη",
-    "Procesador y memoria"
   ],
   "Changes apply the next time you start the machine.": [
     "As alterações serão aplicadas na próxima inicialização da máquina.",
@@ -939,45 +624,10 @@
     "Τερματίστε τη μηχανή για να αλλάξετε το υλικό της.",
     "Apague la máquina para cambiar su hardware."
   ],
-  "CPU CORES": [
-    "NÚCLEOS DA CPU",
-    "ΠΥΡΗΝΕΣ CPU",
-    "NÚCLEOS DE CPU"
-  ],
-  "MEMORY · GiB": [
-    "MEMÓRIA · GiB",
-    "ΜΝΗΜΗ · GiB",
-    "MEMORIA · GiB"
-  ],
-  "Memory · GiB": [
-    "Memória · GiB",
-    "Μνήμη · GiB",
-    "Memoria · GiB"
-  ],
-  "Apply changes": [
-    "Aplicar alterações",
-    "Εφαρμογή αλλαγών",
-    "Aplicar cambios"
-  ],
-  "Discard": [
-    "Descartar",
-    "Απόρριψη",
-    "Descartar"
-  ],
   "Shared folder · read/write": [
     "Pasta compartilhada · Leitura e escrita",
     "Κοινόχρηστος φάκελος · Ανάγνωση/εγγραφή",
     "Carpeta compartida · Lectura y escritura"
-  ],
-  "HDDs": [
-    "HDDs",
-    "HDD",
-    "HDD"
-  ],
-  "SSDs": [
-    "SSDs",
-    "SSD",
-    "SSD"
   ],
   "CDs/DVDs": [
     "CDs/DVDs",
@@ -1029,16 +679,6 @@
     "Νέος δίσκος συστήματος · GiB",
     "Nuevo disco del sistema · GiB"
   ],
-  "Up to two floppy drives (A: and B:).": [
-    "Até duas unidades de disquete (A: e B:).",
-    "Έως δύο μονάδες δισκέτας (A: και B:).",
-    "Hasta dos unidades de disquete (A: y B:)."
-  ],
-  "Shared folders": [
-    "Pastas compartilhadas",
-    "Κοινόχρηστοι φάκελοι",
-    "Carpetas compartidas"
-  ],
   "Shared folders use 9p and need guest support.": [
     "Pastas compartilhadas usam 9p e precisam de suporte no sistema convidado.",
     "Οι κοινόχρηστοι φάκελοι χρησιμοποιούν 9p και απαιτούν υποστήριξη στο φιλοξενούμενο σύστημα.",
@@ -1053,11 +693,6 @@
     "Revisar configurações dos discos",
     "Έλεγχος ρυθμίσεων δίσκων",
     "Revisar configuración de discos"
-  ],
-  "Another VM is using this image, possibly as a snapshot base. Shut down that VM, or review the disk settings and choose an independent image. No disk has been changed.": [
-    "Outra VM está usando esta imagem, possivelmente como base de um snapshot. Desligue essa VM ou revise as configurações dos discos e escolha uma imagem independente. Nenhum disco foi alterado.",
-    "Μια άλλη VM χρησιμοποιεί αυτή την εικόνα, πιθανώς ως βάση στιγμιοτύπου. Τερματίστε εκείνη τη VM ή ελέγξτε τις ρυθμίσεις δίσκων και επιλέξτε μια ανεξάρτητη εικόνα. Κανένας δίσκος δεν άλλαξε.",
-    "Otra VM está usando esta imagen, posiblemente como base de una instantánea. Apague esa VM o revise la configuración de discos y elija una imagen independiente. No se ha modificado ningún disco."
   ],
   "No machine selected": [
     "Nenhuma máquina selecionada",
@@ -1098,16 +733,6 @@
     "Um processo mantém um bloqueio neste disco ou em uma de suas imagens base. Ele pode pertencer a outro espaço de trabalho ou a uma janela do gerenciador que foi fechada. Desligue essa VM ou revise as configurações dos discos e escolha uma imagem independente. Nenhum disco foi alterado.",
     "Μια διεργασία κρατά κλείδωμα σε αυτόν τον δίσκο ή σε μια βασική εικόνα του. Μπορεί να ανήκει σε άλλο χώρο εργασίας ή σε παράθυρο διαχείρισης που έκλεισε. Τερματίστε εκείνη τη VM ή ελέγξτε τις ρυθμίσεις δίσκων και επιλέξτε μια ανεξάρτητη εικόνα. Κανένας δίσκος δεν άλλαξε.",
     "Un proceso mantiene un bloqueo en este disco o en una de sus imágenes base. Puede pertenecer a otro espacio de trabajo o a una ventana del administrador que se cerró. Apague esa VM o revise la configuración de discos y elija una imagen independiente. No se ha modificado ningún disco."
-  ],
-  "Shut down VMs and close?": [
-    "Desligar as VMs e fechar?",
-    "Τερματισμός των VM και κλείσιμο;",
-    "¿Apagar las VM y cerrar?"
-  ],
-  "The running VMs in this workspace will receive a normal shutdown request. Qemu will stay open until they exit.": [
-    "As VMs em execução neste espaço de trabalho receberão uma solicitação de desligamento normal. O Qemu permanecerá aberto até elas encerrarem.",
-    "Οι VM που εκτελούνται σε αυτόν τον χώρο εργασίας θα λάβουν αίτημα κανονικού τερματισμού. Το Qemu θα παραμείνει ανοιχτό μέχρι να κλείσουν.",
-    "Las VM en ejecución en este espacio de trabajo recibirán una solicitud de apagado normal. Qemu permanecerá abierto hasta que terminen."
   ],
   "Some guests did not respond to normal shutdown. Powering them off immediately can lose unsaved guest data. Cancel keeps the manager open.": [
     "Alguns sistemas convidados não responderam ao desligamento normal. Desligá-los imediatamente pode causar a perda de dados não salvos. Cancelar mantém o gerenciador aberto.",
@@ -1164,16 +789,6 @@
     "Τερματισμός της VM;",
     "¿Apagar la VM?"
   ],
-  "This immediately powers off this VM. Unsaved guest data will be lost.": [
-    "Isso desliga a VM imediatamente. Dados não salvos no sistema convidado serão perdidos.",
-    "Αυτό απενεργοποιεί αμέσως τη VM. Τα μη αποθηκευμένα δεδομένα του επισκέπτη θα χαθούν.",
-    "Esto apaga la VM inmediatamente. Los datos del sistema invitado que no se hayan guardado se perderán."
-  ],
-  "This immediately powers off the running VMs in this workspace. Unsaved guest data will be lost.": [
-    "Isso desliga imediatamente as VMs em execução neste espaço de trabalho. Dados não salvos nos sistemas convidados serão perdidos.",
-    "Αυτό απενεργοποιεί αμέσως τις VM που εκτελούνται σε αυτόν τον χώρο εργασίας. Τα μη αποθηκευμένα δεδομένα των επισκεπτών θα χαθούν.",
-    "Esto apaga inmediatamente las VM en ejecución en este espacio de trabajo. Los datos de los sistemas invitados que no se hayan guardado se perderán."
-  ],
   "Power off VM?": [
     "Desligar a VM?",
     "Απενεργοποίηση της VM;",
@@ -1214,14 +829,649 @@
     "Προεπιλογή συστήματος",
     "Predeterminado del sistema"
   ],
-  "Share the host microphone with this VM at its next start. Requires the local accelerated display.": [
-    "Compartilhe o microfone do host com esta VM na próxima inicialização. Requer a janela local com aceleração.",
-    "Κοινή χρήση του μικροφώνου με αυτή την εικονική μηχανή στην επόμενη εκκίνηση. Απαιτεί το τοπικό παράθυρο με επιτάχυνση.",
-    "Comparta el micrófono del anfitrión con esta VM en su próximo inicio. Requiere la ventana local con aceleración."
-  ],
   "Optional PulseAudio or PipeWire source name. Leave empty for the default microphone.": [
     "Nome opcional da fonte PulseAudio ou PipeWire. Deixe vazio para usar o microfone padrão.",
     "Προαιρετικό όνομα πηγής PulseAudio ή PipeWire. Αφήστε κενό για το προεπιλεγμένο μικρόφωνο.",
     "Nombre opcional de la fuente PulseAudio o PipeWire. Déjelo vacío para usar el micrófono predeterminado."
+  ],
+  "Guest setup CD attached": [
+    "CD de instalação conectado",
+    "Το CD εγκατάστασης συνδέθηκε",
+    "CD de instalación conectado"
+  ],
+  "Guest setup CD ready for startup": [
+    "CD de instalação pronto para a inicialização",
+    "Το CD εγκατάστασης είναι έτοιμο για την εκκίνηση",
+    "CD de instalación listo para el inicio"
+  ],
+  "Guest drivers and prerequisites": [
+    "Drivers e requisitos do sistema convidado",
+    "Προγράμματα οδήγησης και προαπαιτούμενα",
+    "Controladores y requisitos del sistema invitado"
+  ],
+  "Could not open display:": [
+    "Não foi possível abrir a tela:",
+    "Δεν ήταν δυνατό το άνοιγμα της οθόνης:",
+    "No se pudo abrir la pantalla:"
+  ],
+  "Floppy": [
+    "Disquete",
+    "Δισκέτα",
+    "Disquete"
+  ],
+  "The guest display was closed.": [
+    "A tela da máquina foi fechada.",
+    "Η οθόνη της μηχανής έκλεισε.",
+    "La pantalla de la máquina se cerró."
+  ],
+  "The guest display does not respond.": [
+    "A tela da máquina não responde.",
+    "Η οθόνη της μηχανής δεν ανταποκρίνεται.",
+    "La pantalla de la máquina no responde."
+  ],
+  "The guest display asks for a password": [
+    "A tela da máquina pede uma senha",
+    "Η οθόνη της μηχανής ζητά κωδικό",
+    "La pantalla de la máquina pide una contraseña"
+  ],
+  "The guest display refused the connection": [
+    "A tela da máquina recusou a conexão",
+    "Η οθόνη της μηχανής αρνήθηκε τη σύνδεση",
+    "La pantalla de la máquina rechazó la conexión"
+  ],
+  "Expand display": [
+    "Ampliar tela",
+    "Μεγέθυνση οθόνης",
+    "Ampliar pantalla"
+  ],
+  "Leave expanded display": [
+    "Sair da tela ampliada",
+    "Έξοδος από τη μεγεθυμένη οθόνη",
+    "Salir de la pantalla ampliada"
+  ],
+  "Connecting to the display…": [
+    "Conectando à tela…",
+    "Σύνδεση με την οθόνη…",
+    "Conectando a la pantalla…"
+  ],
+  "Reconnect display": [
+    "Reconectar tela",
+    "Επανασύνδεση οθόνης",
+    "Reconectar pantalla"
+  ],
+  "Other": [
+    "Outro",
+    "Άλλο",
+    "Otro"
+  ],
+  "One accelerated display": [
+    "Uma única tela acelerada",
+    "Μία επιταχυνόμενη οθόνη",
+    "Una sola pantalla acelerada"
+  ],
+  "Use Lightning alone in the local accelerated window. Requires the Lightning display driver in the guest. Turn this off for firmware setup or driver installation.": [
+    "Usa somente o Lightning na janela acelerada local. Requer o driver de vídeo Lightning na máquina. Desative para configurar o firmware ou instalar drivers.",
+    "Χρησιμοποιεί μόνο το Lightning στο τοπικό επιταχυνόμενο παράθυρο. Απαιτεί τον οδηγό οθόνης Lightning στη μηχανή. Απενεργοποιήστε το για ρύθμιση υλικολογισμικού ή εγκατάσταση οδηγών.",
+    "Usa solo Lightning en la ventana acelerada local. Requiere el controlador de pantalla Lightning en la máquina. Desactívelo para configurar el firmware o instalar controladores."
+  ],
+  "Share text clipboard": [
+    "Compartilhar área de transferência",
+    "Κοινή χρήση προχείρου",
+    "Compartir portapapeles"
+  ],
+  "Share copied text, formatting, and photos between this VM and the host. Requires the local accelerated window, shared NAT, and current Windows guest tools. Applies at the next start.": [
+    "Compartilha textos, formatação e fotos copiados entre esta máquina e o computador. Requer a janela acelerada local, NAT compartilhado e as ferramentas atuais do Windows. Vale na próxima inicialização.",
+    "Κοινή χρήση αντιγραμμένου κειμένου, μορφοποίησης και φωτογραφιών μεταξύ της μηχανής και του υπολογιστή. Απαιτεί το τοπικό επιταχυνόμενο παράθυρο, κοινόχρηστο NAT και τα τρέχοντα εργαλεία των Windows. Ισχύει στην επόμενη εκκίνηση.",
+    "Comparte texto, formato y fotos copiados entre esta máquina y el equipo. Requiere la ventana acelerada local, NAT compartido y las herramientas actuales de Windows. Se aplica en el próximo inicio."
+  ],
+  "QEMU Guest Agent": [
+    "Agente do QEMU no convidado",
+    "Πράκτορας επισκέπτη QEMU",
+    "Agente invitado de QEMU"
+  ],
+  "Attach a local virtio-serial channel (org.qemu.guest_agent.0) for host-to-guest commands. Requires the VirtIO serial driver and QEMU Guest Agent service inside the guest. Applies at the next start.": [
+    "Conecta um canal virtio-serial local (org.qemu.guest_agent.0) para comandos do computador à máquina. Requer o driver serial VirtIO e o serviço QEMU Guest Agent na máquina. Vale na próxima inicialização.",
+    "Συνδέει ένα τοπικό κανάλι virtio-serial (org.qemu.guest_agent.0) για εντολές προς τη μηχανή. Απαιτεί τον σειριακό οδηγό VirtIO και την υπηρεσία QEMU Guest Agent στη μηχανή. Ισχύει στην επόμενη εκκίνηση.",
+    "Conecta un canal virtio-serial local (org.qemu.guest_agent.0) para enviar órdenes a la máquina. Requiere el controlador serie VirtIO y el servicio QEMU Guest Agent en la máquina. Se aplica en el próximo inicio."
+  ],
+  "Share the host microphone with this VM at its next start.": [
+    "Compartilha o microfone do computador com esta máquina na próxima inicialização.",
+    "Κοινή χρήση του μικροφώνου του υπολογιστή με τη μηχανή από την επόμενη εκκίνηση.",
+    "Comparte el micrófono del equipo con esta máquina en el próximo inicio."
+  ],
+  "Operating system": [
+    "Sistema operacional",
+    "Λειτουργικό σύστημα",
+    "Sistema operativo"
+  ],
+  "Create": [
+    "Criar",
+    "Δημιουργία",
+    "Crear"
+  ],
+  "More options…": [
+    "Mais opções…",
+    "Περισσότερες επιλογές…",
+    "Más opciones…"
+  ],
+  "Run": [
+    "Executar",
+    "Εκτέλεση",
+    "Ejecutar"
+  ],
+  "Leave the host empty for this computer. Remote hosts need the same Qemu manager installed and working SSH keys.": [
+    "Deixe o endereço vazio para usar este computador. Computadores remotos precisam do mesmo gerenciador Qemu instalado e de chaves SSH funcionando.",
+    "Αφήστε κενή τη διεύθυνση για αυτόν τον υπολογιστή. Οι απομακρυσμένοι χρειάζονται τον ίδιο διαχειριστή Qemu και λειτουργικά κλειδιά SSH.",
+    "Deje la dirección vacía para usar este equipo. Los equipos remotos necesitan el mismo gestor Qemu instalado y claves SSH que funcionen."
+  ],
+  "SSH host": [
+    "Endereço SSH",
+    "Διεύθυνση SSH",
+    "Dirección SSH"
+  ],
+  "Connect": [
+    "Conectar",
+    "Σύνδεση",
+    "Conectar"
+  ],
+  "Clone": [
+    "Clonar",
+    "Κλωνοποίηση",
+    "Clonar"
+  ],
+  "Remove": [
+    "Remover",
+    "Αφαίρεση",
+    "Quitar"
+  ],
+  "Start the machine to open applications.": [
+    "Inicie a máquina para abrir os aplicativos.",
+    "Εκκινήστε τη μηχανή για να ανοίξετε εφαρμογές.",
+    "Inicie la máquina para abrir aplicaciones."
+  ],
+  "Applications are available for machines on this computer.": [
+    "Os aplicativos estão disponíveis para máquinas neste computador.",
+    "Οι εφαρμογές είναι διαθέσιμες για μηχανές σε αυτόν τον υπολογιστή.",
+    "Las aplicaciones están disponibles para máquinas en este equipo."
+  ],
+  "Install the guest tools to show Windows applications on this desktop.": [
+    "Instale as ferramentas da máquina para mostrar aplicativos do Windows nesta área de trabalho.",
+    "Εγκαταστήστε τα εργαλεία της μηχανής για να εμφανίζονται εφαρμογές Windows σε αυτή την επιφάνεια εργασίας.",
+    "Instale las herramientas de la máquina para mostrar aplicaciones de Windows en este escritorio."
+  ],
+  "Power": [
+    "Energia",
+    "Ενέργεια",
+    "Energía"
+  ],
+  "Restart": [
+    "Reiniciar",
+    "Επανεκκίνηση",
+    "Reiniciar"
+  ],
+  "Send Ctrl+Alt+Del": [
+    "Enviar Ctrl+Alt+Del",
+    "Αποστολή Ctrl+Alt+Del",
+    "Enviar Ctrl+Alt+Supr"
+  ],
+  "Create a virtual machine or open one to begin.": [
+    "Crie uma máquina virtual ou abra uma para começar.",
+    "Δημιουργήστε ή ανοίξτε μια εικονική μηχανή για να ξεκινήσετε.",
+    "Cree o abra una máquina virtual para empezar."
+  ],
+  "Processor": [
+    "Processador",
+    "Επεξεργαστής",
+    "Procesador"
+  ],
+  "Memory": [
+    "Memória",
+    "Μνήμη",
+    "Memoria"
+  ],
+  "All settings": [
+    "Todos os ajustes",
+    "Όλες οι ρυθμίσεις",
+    "Todos los ajustes"
+  ],
+  "Firmware, network, audio and guest integration.": [
+    "Firmware, rede, áudio e integração com a máquina.",
+    "Υλικολογισμικό, δίκτυο, ήχος και ενσωμάτωση με τη μηχανή.",
+    "Firmware, red, audio e integración con la máquina."
+  ],
+  "Tools": [
+    "Ferramentas",
+    "Εργαλεία",
+    "Herramientas"
+  ],
+  "File sharing, clipboard and seamless applications.": [
+    "Troca de arquivos, área de transferência e aplicativos integrados.",
+    "Κοινή χρήση αρχείων, πρόχειρο και ενσωματωμένες εφαρμογές.",
+    "Intercambio de archivos, portapapeles y aplicaciones integradas."
+  ],
+  "Creates independent copies of all disks.": [
+    "Cria cópias independentes de todos os discos.",
+    "Δημιουργεί ανεξάρτητα αντίγραφα όλων των δίσκων.",
+    "Crea copias independientes de todos los discos."
+  ],
+  "QEMU output and serial boot messages.": [
+    "Saída do QEMU e mensagens seriais de inicialização.",
+    "Έξοδος του QEMU και σειριακά μηνύματα εκκίνησης.",
+    "Salida de QEMU y mensajes serie de arranque."
+  ],
+  "Show": [
+    "Mostrar",
+    "Εμφάνιση",
+    "Mostrar"
+  ],
+  "Reads block counters from the running machine.": [
+    "Lê os contadores de disco da máquina em execução.",
+    "Διαβάζει τους μετρητές δίσκου της μηχανής που εκτελείται.",
+    "Lee los contadores de disco de la máquina en ejecución."
+  ],
+  "Send one QMP command to QEMU.": [
+    "Envia um comando QMP ao QEMU.",
+    "Στέλνει μία εντολή QMP στο QEMU.",
+    "Envía una orden QMP a QEMU."
+  ],
+  "Edit the machine definition as JSON.": [
+    "Edita a definição da máquina em JSON.",
+    "Επεξεργασία του ορισμού της μηχανής σε JSON.",
+    "Edita la definición de la máquina en JSON."
+  ],
+  "Show the machine definition to copy.": [
+    "Mostra a definição da máquina para copiar.",
+    "Εμφανίζει τον ορισμό της μηχανής για αντιγραφή.",
+    "Muestra la definición de la máquina para copiarla."
+  ],
+  "Disk images and snapshots are kept.": [
+    "As imagens de disco e as capturas são mantidas.",
+    "Οι εικόνες δίσκων και τα στιγμιότυπα διατηρούνται.",
+    "Las imágenes de disco y las capturas se conservan."
+  ],
+  "Workspace": [
+    "Espaço de trabalho",
+    "Χώρος εργασίας",
+    "Espacio de trabajo"
+  ],
+  "Another computer over SSH": [
+    "Outro computador por SSH",
+    "Άλλος υπολογιστής μέσω SSH",
+    "Otro equipo por SSH"
+  ],
+  "Disks": [
+    "Discos",
+    "Δίσκοι",
+    "Discos"
+  ],
+  "Settings": [
+    "Ajustes",
+    "Ρυθμίσεις",
+    "Ajustes"
+  ],
+  "Take snapshot": [
+    "Criar captura",
+    "Λήψη στιγμιοτύπου",
+    "Crear captura"
+  ],
+  "Snapshots include every disk, firmware settings and TPM state. Restoring creates new disks and keeps the current ones.": [
+    "As capturas incluem todos os discos, os ajustes do firmware e o estado do TPM. Restaurar cria novos discos e mantém os atuais.",
+    "Τα στιγμιότυπα περιλαμβάνουν όλους τους δίσκους, τις ρυθμίσεις υλικολογισμικού και την κατάσταση TPM. Η επαναφορά δημιουργεί νέους δίσκους και διατηρεί τους τρέχοντες.",
+    "Las capturas incluyen todos los discos, los ajustes del firmware y el estado del TPM. Restaurar crea discos nuevos y conserva los actuales."
+  ],
+  "Shut down the machine to take, restore or delete snapshots.": [
+    "Desligue a máquina para criar, restaurar ou excluir capturas.",
+    "Τερματίστε τη μηχανή για λήψη, επαναφορά ή διαγραφή στιγμιοτύπων.",
+    "Apague la máquina para crear, restaurar o eliminar capturas."
+  ],
+  "No snapshots yet.": [
+    "Nenhuma captura ainda.",
+    "Δεν υπάρχουν ακόμη στιγμιότυπα.",
+    "Aún no hay capturas."
+  ],
+  "Restore snapshot": [
+    "Restaurar captura",
+    "Επαναφορά στιγμιοτύπου",
+    "Restaurar captura"
+  ],
+  "Connect devices to this machine.": [
+    "Conecte dispositivos a esta máquina.",
+    "Συνδέστε συσκευές σε αυτή τη μηχανή.",
+    "Conecte dispositivos a esta máquina."
+  ],
+  "Virtual machines": [
+    "Máquinas virtuais",
+    "Εικονικές μηχανές",
+    "Máquinas virtuales"
+  ],
+  "No machines found": [
+    "Nenhuma máquina encontrada",
+    "Δεν βρέθηκαν μηχανές",
+    "No se encontraron máquinas"
+  ],
+  "Search machines": [
+    "Buscar máquinas",
+    "Αναζήτηση μηχανών",
+    "Buscar máquinas"
+  ],
+  "Open…": [
+    "Abrir…",
+    "Άνοιγμα…",
+    "Abrir…"
+  ],
+  "New": [
+    "Nova",
+    "Νέα",
+    "Nueva"
+  ],
+  "Maximum number of devices:": [
+    "Número máximo de dispositivos:",
+    "Μέγιστος αριθμός συσκευών:",
+    "Número máximo de dispositivos:"
+  ],
+  "Minimize": [
+    "Minimizar",
+    "Ελαχιστοποίηση",
+    "Minimizar"
+  ],
+  "Maximize": [
+    "Maximizar",
+    "Μεγιστοποίηση",
+    "Maximizar"
+  ],
+  "Full screen": [
+    "Tela cheia",
+    "Πλήρης οθόνη",
+    "Pantalla completa"
+  ],
+  "Leave full screen": [
+    "Sair da tela cheia",
+    "Έξοδος από πλήρη οθόνη",
+    "Salir de pantalla completa"
+  ],
+  "Fullscreen shortcut": [
+    "Atalho de tela cheia",
+    "Συντόμευση πλήρους οθόνης",
+    "Atajo de pantalla completa"
+  ],
+  "Current shortcut": [
+    "Atalho atual",
+    "Τρέχουσα συντόμευση",
+    "Atajo actual"
+  ],
+  "Press the new shortcut or press Escape to cancel.": [
+    "Pressione o novo atalho ou Esc para cancelar.",
+    "Πατήστε τη νέα συντόμευση ή Esc για ακύρωση.",
+    "Pulsa el nuevo atajo o Esc para cancelar."
+  ],
+  "Release mouse and keyboard": [
+    "Liberar mouse e teclado",
+    "Αποδέσμευση ποντικιού και πληκτρολογίου",
+    "Liberar ratón y teclado"
+  ],
+  "This shortcut is already in use. Choose another one.": [
+    "Este atalho já está em uso. Escolha outro.",
+    "Η συντόμευση χρησιμοποιείται ήδη. Επιλέξτε άλλη.",
+    "Este atajo ya está en uso. Elige otro."
+  ],
+  "Shut down and close?": [
+    "Desligar e fechar?",
+    "Τερματισμός και κλείσιμο;",
+    "¿Apagar y cerrar?"
+  ],
+  "Ask the VMs started by this window to shut down before closing the manager?": [
+    "Solicitar o desligamento das máquinas virtuais iniciadas nesta janela antes de fechar o gerenciador?",
+    "Να ζητηθεί ο τερματισμός των εικονικών μηχανών που ξεκίνησαν από αυτό το παράθυρο πριν κλείσει η διαχείριση;",
+    "¿Solicitar el apagado de las máquinas virtuales iniciadas desde esta ventana antes de cerrar el gestor?"
+  ],
+  "Reset": [
+    "Redefinir",
+    "Επαναφορά",
+    "Restablecer"
+  ],
+  "Change": [
+    "Alterar",
+    "Αλλαγή",
+    "Cambiar"
+  ],
+  "Hyper-V": [
+    "Hyper-V",
+    "Hyper-V",
+    "Hyper-V"
+  ],
+  "Hyper-V enlightenments and nested virtualization for Windows & WSL2.": [
+    "Recursos do Hyper-V e virtualização aninhada para Windows e WSL2.",
+    "Βελτιστοποιήσεις Hyper-V και ένθετη εικονικοποίηση για Windows & WSL2.",
+    "Mejoras de Hyper-V y virtualización anidada para Windows y WSL2."
+  ],
+  "Requires hardware CPU acceleration (KVM).": [
+    "Requer aceleração de CPU por hardware (KVM).",
+    "Απαιτεί επιτάχυνση CPU υλικού (KVM).",
+    "Requiere aceleración de CPU por hardware (KVM)."
+  ],
+  "Hyper-V enlightenments active; enable host nested KVM for nested Hyper-V / WSL2.": [
+    "Recursos do Hyper-V ativos; ative o KVM aninhado no host para Hyper-V / WSL2.",
+    "Βελτιστοποιήσεις Hyper-V ενεργές· ενεργοποιήστε το ένθετο KVM στον host για Hyper-V / WSL2.",
+    "Mejoras de Hyper-V activas; habilita KVM anidado en el host para Hyper-V / WSL2."
+  ],
+  "Enable Hyper-V?": [
+    "Ativar o Hyper-V?",
+    "Ενεργοποίηση του Hyper-V;",
+    "¿Habilitar Hyper-V?"
+  ],
+  "Enables Hyper-V enlightenments and nested virtualization for Windows & WSL2. If you use the test-signed Lightning graphics driver, keep Memory Integrity (HVCI) off inside Windows.": [
+    "Ativa recursos do Hyper-V e virtualização aninhada para Windows e WSL2. Se você usa o driver gráfico Lightning com assinatura de teste, mantenha a Integridade da Memória (HVCI) desativada no Windows.",
+    "Ενεργοποιεί τις βελτιστοποιήσεις Hyper-V και την ένθετη εικονικοποίηση για Windows & WSL2. Αν χρησιμοποιείτε το δοκιμαστικά υπογεγραμμένο πρόγραμμα οδήγησης γραφικών Lightning, κρατήστε την Ακεραιότητα Μνήμης (HVCI) απενεργοποιημένη στα Windows.",
+    "Habilita las mejoras de Hyper-V y la virtualización anidada para Windows y WSL2. Si usas el controlador gráfico Lightning con firma de prueba, mantén desactivada la Integridad de memoria (HVCI) en Windows."
+  ],
+  "Clipboard sharing": [
+    "Compartilhamento de área de transferência",
+    "Κοινή χρήση προχείρου",
+    "Portapapeles compartido"
+  ],
+  "Share copied text, images, and files between this machine and your desktop.": [
+    "Compartilhe textos, imagens e arquivos copiados entre esta máquina e sua área de trabalho.",
+    "Μοιραστείτε αντιγραμμένο κείμενο, εικόνες και αρχεία μεταξύ αυτής της μηχανής και της επιφάνειας εργασίας σας.",
+    "Comparte texto, imágenes y archivos copiados entre esta máquina y tu escritorio."
+  ],
+  "This immediately powers off the running VMs in this workspace and closes the manager. Unsaved guest data will be lost.": [
+    "Isso desliga imediatamente as VMs em execução neste espaço de trabalho e fecha o gerenciador. Dados não salvos nos sistemas convidados serão perdidos.",
+    "Αυτό απενεργοποιεί αμέσως τις VM που εκτελούνται σε αυτόν τον χώρο εργασίας και κλείνει τον διαχειριστή. Τα μη αποθηκευμένα δεδομένα των επισκεπτών θα χαθούν.",
+    "Esto apaga inmediatamente las VM en ejecución en este espacio de trabajo y cierra el administrador. Los datos de los sistemas invitados que no se hayan guardado se perderán."
+  ],
+  "Description": [
+    "Descrição",
+    "Περιγραφή",
+    "Descripción"
+  ],
+  "Connect at startup": [
+    "Conectar ao iniciar",
+    "Σύνδεση κατά την εκκίνηση",
+    "Conectar al iniciar"
+  ],
+  "Internet only": [
+    "Somente internet",
+    "Μόνο διαδίκτυο",
+    "Solo Internet"
+  ],
+  "Block outbound access to the local network. Requires lightning-network.": [
+    "Bloqueia o acesso de saída à rede local. Requer o lightning-network.",
+    "Αποκλείει την εξερχόμενη πρόσβαση στο τοπικό δίκτυο. Απαιτεί το lightning-network.",
+    "Bloquea el acceso saliente a la red local. Requiere lightning-network."
+  ],
+  "Port forwarding": [
+    "Redirecionamento de portas",
+    "Προώθηση θυρών",
+    "Redirección de puertos"
+  ],
+  "No internet or LAN access.": [
+    "Sem acesso à internet ou à rede local.",
+    "Χωρίς πρόσβαση στο διαδίκτυο ή στο τοπικό δίκτυο.",
+    "Sin acceso a Internet ni a la red local."
+  ],
+  "No network adapter will be attached.": [
+    "Nenhum adaptador de rede será conectado.",
+    "Δεν θα συνδεθεί προσαρμογέας δικτύου.",
+    "No se conectará ningún adaptador de red."
+  ],
+  "No ports forwarded. New rules listen on this computer only.": [
+    "Nenhuma porta redirecionada. Por padrão, as novas regras só aceitam conexões deste computador.",
+    "Δεν προωθούνται θύρες. Οι νέοι κανόνες δέχονται συνδέσεις μόνο από αυτόν τον υπολογιστή.",
+    "No hay puertos redirigidos. Las reglas nuevas solo aceptan conexiones de este equipo."
+  ],
+  "All host interfaces": [
+    "Todas as interfaces do host",
+    "Όλες οι διεπαφές του κεντρικού υπολογιστή",
+    "Todas las interfaces del anfitrión"
+  ],
+  "Host port": [
+    "Porta do host",
+    "Θύρα κεντρικού υπολογιστή",
+    "Puerto del anfitrión"
+  ],
+  "Guest port": [
+    "Porta da VM",
+    "Θύρα εικονικής μηχανής",
+    "Puerto del invitado"
+  ],
+  "Protocol": [
+    "Protocolo",
+    "Πρωτόκολλο",
+    "Protocolo"
+  ],
+  "Other computers may reach this port. Leave off for local access only.": [
+    "Outros computadores poderão acessar esta porta. Deixe desativado para permitir apenas o acesso local.",
+    "Άλλοι υπολογιστές ενδέχεται να έχουν πρόσβαση σε αυτήν τη θύρα. Αφήστε την επιλογή ανενεργή για τοπική πρόσβαση μόνο.",
+    "Otros equipos podrán acceder a este puerto. Deje esta opción desactivada para permitir solo el acceso local."
+  ],
+  "Enter a port from 1 to 65535.": [
+    "Digite uma porta entre 1 e 65535.",
+    "Εισαγάγετε θύρα από 1 έως 65535.",
+    "Introduzca un puerto del 1 al 65535."
+  ],
+  "Duplicate forwarded host port.": [
+    "Já existe uma regra para esta porta do host e este protocolo.",
+    "Υπάρχει ήδη κανόνας για αυτήν τη θύρα και το συγκεκριμένο πρωτόκολλο.",
+    "Ya existe una regla para este puerto y protocolo del anfitrión."
+  ],
+  "Leaving NAT removes the saved port forwarding rules.": [
+    "Ao sair do modo NAT, as regras de redirecionamento de portas salvas serão removidas.",
+    "Η έξοδος από τη λειτουργία NAT καταργεί τους αποθηκευμένους κανόνες προώθησης θυρών.",
+    "Al salir del modo NAT se eliminarán las reglas guardadas de redirección de puertos."
+  ],
+  "Guest file transfers": [
+    "Transferência de arquivos da VM",
+    "Μεταφορά αρχείων εικονικής μηχανής",
+    "Transferencia de archivos del invitado"
+  ],
+  "Allow Guest Tools to start file sharing on NAT. Turning this off also stops automatic attachment of the setup CD.": [
+    "Permite o compartilhamento de arquivos via NAT. Ao desativar, o CD de instalação das ferramentas também deixa de ser conectado automaticamente.",
+    "Επιτρέπει την κοινή χρήση αρχείων μέσω NAT. Η απενεργοποίηση διακόπτει και την αυτόματη σύνδεση του CD εγκατάστασης.",
+    "Permite compartir archivos mediante NAT. Al desactivarlo, el CD de instalación dejará de conectarse automáticamente."
+  ],
+  "Microphone off": [
+    "Microfone desativado",
+    "Μικρόφωνο ανενεργό",
+    "Micrófono desactivado"
+  ],
+  "Firmware VGA and Lightning": [
+    "VGA do firmware e Lightning",
+    "VGA υλικολογισμικού και Lightning",
+    "VGA del firmware y Lightning"
+  ],
+  "Choose packages for the guest driver CD.": [
+    "Escolha os pacotes para o CD de drivers da VM.",
+    "Επιλέξτε πακέτα για το CD προγραμμάτων οδήγησης.",
+    "Elija los paquetes del CD de controladores."
+  ],
+  "Choose": [
+    "Escolher",
+    "Επιλογή",
+    "Elegir"
+  ],
+  "Transfer status": [
+    "Status das transferências",
+    "Κατάσταση μεταφοράς",
+    "Estado de las transferencias"
+  ],
+  "Check the Guest Tools connection and file queue.": [
+    "Confira a conexão das ferramentas da VM e a fila de arquivos.",
+    "Ελέγξτε τη σύνδεση των εργαλείων και την ουρά αρχείων.",
+    "Compruebe la conexión de las herramientas y la cola de archivos."
+  ],
+  "Select packages for the CD. Dependencies are included automatically. Installation takes place in the guest.": [
+    "Selecione os pacotes para o CD. As dependências serão incluídas automaticamente. A instalação é feita na VM.",
+    "Επιλέξτε πακέτα για το CD. Οι εξαρτήσεις προστίθενται αυτόματα. Η εγκατάσταση γίνεται στην εικονική μηχανή.",
+    "Seleccione los paquetes del CD. Las dependencias se incluyen automáticamente. La instalación se realiza en el invitado."
+  ],
+  "Eject CD": [
+    "Ejetar CD",
+    "Εξαγωγή CD",
+    "Expulsar CD"
+  ],
+  "Prepare CD": [
+    "Preparar CD",
+    "Προετοιμασία CD",
+    "Preparar CD"
+  ],
+  "Select at least one package.": [
+    "Selecione pelo menos um pacote.",
+    "Επιλέξτε τουλάχιστον ένα πακέτο.",
+    "Seleccione al menos un paquete."
+  ],
+  "Guest Tools are disabled.": [
+    "As ferramentas da VM estão desativadas.",
+    "Τα εργαλεία της εικονικής μηχανής είναι ανενεργά.",
+    "Las herramientas del invitado están desactivadas."
+  ],
+  "Connected": [
+    "Conectado",
+    "Σε σύνδεση",
+    "Conectado"
+  ],
+  "Queued": [
+    "Na fila",
+    "Σε αναμονή",
+    "En cola"
+  ],
+  "Received": [
+    "Recebidos",
+    "Ελήφθησαν",
+    "Recibidos"
+  ],
+  "Guest tools require shared NAT networking.": [
+    "As ferramentas da VM requerem uma rede NAT compartilhada.",
+    "Τα εργαλεία απαιτούν κοινόχρηστο δίκτυο NAT.",
+    "Las herramientas requieren una red NAT compartida."
+  ],
+  "TCP": [
+    "TCP",
+    "TCP",
+    "TCP"
+  ],
+  "UDP": [
+    "UDP",
+    "UDP",
+    "UDP"
+  ],
+  "Test sound": [
+    "Testar som",
+    "Δοκιμή ήχου",
+    "Probar sonido"
+  ],
+  "VM volume": [
+    "Volume da VM",
+    "Ένταση VM",
+    "Volumen de la VM"
+  ],
+  "Could not play the test sound.": [
+    "Não foi possível reproduzir o som de teste.",
+    "Δεν ήταν δυνατή η αναπαραγωγή του δοκιμαστικού ήχου.",
+    "No se pudo reproducir el sonido de prueba."
+  ],
+  "Display open in another window": [
+    "Tela aberta em outra janela",
+    "Η οθόνη είναι ανοιχτή σε άλλο παράθυρο",
+    "Pantalla abierta en otra ventana"
   ]
 }

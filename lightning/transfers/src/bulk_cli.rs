@@ -110,7 +110,7 @@ fn run(options: &Options) -> io::Result<(u64, u64)> {
         }
         Operation::Receive(destination) => {
             #[cfg(windows)]
-            super::windows_support::require_no_other_transfer_helpers()?;
+            super::win32::process::require_no_other_transfer_helpers()?;
             // Exclusive creation prevents accidental overwrite and pre-existing redirection.
             fs::create_dir(destination)?;
             let client = configured_client(&options.configuration, destination.clone())?;
@@ -129,7 +129,7 @@ fn run(options: &Options) -> io::Result<(u64, u64)> {
     }
 }
 
-/// None leaves GUI/setup dispatch untouched; bulk errors always return a nonzero exit code.
+/// None leaves background and setup dispatch untouched; bulk errors always return a nonzero exit code.
 pub(super) fn dispatch(arguments: impl Iterator<Item = OsString>) -> Option<i32> {
     let arguments: Vec<_> = arguments.collect();
     let first = arguments.first()?.to_str()?;

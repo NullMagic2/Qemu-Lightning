@@ -43,6 +43,7 @@ SIZE_T APIENTRY ql_dx12_native_ddi_private_device_size(D3D12DDI_HADAPTER adapter
 HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
     const D3D12DDIARG_CREATEDEVICE_0003 *args);
 void APIENTRY ql_dx12_native_ddi_destroy_device(D3D12DDI_HDEVICE device);
+void APIENTRY ql_dx12_native_ddi_destroy_runtime_device(D3D12DDI_HDEVICE device);
 /* Explicit retry entry for one confirmed-removed device. Child storage is
  * identified by retained keys and is never read during bulk destruction.
  * Outstanding CPU mappings retain ownership until the caller unmaps them. */
@@ -50,6 +51,7 @@ HRESULT APIENTRY ql_dx12_native_retire_lost_device(D3D12DDI_HDEVICE device);
 HRESULT ql_dx12_native_object_functions(UINT version, UINT bytes,
     QLDX12_NATIVE_OBJECT_FUNCTIONS *output);
 
+unsigned char ql_dx12_native_device_version(UINT interface_version, UINT version);
 SIZE_T ql_dx12_native_device_size(UINT interface_version, UINT version, UINT flags);
 HRESULT ql_dx12_native_lookup(uintptr_t storage, UINT kind, uint64_t *cookie);
 HRESULT ql_dx12_native_device_create(uintptr_t parent, uintptr_t storage,
@@ -59,7 +61,7 @@ HRESULT ql_dx12_native_device_create(uintptr_t parent, uintptr_t storage,
 HRESULT ql_dx12_native_command_table_begin(uintptr_t device, uint64_t cookie,
     uintptr_t *callback, uintptr_t *error_callback, uintptr_t *table, QLDX12_NATIVE_CALLBACK_LEASE *lease);
 HRESULT ql_dx12_native_device_retire(uintptr_t storage, uint64_t cookie);
-HRESULT ql_dx12_native_device_retire_lost(uintptr_t storage, uint64_t cookie);
+HRESULT ql_dx12_native_device_retire_owned(uintptr_t storage, uint64_t cookie, uint8_t removed_only);
 HRESULT ql_dx12_native_device_fault(uintptr_t storage, uint64_t cookie);
 HRESULT ql_dx12_native_callback_begin(uintptr_t storage, uint64_t cookie,
     QLDX12_NATIVE_CALLBACK_LEASE *lease);
@@ -97,3 +99,5 @@ void ql_dx12_native_removed_with_lease(QLDX12_NATIVE_CALLBACK_LEASE *lease, HRES
 HRESULT ql_dx12_native_runtime_device_status(uintptr_t device, uint64_t cookie, unsigned char urgent);
 
 uint8_t ql_dx12_native_linear_image_device(uintptr_t device, uint64_t cookie);
+
+unsigned char ql_dx12_native_utf16_range_available(uintptr_t,SIZE_T);

@@ -24,8 +24,10 @@ int32_t ql_shader_inspect_desc_storage_buffers(const struct vkd3d_shader_desc *,
 int32_t ql_shader_inspect_desc_structured(const struct vkd3d_shader_desc *,struct ql_shader_metadata *);
 int32_t ql_shader_inspect_desc_pixel_math(const struct vkd3d_shader_desc *,struct ql_shader_metadata *);
 int32_t ql_shader_native_pixel_math_operation(uint32_t,uint32_t);
-int32_t ql_shader_native_vertex_compare_operation(uint32_t,uint32_t);
+int32_t ql_shader_native_integer_operation(uint32_t,uint32_t);
 int32_t ql_shader_inspect_desc_vertex_flow(const struct vkd3d_shader_desc *,struct ql_shader_metadata *);
 #endif
 
 int32_t ql_shader_inspect_desc_pixel_flow(const struct vkd3d_shader_desc *,struct ql_shader_metadata *);
+
+int32_t ql_shader_inspect_desc_sampled(const struct vkd3d_shader_desc *,struct ql_shader_metadata *);

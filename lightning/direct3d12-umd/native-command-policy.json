@@ -1758,10 +1758,181 @@
     "execution": "One real empty Vulkan command buffer uses the existing allocator, selected queue, timeline receipt and pending/reset/drain ownership. Incomplete resource-state transactions remain invalid."
   },
   "raw_uav_clear_uint": {
-    "callback": "Original R0 pfnClearUnorderedAccessViewUint on genuine DIRECT and COMPUTE lists; full raw-buffer views use Values[0] as the repeated DWORD pattern.",
+    "callback": "R0 Uint clears repeat Values[0] for raw, structured and scalar R32_FLOAT/UINT/SINT buffer views. R0 Float clears preserve the supplied bits on R32_FLOAT buffer views.",
     "descriptors": "The initialized GPU view must match the non-shader-visible CPU view in the currently bound resource heap. CPU view metadata is snapshotted while pinned, then an independent destination writer owns the exact resource generation and logical span.",
     "execution": "Existing growable ordered nodes carry actual vkCmdFillBuffer work and memory visibility dependencies, using the normal queue receipt, replay and detached pending-reset lifetime. A clear needs no shader or PSO.",
-    "scope": "DIRECT clear/draw/query histories and COMPUTE clear-only histories are implemented. Rectangles, structured/typed views, floating-point clears and interleaved COMPUTE dispatch/clear streams remain unfinished.",
+    "scope": "DIRECT clear/draw/query histories and COMPUTE clear-only histories are implemented. Partial rectangles, texture UAVs, other typed formats and interleaved COMPUTE dispatch/clear streams remain unfinished.",
+    "testing_credit": 0
+  },
+  "native_structured_uav_counter_execution": {
+    "status": "implemented native static counter command execution and logical-device removal;dynamic/full Windows integration incomplete",
+    "production_changes": [
+      "Native counter commands resolve the exact current copied UAV descriptor at Execute,retain its independent four-byte counter range and generation,and write counter storage at namespace128+slot. Main data bounds metadata remains independent of counter bytes. Compute,direct-compute and graphics preparation use the selected pipeline counter mask.",
+      "Counter execution accepts DEFAULT and the legal fixed UPLOAD/READBACK heap states. Public persistent host pointers remain valid;READBACK counter ranges participate in the existing public writer reference contract. An exact counter-owner lookup permits public coherent readback mappings without weakening ordinary shader read admission.",
+      "Native Vulkan queue preflight validates every declared counter descriptor,alignment and four-byte span,accounts auxiliary storage separately,and supplies existing storage read/write and host visibility barriers. Immutable shader ownership and counter rebinding survive original source retirement and repeated receipts.",
+      "Late descriptor updates,descriptor copies,closed-list replay,pending reset and detached recording retirement pin exact counter slots and ranges through observed GPU completion or safe drain. Failed uncertain drain retains owners. Multiple counters cannot use the same four-byte backing location within one consumed command.",
+      "A consumed static UAV counter with no associated resource removes the affected logical D3D12 device before invalid GPU work is submitted. Removal wakes existing fence/removal handling and rejects later admission. The shared Vulkan parent remains live so sibling devices and retained earlier GPU work can continue their normal lifecycle."
+    ],
+    "verification": {
+      "feature": "Native structured UAV counter command execution",
+      "host_gpu_devices_available": false,
+      "verification_scope": "x64 native DDI under Wine with an explicit modeled Vulkan ICD; native Vulkan queue execution on Lavapipe",
+      "physical_gpu_qualified": false,
+      "native_32bit_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "testing_credit": 0,
+      "ABI_executables_passed": 34,
+      "ABI_executables_executed": 34,
+      "pure_Rust_cases_passed": 94,
+      "original_R0_counter_profiles_per_fixture": 8,
+      "modeled_fixture_profiles": 3,
+      "original_R0_healthy_counter_command_histories": 24,
+      "isolated_failed_drain_history": 1,
+      "isolated_missing_counter_removal_history": 1,
+      "isolated_missing_counter_sibling_device_admission": true,
+      "native_counter_queue_cases": 32,
+      "native_counter_queue_dispatches": 64,
+      "counter_frame_rejections": 128,
+      "exact_DWORD_comparisons": 655176,
+      "pipeline_build_id": "9e24af7028b0a1d7672878fb2ca24915305b191a5d4d50e0ae65d4a3c34ee026",
+      "source_build_fingerprint_verified": true,
+      "native_counter_command_execution_qualified": "static compute,DIRECT/COMPUTE;modeled lifetime and Lavapipe queue numerics",
+      "installed_runtime_changed": false
+    },
+    "remaining": [
+      "Complete dynamic UAV counter descriptor indexing and the remaining full counter shader/stage interfaces. Broader graphics counter acceptance,physical GPU/native32 qualification and actual Windows-managed counter use remain unqualified.",
+      "Complete all other minimum shader,resource-binding,format and option contracts,mandatory native callbacks,kernel scheduling/presentation and Windows-managed creation,execution,repeat use and teardown. Full D1 remains the100% target."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-counter-command.json",
+    "testing_credit": 0
+  },
+  "native_writable_uav_array_execution": {
+    "status": "implemented native finite raw/structured writable-array COMPUTE/DIRECT compute interfaces;counter and full Windows paths incomplete",
+    "production_changes": [
+      "Original R0 root signatures retain multi-UAV table definitions until shader declaration discovery determines scalar versus array boundaries. Adjacent scalar UAV declarations keep independent descriptors and counters. A declared writable array retains finite register ranges,original table offsets and origins,including intervals split across original tables. Existing single-UAV layouts retain their original path.",
+      "The native root/pipeline contract adds a finite writable-array plan kind with independent descriptor counts and no synthetic address push slots. Shader creation maps it to the owned writable-array compiler interface. Immutable shader projections,stage remaps and shader cache reconstruction retain the original root definition and exact array metadata.",
+      "Native command snapshots retain each current copied UAV descriptor and exact DEFAULT resource generation at Execute. Writable array elements use their existing UNORDERED_ACCESS state checks and independent per-element logical bounds. COMPUTE and DIRECT compute preparation writes actual Vulkan storage-buffer arrays through the ordinary selected pipeline and queue helpers.",
+      "Accepted submissions retain array descriptor slots,buffer ranges,pipelines,root projections and allocator generations until observed completion or safe drain. Closed replay resolves replacement views and aliased offsets. Pending list reset detaches its old retained owners while the replacement recording can retire independently.",
+      "Null writable array views bind real null descriptors. A consumed SRV in a writable array is rejected before GPU submission,rolls back staged owners,and permits corrected-view retry. Numeric Vulkan checks use original buffers,including aliased backing,unaligned raw-view bias,short/empty logical views and unchanged guard bytes.",
+      "The modeled Vulkan boundary recognizes every writable array member barrier and legal one-element shadow arrays. These fixture corrections receive no separate implementation credit;the production prerequisite is the native root/pipeline/descriptor/command path."
+    ],
+    "verification": {
+      "ABI_executables_passed": 34,
+      "pure_Rust_cases_passed": 96,
+      "original_R0_writable_array_shader_command_histories": 18,
+      "original_R0_static_counter_profiles_preserved": 24,
+      "native_queue_Vulkan_cases": 12,
+      "native_queue_dispatch_receipts": 96,
+      "selected_limit_rejections": 36,
+      "exact_DWORD_comparisons": 73728,
+      "supplemental_logical_device_loss_fence_fixture_passed": true,
+      "pipeline_build_id": "e10091dcf4aa7cac4bc5e46649568021a5089ccd455f01bf91e3cd9e47fab4fb",
+      "source_build_fingerprint_verified": true,
+      "native_writable_array_execution_qualified": "COMPUTE and DIRECT compute:modeled R0 lifetimes and Lavapipe native pipeline/queue numerics",
+      "native_counter_array_execution_qualified": false,
+      "native_graphics_shader_array_execution_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Implement dynamically indexed counter descriptor arrays:auxiliary shader storage arrays,counter atomic access,count/type reflection,selected native layouts,descriptor hydration and complete native stage acceptance. The compiler still explicitly declines counter-consuming arrays.",
+      "Complete typed/texture writable arrays and broader native graphics-stage writable-array qualification. Finish all remaining minimum shader,resource-binding,tier and option contracts.",
+      "Finish mandatory native callbacks,kernel resource/scheduling/presentation contracts and actual Windows-managed device creation,execution,repeat use and teardown. Full D1 remains the100% target."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-uav-array-native.json",
+    "testing_credit": 0
+  },
+  "native_counter_array_execution": {
+    "status": "implemented native D3D12 counter-array COMPUTE/DIRECT execution with all counters present;conditional missing-counter faults incomplete",
+    "production_changes": [
+      "Native D3D12 recording retains a table identity for each finite structured UAV array element and its matching independent counter. At Execute,each original copied descriptor resolves fresh data and counter generations,exact offsets and resource states. Counter-array work preserves its element index through retained COMPUTE and DIRECT submission.",
+      "Backend command preparation converts every counter-array element into its selected auxiliary Vulkan storage descriptor,requires exact ordered array coverage,and uses the existing counter owner path for DEFAULT,UPLOAD and READBACK backing. Shader layouts and queue submission preserve independent four-byte counter ranges.",
+      "Accepted counter-array submissions pin descriptor slots,resource and counter ranges,pipelines,roots and allocator generations until observed completion or safe drain. Closed replay hydrates replacement descriptors. Pending reset can detach old recording owners without releasing in-flight storage.",
+      "A dynamic array containing missing counter backing currently declines before submission with E_NOINTERFACE,preserving the logical device and allowing corrected-descriptor retry. This avoids falsely removing a device for an unused array element;conditional GPU access fault handling remains required before full support.",
+      "The modeled Vulkan boundary now stores and validates every counter descriptor element and its storage barrier,including complete descriptor writes and exact per-element observation. Fixture work adds no implementation credit."
+    ],
+    "verification": {
+      "ABI_executables_passed": 34,
+      "pure_Rust_cases_passed": 96,
+      "original_R0_native_counter_array_command_histories": 36,
+      "original_R0_static_counter_profiles_preserved": 24,
+      "original_R0_writable_array_histories_preserved": 18,
+      "prior_numeric_execution_evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-counter-array.json",
+      "prior_native_Vulkan_queue_cases": 48,
+      "prior_native_dispatch_receipts": 96,
+      "pipeline_build_id": "d1225f181f3d581e11ae21dcb7b96c75a68f9af566f60844ba8ca9ab6bb56284",
+      "build_input_count": 141,
+      "source_build_fingerprint_verified": true,
+      "qualification": "Original R0 COMPUTE/DIRECT native recording,late descriptor/counter hydration,retained completion,replay and safe drain for arrays with all counter backing present;numeric Vulkan queue qualification retained from prior unchanged pipeline/queue checkpoint",
+      "native_D3D12_counter_array_command_hydration_qualified": true,
+      "conditional_missing_counter_semantics_qualified": false,
+      "native_graphics_stage_counter_array_execution_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Implement GPU access-dependent missing-counter detection for dynamically indexed UAV arrays. Unused elements without counters must remain valid;an actual counter operation without backing must fault only its logical D3D12 device and complete its waits.",
+      "Complete remaining counter shader stages,mandatory shader/resource-binding/format/tier requirements,mandatory native callbacks and kernel resource/scheduling/presentation contracts.",
+      "Qualify native32 and physical GPU paths and actual Windows-managed device creation,execution,repeat use and teardown. Full D1 remains the100% target."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-counter-array-native.json",
+    "testing_credit": 0
+  },
+  "native_counter_array_access_faults": {
+    "status": "implemented conditional missing-counter access faults and exact local-device completion for DIRECT/COMPUTE counter arrays;remaining stages and public Windows runtime incomplete",
+    "production_changes": [
+      "The owned shader bounds pass carries explicit per-element counter presence through the existing binding metadata. A counter atomic records an actual missing-counter access in a private sticky GPU flag. Static,uniform and divergent indexing use ordinary buffer data rather than descriptor-size inference;unused missing elements do not fault.",
+      "Native D3D12 hydration retains the exact logical device generation with each missing counter descriptor and emits a private fault work item. The queue creates an independent host-visible GPU storage placeholder and retains it with its descriptor pool and recording. Actual application buffers keep their original counter values and layouts.",
+      "Counter fault buffers receive normal writable-storage ordering and host visibility. Inspection occurs only after observed GPU completion or a confirmed safe drain. A failed status read retains its buffer and pending owners for retry. Read-only bounds metadata barriers now cover the complete dynamic metadata allocation.",
+      "A recorded GPU counter fault removes only the retained logical D3D12 device and not its shared Vulkan adapter. Native completion preserves observed completion facts while returning device removal,clears exact descriptor/resource owners after quiescence,and rejects later child admission. CPU completion events wake and blocked unsent fence operations cancel through the existing local-removal path.",
+      "Missing-counter work identities are kept separate from application buffer-use tracking. Completed and failed pre-attempt recordings clear their private fault context for reuse. Copied descriptors,replay,pending list reset,shader cache reconstruction and independent sibling-device admission retain their existing owners.",
+      "The modeled Vulkan boundary accepts exact eight-byte private fault placeholders and exposes explicit GPU fault-result injection for lifetime tests. This injection does not simulate shader correctness;real Vulkan numeric fixtures independently verify actual-access detection,unused missing elements,all four counter operations and binding remapping. Fixture work adds zero implementation credit."
+    ],
+    "verification": {
+      "compiler_variants_passed": 12,
+      "SPIRV_Vulkan12_validation_passed": 12,
+      "invalid_compiler_frames_rejected": 96,
+      "ABI_executables_passed": 34,
+      "pure_Rust_cases_passed": 96,
+      "original_R0_native_counter_array_command_histories": 36,
+      "original_R0_static_counter_profiles_preserved": 24,
+      "original_R0_writable_array_histories_preserved": 18,
+      "original_R0_local_GPU_counter_fault_lifecycle_passed": true,
+      "managed_queue_CPU_fence_event_and_unsent_wait_signal_cancellation_passed": true,
+      "managed_queue_GPU_fault_result_injected_in_model": true,
+      "native_Vulkan_fault_cases": 96,
+      "native_Vulkan_fault_dispatches": 192,
+      "fault_counter_exact_DWORD_comparisons": 1344,
+      "fault_status_read_failure_retry_passed": true,
+      "normal_native_Vulkan_counter_cases": 48,
+      "normal_native_dispatches": 96,
+      "normal_exact_DWORD_comparisons": 1573248,
+      "normal_invalid_queue_frames_rejected": 240,
+      "pipeline_build_id": "713cf28a99da95f23305ebb229aa471fc0071f7dcdd7a8667c7307d29173add8",
+      "build_input_count": 141,
+      "source_build_fingerprint_verified": true,
+      "qualification": "Lavapipe actual shader counter-access detection and retained native queue completion;modeled original R0 DIRECT/COMPUTE lifecycle and managed queue/fence removal propagation",
+      "native_D3D12_counter_array_command_hydration_qualified": true,
+      "conditional_missing_counter_semantics_qualified": "Implemented DIRECT/COMPUTE paths;real shader detection and modeled logical-device/fence lifecycle qualified independently",
+      "native_graphics_stage_counter_array_execution_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Complete remaining native counter shader/stage interfaces and all minimum shader/resource-binding,format,layout,heap,GPUVA and option-tier contracts.",
+      "Finish all remaining mandatory native driver callbacks,kernel scheduling/resource/presentation integration and complete native object ownership/threading contracts.",
+      "Qualify native32 and physical GPU execution and actual Windows-managed device creation,execution,repeat use and teardown. Full D1 remains the100% target."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-counter-presence.json",
     "testing_credit": 0
   }
 }

@@ -1,6 +1,6 @@
 //! Build the host renderer and its worker together from retained dependency source.
 //! No system renderer or network fetch is used by this build.
-#[path = "../../lightning/guest-vulkan/forced_samples_protocol.rs"]
+#[path = "../../lightning/guest-vulkan/src/forced_samples_protocol.rs"]
 mod forced_samples_protocol;
 
 use crate::{

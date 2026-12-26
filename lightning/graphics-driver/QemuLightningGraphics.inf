@@ -1,7 +1,7 @@
 ; Module: lightning.graphics_driver.private_installation
 ; Purpose: Describe the x64 Venus display adapter with Vulkan and Direct3D 10/11/12 UMDs.
 ; Created: 2026-10-09
-; Architecture: Install-QemuLightning.ps1 signs the SYS, ICD and catalog with a
+; Architecture: QemuLightningDriverInstall.exe (pure Rust) signs the SYS, ICD and catalog with a
 ; development certificate on the target and submits this INF to PnP.
 [Version]
 Signature="$WINDOWS NT$"

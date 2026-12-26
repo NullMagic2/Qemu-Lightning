@@ -1,0 +1,22 @@
+# Module: lightning.direct3d_bridge
+# Purpose: Pure-Rust Direct3D bridge smoke/acceptance suite, legacy installer/launcher, and DXVK packaging tools.
+# Created: 2026-12-25
+# Architecture: Replaces all legacy C++ acceptance fixtures and PowerShell installer scripts
+# with a single unified Cargo crate sharing COM/Vulkan FFI, pixel verification, SHA-256,
+# DXVK requirement generation, and Windows registry/ACL management.
+[package]
+name = "lightning-direct3d-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+lightning-contracts = { path = "../contracts" }
+lightning-protocol = { path = "../protocol" }
+
+[lib]
+name = "lightning_direct3d_bridge"
+path = "src/lib.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(lightning_gui)'] }

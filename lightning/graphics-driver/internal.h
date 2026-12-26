@@ -19,6 +19,7 @@ struct QLG_OBJECT {
     UINT64 aperture_offset;
     volatile LONG64 gpu_scanout_resource;
     UINT64 shared_image_lease;
+    UINT64 native_queue_token;
     SIZE_T allocation_bytes;
     SIZE_T logical_bytes;
     LIST_ENTRY link;
@@ -26,6 +27,12 @@ struct QLG_OBJECT {
     UINT width, height;
     UINT pitch, format;
     UINT resource_kind;
+    /* Present only for tagged native buffer allocation private data. The
+     * adapter owns this immutable snapshot for every process that opens it. */
+    QLG_NATIVE_BUFFER_ALLOCATION_DESC native_buffer_allocation;
+    BOOLEAN has_native_buffer_allocation;
+    QLG_NATIVE_IMAGE_ALLOCATION_DESC native_image_allocation;
+    BOOLEAN has_native_image_allocation;
     UINT primary_format, refresh_numerator, refresh_denominator;
     BOOLEAN system_object;
     BOOLEAN closing, close_active;
@@ -46,6 +53,13 @@ struct QLG_ADAPTER {
     NTSTATUS (*venus_device_close)(void *context, void *device_owner);
     NTSTATUS (*venus_allocation_retain)(void *context, ULONG shared_id, UINT64 *lease);
     void (*venus_allocation_release)(void *context, UINT64 lease);
+    NTSTATUS (*venus_native_queue_bind)(void *context, const void *binding, UINT64 *token);
+    NTSTATUS (*venus_native_queue_release)(void *context, UINT64 token);
+    NTSTATUS (*venus_native_job_cancel)(void *context,UINT64 queue,UINT64 token);
+    NTSTATUS (*venus_native_job_claim)(void *context,UINT64 queue,UINT64 token,void **job);
+    NTSTATUS (*venus_native_job_requeue)(void *context,void *job);
+    NTSTATUS (*venus_native_job_run)(void *context,void *job);
+    NTSTATUS (*venus_native_job_retire)(void *context,void *job);
     QLG_SERVICES services;
     void *state;
     LIST_ENTRY allocations;
@@ -79,8 +93,8 @@ NTSTATUS QlgDiscardPaging(QLG_ADAPTER *adapter, const DXGKARG_BUILDPAGINGBUFFER 
  * for the operations they handle. */
 NTSTATUS QlgWddm2BuildPaging(QLG_ADAPTER *adapter, DXGKARG_BUILDPAGINGBUFFER *args);
 /* A submission of a GPU-VA context as the legacy submission the engine takes:
- * paging tickets mirror in the private data; empty present, flip and null
- * packets become fence-only packets. Packets with commands are not supported. */
+ * paging tickets mirror in the private data; empty present/flip/null packets
+ * remain fence-only. Native command packets name an immutable staged job. */
 NTSTATUS QlgWddm2TranslateSubmit(const DXGKARG_SUBMITCOMMANDVIRTUAL *virtual_args,
                                  DXGKARG_SUBMITCOMMAND *args);
 #endif

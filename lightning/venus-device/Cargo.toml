@@ -1,0 +1,11 @@
+[package]
+name = "lightning-venus-device"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-Rust QEMU Lightning Venus PCI device engine (MMIO, shared ring, supervision, POSIX SCM_RIGHTS socket, aperture mappings)"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+lightning-contracts = { path = "../contracts" }

@@ -7,7 +7,7 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 const PINNED_UPSTREAM_VERSION: &str = "2.14";
 
@@ -87,11 +87,15 @@ fn main() {
     run(
         Command::new("sha256sum")
             .args([
-                "shader_native.rs",
-                "shader_native_contract.rs",
+                "src/shader_contract.rs",
+                "src/shader_descriptor_packing.rs",
+                "src/shader_stage_io.rs",
+                "src/shader_native.rs",
+                "src/shader_buffer_bounds.rs",
+                "src/shader_typed_buffers.rs",
+                "src/shader_native_contract.rs",
                 "shader_native_platform.c",
-                "generate_shader_native_header.rs",
-                "shader_native_fixture.c",
+                "src/bin/emit_headers.rs",
             ])
             .current_dir(&own),
         &output.join("native-policy-inputs.sha256"),
@@ -232,7 +236,11 @@ fn main() {
         .next()
         .unwrap();
     assert!(!enumeration.contains('='));
-    let bridge = format!("{}\n{}",fs::read_to_string(own.join("shader_bridge.rs")).unwrap(),fs::read_to_string(own.join("shader_native.rs")).unwrap());
+    let bridge = format!(
+        "{}\n{}",
+        fs::read_to_string(own.join("src/shader_bridge.rs")).unwrap(),
+        fs::read_to_string(own.join("src/shader_native.rs")).unwrap()
+    );
     let needed: std::collections::BTreeSet<_> = bridge
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|s| s.starts_with("VKD3DSIH_"))
@@ -256,57 +264,48 @@ fn main() {
     let staging = output.join("bridge-source");
     fs::create_dir_all(&staging).unwrap();
 
-    for name in [
-        "shader_bridge.rs",
-        "shader_contract.rs",
-        "generate_shader_header.rs",
-        "shader_platform.c",
-        "shader_fixture.c",
-        "shader_umd_abi.c",
-        "shader_bad_dependency_fixture.c",
-        "shader_platform_internal.h",
-        "shader_native.rs",
-        "shader_native_contract.rs",
-        "shader_native_platform.c",
-        "generate_shader_native_header.rs",
-        "shader_native_fixture.c",
+    for (src_rel, dst_name) in [
+        ("src/shader_bridge.rs", "shader_bridge.rs"),
+        ("src/shader_contract.rs", "shader_contract.rs"),
+        ("src/shader_descriptor_packing.rs", "shader_descriptor_packing.rs"),
+        ("src/shader_stage_io.rs", "shader_stage_io.rs"),
+        ("src/bin/emit_headers.rs", "emit_headers.rs"),
+        ("shader_platform.c", "shader_platform.c"),
+        ("shader_platform_internal.h", "shader_platform_internal.h"),
+        ("src/shader_native.rs", "shader_native.rs"),
+        ("src/shader_buffer_bounds.rs", "shader_buffer_bounds.rs"),
+        ("src/shader_typed_buffers.rs", "shader_typed_buffers.rs"),
+        ("src/shader_native_contract.rs", "shader_native_contract.rs"),
+        ("shader_native_platform.c", "shader_native_platform.c"),
     ] {
-        fs::copy(own.join(name), staging.join(name)).unwrap();
+        fs::copy(own.join(src_rel), staging.join(dst_name)).unwrap();
     }
     fs::write(staging.join("shader_opcodes.rs"), opcodes).unwrap();
     fs::write(staging.join("shader_native_fingerprint.rs"),format!("//! Generated verified integration patch SHA256.\npub const UPSTREAM_PATCH_SHA256: [u8;32] = {:?};\n",patch_hash)).unwrap();
 
-    let generator = output.join("GenerateShaderHeader");
+    let contracts_rlib = output.join("liblightning_contracts.rlib");
     run(
         Command::new(&rustc)
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(staging.join("generate_shader_header.rs"))
+            .args(["--edition=2024", "-Dwarnings", "--crate-type=rlib"])
+            .arg(implementation.join("lightning/contracts/src/lib.rs"))
             .arg("-o")
-            .arg(&generator),
+            .arg(&contracts_rlib),
+        &output.join("contracts-build.log"),
+    );
+    let emitter = output.join("EmitShaderHeaders");
+    run(
+        Command::new(&rustc)
+            .args(["--edition=2024", "-Dwarnings", "--cfg", "shader_staging"])
+            .arg(staging.join("emit_headers.rs"))
+            .arg("--extern")
+            .arg(format!("lightning_contracts={}", contracts_rlib.display()))
+            .arg("-o")
+            .arg(&emitter),
         &output.join("header-build.log"),
     );
-    let header = fs::File::create(staging.join("shader_contract.h")).unwrap();
-    let status = Command::new(&generator)
-        .stdout(Stdio::from(header))
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let native_generator = output.join("GenerateShaderNativeHeader");
     run(
-        Command::new(&rustc)
-            .args(["--edition=2024", "-Dwarnings"])
-            .arg(staging.join("generate_shader_native_header.rs"))
-            .arg("-o")
-            .arg(&native_generator),
-        &output.join("native-header-build.log"),
-    );
-    let native_header = fs::File::create(staging.join("shader_native_contract.h")).unwrap();
-    assert!(
-        Command::new(native_generator)
-            .stdout(Stdio::from(native_header))
-            .status()
-            .unwrap()
-            .success()
+        Command::new(&emitter).arg(&staging),
+        &output.join("header-emit.log"),
     );
     run(
         Command::new(&rustc)
@@ -382,7 +381,7 @@ fn main() {
         &output.join("native-platform-build.log"),
     );
     let exports = output.join("shader.def");
-    fs::write(&exports,"LIBRARY QemuLightningShader\nEXPORTS\n QemuLightningShaderGetAbi\n QemuLightningShaderCompile\n QemuLightningShaderCopy\n QemuLightningShaderRelease\n QemuLightningShaderNativeGetAbi\n QemuLightningShaderNativeGetFeatures\n QemuLightningShaderNativeCompile\n QemuLightningShaderNativeCompileConstants\n QemuLightningShaderNativeCompileBindings\n QemuLightningShaderNativeCompileRootBuffers\n QemuLightningShaderNativeCompileStorageBindings\n QemuLightningShaderNativeCompileStructuredBindings\n QemuLightningShaderNativeCompileDescriptorTables\n QemuLightningShaderNativeCompilePixelArithmetic\n QemuLightningShaderNativeCompilePixelMath\n QemuLightningShaderNativeCompilePixelSaturation\n QemuLightningShaderNativeCompileStageIo\n QemuLightningShaderNativeCompilePixelDotProducts\n QemuLightningShaderNativeCompilePixelSourceModifiers\n QemuLightningShaderNativeCompilePixelDerivatives\n QemuLightningShaderNativeCompilePixelMultiOutput\n QemuLightningShaderNativeCompilePixelControlFlow\n QemuLightningShaderNativeCompilePixelCoverage\n QemuLightningShaderNativeCompileVertexPointSize\n QemuLightningShaderNativeCompileVertexOperations\n QemuLightningShaderNativeCompileVertexControlFlow\n").unwrap();
+    fs::write(&exports,"LIBRARY QemuLightningShader\nEXPORTS\n QemuLightningShaderGetAbi\n QemuLightningShaderCompile\n QemuLightningShaderCopy\n QemuLightningShaderNativeGetBufferStrides\n QemuLightningShaderNativeGetSrvLayouts\n QemuLightningShaderNativeGetResourceLayouts\n QemuLightningShaderNativeGetSamplerModes\n QemuLightningShaderNativeGetSampledBindings\n QemuLightningShaderNativeGetDescriptorBindings\n QemuLightningShaderNativeGetStorageBindings\n QemuLightningShaderNativeGetComputeBindings\n QemuLightningShaderNativeGetBufferFormats\n QemuLightningShaderNativeGetStorageImageBindings\n QemuLightningShaderNativeGetCounterBindings\n QemuLightningShaderRelease\n QemuLightningShaderNativeGetAbi\n QemuLightningShaderNativeGetFeatures\n QemuLightningShaderNativeGetDeclaredRanges\n QemuLightningShaderNativeGetDeclaredBufferSRVRanges\n QemuLightningShaderNativeGetDeclaredSRVTypes\n QemuLightningShaderNativeCompile\n QemuLightningShaderNativeCompileConstants\n QemuLightningShaderNativeCompileBindings\n QemuLightningShaderNativeCompileRootBuffers\n QemuLightningShaderNativeCompileStorageBindings\n QemuLightningShaderNativeCompileStructuredBindings\n QemuLightningShaderNativeCompileDescriptorTables\n QemuLightningShaderNativeCompilePixelArithmetic\n QemuLightningShaderNativeCompilePixelMath\n QemuLightningShaderNativeCompilePixelSaturation\n QemuLightningShaderNativeCompileStageIo\n QemuLightningShaderNativeCompilePixelDotProducts\n QemuLightningShaderNativeCompilePixelSourceModifiers\n QemuLightningShaderNativeCompilePixelDerivatives\n QemuLightningShaderNativeCompilePixelMultiOutput\n QemuLightningShaderNativeCompilePixelControlFlow\n QemuLightningShaderNativeCompilePixelCoverage\n QemuLightningShaderNativeCompileVertexPointSize\n QemuLightningShaderNativeCompileVertexOperations\n QemuLightningShaderNativeCompileVertexControlFlow\n QemuLightningShaderNativeCompileSampledTextures\n QemuLightningShaderNativeCompileDriverResources\n QemuLightningShaderNativeCompileComputeResources\n QemuLightningShaderNativeCompileGraphicsResources\n QemuLightningShaderNativeCompileMappedResources\n QemuLightningShaderNativeCompileGeometryStreamOutput\n").unwrap();
     run(
         Command::new("x86_64-w64-mingw32-g++-posix")
             .args(["-shared", "-o"])
@@ -410,46 +409,6 @@ fn main() {
                 "-lwinmm",
             ]),
         &output.join("link.log"),
-    );
-    run(
-        Command::new("x86_64-w64-mingw32-gcc-posix")
-            .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
-            .arg(staging.join("shader_fixture.c"))
-            .arg("-o")
-            .arg(output.join("ShaderFixture.exe")),
-        &output.join("fixture-build.log"),
-    );
-    run(
-        Command::new("x86_64-w64-mingw32-gcc-posix")
-            .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
-            .arg(staging.join("shader_umd_abi.c"))
-            .arg("-o")
-            .arg(output.join("ShaderUmdAbi.exe")),
-        &output.join("umd-fixture-build.log"),
-    );
-
-    for (name, define) in [
-        ("BadShaderDependency", "QL_BAD_PIN"),
-        ("WrongAbiShaderDependency", "QL_BAD_ABI"),
-        ("IncompleteShaderDependency", "QL_INCOMPLETE"),
-    ] {
-        run(
-            Command::new("x86_64-w64-mingw32-gcc-posix")
-                .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared"])
-                .arg(format!("-D{define}"))
-                .arg(staging.join("shader_bad_dependency_fixture.c"))
-                .arg("-o")
-                .arg(output.join(format!("{name}.dll"))),
-            &output.join(format!("{name}-build.log")),
-        );
-    }
-    run(
-        Command::new("x86_64-w64-mingw32-gcc-posix")
-            .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
-            .arg(staging.join("shader_native_fixture.c"))
-            .arg("-o")
-            .arg(output.join("ShaderNativeFixture.exe")),
-        &output.join("native-fixture-build.log"),
     );
     let notices = output.join("third-party-notices");
     fs::create_dir_all(&notices).unwrap();

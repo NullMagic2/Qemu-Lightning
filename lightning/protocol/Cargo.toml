@@ -1,0 +1,17 @@
+# Module: lightning.protocol.package
+# Purpose: Shared wire framing, tree transfer, media inspection, HTML/URI-list, and SHA-256 primitives.
+# Created: 2026-12-24
+# Architecture: Pure std Rust by default (optional serde feature for host manager snapshots) so both
+# Cargo workspace crates and standalone rustc Windows builds share one verified implementation.
+[package]
+name = "lightning-protocol"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"], optional = true }

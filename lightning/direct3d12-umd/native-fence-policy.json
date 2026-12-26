@@ -26,7 +26,7 @@
   "ownership": [
     "Every queued list retains its exact generation and recording until actual submission; old cleanup cannot release a reset replacement.",
     "Every signal/wait retains the exact fence and its owned KMT device/mapping. Shared NT handles are borrowed during import; exported handles are owned and closed by the caller.",
-    "The worker pins its containing module. Last-queue retirement joins it; failed stop retains the queue and refuses new admissions until retirement retry.",
+    "The worker pins its containing module and owns its thread/event generation. External last-queue retirement joins it;worker-side idle retirement detaches that generation and releases it on thread exit,permitting immediate replacement. A failed external stop retains the queue for retirement retry.",
     "Accepted or uncertain host attempts are never replayed. Pending signals remain uncompleted after execution errors; only proven drain permits cancellation and owner release.",
     "OS teardown failure preserves partially destroyed owners and exact native claims for retry. Hidden failed construction owners are collected before device retirement."
   ],
@@ -46,5 +46,40 @@
     "implementation": "The existing removal query first probes the retained native runtime DeviceStatusQuery Escape callback, then preserves its existing retained-KMT-fence observation path. Existing queue/fence pumps also sample runtime contexts with no fence.",
     "ownership": "The actual runtime device and parent generation stay pinned across the outside-lock callback. Recursive status calls return the last known state and cannot enter another Escape. Confirmed loss is sticky and no fence progress is invented.",
     "qualification": "Modeled Windows ABI regression only; public ID3D12Device/ID3D12Fence integration remains unavailable."
+  },
+  "logical_device_removal_ownership": {
+    "status": "implemented exact logical-device fence wake-up and unsent scheduler cancellation",
+    "production_changes": [
+      "Retained native fence observations now carry their exact logical device generation. Polling checks logical removal as well as shared physical loss,so an application-caused counter fault wakes pre-existing CPU completion events and blocked waits without inventing a monitored-fence value.",
+      "Asynchronous completion registration commits under the same exact-device admission lock. Removal during registration rolls back the staged waiter and event owner instead of leaving a live registration on a removed device.",
+      "Managed queue attach,presentation reservation,operation admission,publication and scheduler selection use the exact device fault. The worker cancels that device's unsent waits,signals and reserved list owners while earlier accepted native receipts retain their ordinary completion/drain ownership.",
+      "Scheduler error reporting preserves a pre-existing logical device fault instead of escalating it to the shared Vulkan parent. Sibling native devices remain admissible;physical OS/backend loss keeps its existing shared removal path."
+    ],
+    "verification": {
+      "ABI_executables_passed": 34,
+      "pure_Rust_cases_passed": 94,
+      "supplemental_native_counter_KMT_fixture_passed": true,
+      "before_fix_pending_event_failure_reproduced": true,
+      "logical_removal_wakes_existing_CPU_completion": true,
+      "queued_unsent_wait_and_signal_cancelled": true,
+      "KMT_signal_count_unchanged": true,
+      "KMT_owners_and_waits_zero_after_fence_retirement": true,
+      "same_adapter_sibling_device_admission_preserved": true,
+      "verification_scope": "x64 modeled native DDI/KMT;no physical GPU or Windows-managed runtime qualification",
+      "pipeline_build_id": "d24f668c951be1e925041ba254a4e7331542aedd7a4aedccf2d51147f479e02c",
+      "source_build_fingerprint_verified": true,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "General native writable UAV descriptor arrays remain unsupported:four genuine FXC SM5.1 static/runtime-indexed programs,with and without counters,return E_NOINTERFACE with unchanged compiler result frames. Implement writable array admission/lowering and bindings before dynamic counter descriptor arrays.",
+      "Complete the remaining minimum shader/binding capabilities,required native callbacks,kernel resource/scheduling/presentation paths,and actual Windows-managed creation,execution,reuse and teardown. Full D1 remains the100% target."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-logical-removal.json",
+    "testing_credit": 0
+  },
+  "public_idle_queue_retirement": {
+    "implementation": "Idle native queues retire during unrelated or reentrant pump activity without a public BUSY retry. Each last-worker generation owns its cleanup;replacement queues may start before the old worker exits.",
+    "qualification": "Real Win32 worker threads and runtime status callbacks under Wine;Vulkan/Windows allocation services modeled. Full system-runtime lifecycle and pending/failed cleanup integration remain incomplete.",
+    "testing_credit": 0
   }
 }

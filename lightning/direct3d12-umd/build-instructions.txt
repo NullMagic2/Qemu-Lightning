@@ -597,6 +597,10 @@ GetCaps(TEXTURE_LAYOUT) reports one device-dependent layout with predefined
 row-major swizzle. CheckSubresourceInfo returns the retained actual offset and
 pitches; query and create layouts must agree. Native allocation, rendering,
 upload/readback and whole-image copies continue to use the actual VkImage.
-The public layout currently excludes arrays, depth/stencil and multisampling.
+Single-mip 1D and 2D color arrays use the selected device’s array pitch.
+Single-sample D16 and D32 require linear depth-attachment support. Packed
+depth/stencil, multisampling and public optimal-tiled depth are pending.
+R0 also reports the extended six-selector layout. The GPUVA query reports
+the actual per-resource limit up to 30 bits on the mapped buffer path.
 Older diagnostic paths retain optimal tiling. Full native feature-level and
 Windows/GPU qualification remain incomplete.

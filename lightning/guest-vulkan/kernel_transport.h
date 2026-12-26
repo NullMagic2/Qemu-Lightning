@@ -7,6 +7,8 @@
 #pragma once
 #include <ntddk.h>
 #include <dispmprt.h>
+#include "native_context.h"
+#include "native_job.h"
 
 NTSTATUS QlvKernelCreate(const DXGKRNL_INTERFACE *kernel, const CM_RESOURCE_LIST *resources,
                          void **output);
@@ -21,6 +23,25 @@ NTSTATUS QlvKernelDeviceClose(void *transport, void *device_owner);
 NTSTATUS QlvKernelQueryBlobBudget(void *transport, UINT64 *budget, UINT64 *usage, UINT64 *aperture);
 NTSTATUS QlvKernelRetainAllocation(void *transport, ULONG shared_id, UINT64 *lease);
 void QlvKernelReleaseAllocation(void *transport, UINT64 lease);
+/* Register the exact retained native blob without borrowing a user ICD device. */
+NTSTATUS QlvKernelRegisterAllocationScanout(void *transport, UINT64 lease, void *packet);
+/* Native context owners retain only a token. Old tokens stay harmless after
+ * transport replacement; live session identity is checked again at execution.
+ * Bind and release run at PASSIVE_LEVEL, outside the display adapter spinlock. */
+NTSTATUS QlvKernelNativeQueueBind(void *transport, const QLV_NATIVE_CONTEXT *binding,
+                                  UINT64 *token);
+NTSTATUS QlvKernelNativeQueueRelease(void *transport, UINT64 token);
+/* PASSIVE-only native scheduler boundary. Claim transfers a staged job to the
+ * engine; requeue returns an unexecuted job after DMA-boundary preemption.
+ * Run returns success only after the real renderer GPU timeline completes.
+ * Abort refuses to release an attempted job without that completion proof. */
+/* Cancel an OS software-queued ticket without submitting GPU work. Idempotent
+ * after prior cancellation/context release; claimed engine jobs remain owned. */
+NTSTATUS QlvKernelNativeJobCancel(void *transport,UINT64 queue,UINT64 token);
+NTSTATUS QlvKernelNativeJobClaim(void *transport,UINT64 queue,UINT64 token,void **job);
+NTSTATUS QlvKernelNativeJobRequeue(void *transport,void *job);
+NTSTATUS QlvKernelNativeJobRun(void *transport,void *job);
+NTSTATUS QlvKernelNativeJobRetire(void *transport,void *job);
 NTSTATUS QlvKernelEscape(void *transport, void *device_owner, const DXGKARG_ESCAPE *args);
 /* The miniport publishes ISR admission before Enable. Disable runs under
  * Dxgkrnl interrupt synchronization; then flush DPCs and call Dpc once to wake

@@ -383,6 +383,7 @@ void qemu_console_gl_ctx_destroy(QemuConsole *con, QEMUGLContext ctx);
 int qemu_console_gl_ctx_make_current(QemuConsole *con, QEMUGLContext ctx);
 
 bool qemu_console_has_gl(QemuConsole *con);
+bool qemu_console_has_dmabuf(QemuConsole *con);
 
 enum {
     GRAPHIC_FLAGS_NONE     = 0,

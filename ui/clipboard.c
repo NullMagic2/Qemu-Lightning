@@ -1,5 +1,4 @@
 #include "qemu/osdep.h"
-#include "qemu/bswap.h"
 #include "system/runstate.h"
 #include "ui/clipboard.h"
 #include "trace.h"
@@ -270,16 +269,4 @@ void qemu_clipboard_set_text(QemuClipboardPeer *peer, QemuClipboardInfo *info,
 {
     clipboard_set_data(peer, info, QEMU_CLIPBOARD_TYPE_TEXT,
                        text ? strlen(text) : 0, text, text != NULL, true);
-}
-
-bool qemu_clipboard_png_size_ok(const void *data, size_t size)
-{
-    const uint8_t *p = data;
-    if (size < 33 || size > QL_CLIPBOARD_PNG_LIMIT ||
-        memcmp(p, "\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16)) {
-        return false;
-    }
-    uint32_t w = ldl_be_p(p + 16), h = ldl_be_p(p + 20);
-    return w && h && w <= QL_CLIPBOARD_MAX_DIMENSION &&
-           h <= QL_CLIPBOARD_MAX_DIMENSION && (uint64_t)w * h <= QL_CLIPBOARD_MAX_PIXELS;
 }

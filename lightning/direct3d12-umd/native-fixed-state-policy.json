@@ -404,5 +404,147 @@
     "native_gpu_qualification": false,
     "public_native_d3d12_ready": false,
     "installed_runtime_changed": false
+  },
+  "native_depth_clip_control": {
+    "status": "native disabled depth clipping implemented with selected depth clamp;full D1 shader/binding and Windows-runtime requirements remain incomplete",
+    "production_changes": [
+      "Genuine native rasterizer callbacks now accept both exact DepthClipEnable BOOL values and retain them in the original scalar raster state. Existing scissor,cull,winding and wireframe flags and private record layouts are unchanged. Malformed BOOL values remain invalid.",
+      "Selected physical depthClamp support is captured,enabled on the logical Vulkan device and retained in its context. Native graphics constructors reject disabled depth clipping only when the selected feature is unavailable;ordinary clipped rendering remains supported. The existing Vulkan depthClampEnable mapping now consumes the admitted original clip flag.",
+      "Normalized pipeline recipes preserve both clip modes through source-state retirement and reconstruction. No new raster plan,cache version,public capability or runtime feature level is introduced."
+    ],
+    "verification": {
+      "UMD_build_exit": 0,
+      "build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-clip-build.log",
+      "Rust_policy_cases_passed": 103,
+      "Rust_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-clip-rust.log",
+      "ABI_executables_passed": 34,
+      "ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-clip-abi.log",
+      "native_clip_mode_pipeline_cases": 8,
+      "native_pipeline_recipe_reconstructions": 8,
+      "native_sample_counts_checked": [
+        1,
+        4
+      ],
+      "native_target_counts_checked": [
+        1,
+        8
+      ],
+      "optional_depth_attachment_checked": true,
+      "selected_depthClamp_absence_checked": true,
+      "ordinary_clipped_fallback_preserved": true,
+      "native_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-clip-native-final.log",
+      "real_Vulkan_draws_passed": 16,
+      "real_Vulkan_color_components_checked": 16384,
+      "real_Vulkan_depth_texels_checked": 2048,
+      "real_Vulkan_guard_DWORDs_checked": 14336,
+      "real_Vulkan_backend": "Lavapipe;production shader/root/graphics pipeline construction and real dynamic rendering/color and depth readback;fixture records draw commands directly",
+      "shader_models_checked": [
+        "5.0",
+        "5.1"
+      ],
+      "depth_clip_values_checked": [
+        false,
+        true
+      ],
+      "geometry_depth_values_checked": [
+        -1,
+        2
+      ],
+      "depth_attachment_values_checked": [
+        false,
+        true
+      ],
+      "stored_depth_values_checked": [
+        0,
+        1,
+        0.625
+      ],
+      "GPU_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-clip-gpu.log",
+      "GPU_fixture": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/checks/depth-clip/gpu.c",
+      "pipeline_build_id": "18572e7e9b5b9dcd048f5fcc6fd75236648a993c61ddf0e3697790d02d747505",
+      "functional_build_input_count": 145,
+      "public_feature_level_promoted": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Complete the remaining minimum shader instruction/stage and resource-binding contracts,required formats,public callbacks and native kernel scheduling before advertising a complete shader model,mandatory tier or native feature level.",
+      "Complete and verify Windows system-runtime device creation,execution,repeat use and teardown. Native32,physical GPU,Windows WSI and full Windows-managed runtime acceptance remain unqualified;Lavapipe component execution and modeled ABI checks do not establish those outcomes."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-clip.json",
+    "testing_credit": 0
+  },
+  "native_depth_bias": {
+    "status": "native bound-depth constant,slope and clamp bias implemented;no-depth bias and full D1 shader/binding/Windows-runtime requirements remain incomplete",
+    "production_changes": [
+      "Native raster state now owns original signed DepthBias,SlopeScaledDepthBias and DepthBiasClamp values. The existing Rust state generation and pipeline construction lease retain them without another registry. Official runtime cookie sizes and callback bundles remain unchanged;the generated paired internal FixedPlan grows from24 to32 bytes.",
+      "Selected physical depthBiasClamp and depth-bias-control float-representation features are observed and explicitly enabled when available. Bound D16/D24 constants use the actual D3D minimum-positive UNORM value with Vulkan FLOAT bias representation;D32/D32S8 retain floating-depth exponent scaling. Original slope and signed clamp feed actual Vulkan rasterization. Missing selected precision or clamp support refuses before native construction.",
+      "Bias applies to rasterized polygons,including wireframe edges,while point/line primitives ignore it as required. Geometry and domain execution modes determine the final primitive class rather than assuming input topology determines rasterization. Unused clamp values do not require a physical clamp feature.",
+      "Pipeline recipes now use version3 and920 bytes,carrying all original bias values and preserving signed-zero bits. Cached reconstruction restores an independent raster owner and pipeline after source state and old pipeline retirement. Old incompatible recipes are rejected by their version/size contract. Capture variants retain the extended paired fixed plan."
+    ],
+    "verification": {
+      "UMD_build_exit": 0,
+      "build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-bias-build2.log",
+      "Rust_policy_cases_passed": 104,
+      "Rust_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-bias-rust2.log",
+      "ABI_executables_passed": 34,
+      "ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-bias-abi.log",
+      "native_bound_depth_bias_histories": 32,
+      "native_pipeline_recipe_reconstructions": 37,
+      "point_line_ignore_histories": 4,
+      "native_sample_counts_checked": [
+        1,
+        4
+      ],
+      "depth_formats_checked": [
+        "D16_UNORM",
+        "D24_UNORM_S8_UINT",
+        "D32_FLOAT",
+        "D32_FLOAT_S8X24_UINT"
+      ],
+      "original_descriptor_mutation_checked": true,
+      "selected_clamp_and_UNORM_precision_boundaries_checked": true,
+      "ordinary_rendering_after_refusal_checked": true,
+      "nonfinite_input_refusal_checked": true,
+      "native_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-bias-native-final.log",
+      "real_Vulkan_draws_passed": 96,
+      "real_Vulkan_exact_color_components_checked": 98304,
+      "real_Vulkan_reference_depth_texels_checked": 24576,
+      "real_Vulkan_guard_DWORDs_checked": 76800,
+      "UNORM_depth_tolerance_in_stored_units": 1,
+      "floating_depth_absolute_tolerance": 1e-06,
+      "real_Vulkan_backend": "Lavapipe;production shader/root/graphics pipeline construction and real dynamic rendering/color and depth readback;fixture records draw commands directly",
+      "shader_models_checked": [
+        "5.0",
+        "5.1"
+      ],
+      "signed_constant_slope_clamp_and_int32_extrema_checked": true,
+      "GPU_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-bias-gpu.log",
+      "GPU_fixture": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/checks/depth-bias/gpu.c",
+      "pipeline_build_id": "0fb21d59577591a3e7ec1cfd422d0da9a95e9593f0b35426aac03aaa3b2ddf89",
+      "functional_build_input_count": 145,
+      "paired_internal_fixed_plan_old_bytes": 24,
+      "paired_internal_fixed_plan_bytes": 32,
+      "pipeline_recipe_version": 3,
+      "pipeline_recipe_bytes": 920,
+      "public_runtime_cookie_size_changed": false,
+      "no_depth_attachment_polygon_bias_implemented": false,
+      "public_feature_level_promoted": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Implement required polygon depth bias without a depth attachment. That path currently returns E_NOINTERFACE instead of using Vulkan's undefined no-attachment bias scale;the full D1 target retains this requirement.",
+      "Complete the remaining minimum shader instruction/stage and resource-binding contracts,required formats,public callbacks and native kernel scheduling before advertising a complete shader model,mandatory tier or native feature level.",
+      "Complete and verify Windows system-runtime device creation,execution,repeat use and teardown. Native32,physical GPU,Windows WSI and full Windows-managed runtime acceptance remain unqualified;Lavapipe component execution and modeled ABI checks do not establish those outcomes."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-depth-bias.json",
+    "testing_credit": 0
   }
 }

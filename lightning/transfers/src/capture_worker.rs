@@ -24,7 +24,7 @@ const RETRY_DELAY: Duration = Duration::from_secs(5);
 struct Process {
     child: Child,
     #[cfg(windows)]
-    job: Option<super::windows_support::Owned>,
+    job: Option<super::win32::OwnedHandle>,
     input: ChildStdin,
     frames: mpsc::Receiver<io::Result<Option<wire::Frame>>>,
     reader: Option<JoinHandle<()>>,
@@ -54,7 +54,7 @@ impl Process {
             .stderr(Stdio::null())
             .spawn()?;
         #[cfg(windows)]
-        let job = match super::windows_support::capture_job(&child) {
+        let job = match super::win32::process::capture_job(&child) {
             Ok(job) => job,
             Err(error) => {
                 let _ = child.kill();
@@ -241,7 +241,7 @@ mod tests {
             matches!(capture.frame(WINDOW_FIXTURE, &enabled), Err(error) if error.kind() == io::ErrorKind::TimedOut)
         );
         assert!(capture.process.is_none());
-        super::super::windows_support::wait_process(pid).unwrap();
+        super::super::win32::process::wait_process(pid).unwrap();
         capture.stop();
         // No HWND zero is eligible, but a fresh real helper must reply without stalling.
         assert!(capture.frame(0, &enabled).unwrap().is_none());

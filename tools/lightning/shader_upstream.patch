@@ -1,3 +1,272 @@
+--- a/include/vkd3d_shader.h
++++ b/include/vkd3d_shader.h
+@@ -138,6 +138,7 @@
+     VKD3D_SHADER_BINDING_FLAG_BINDLESS   = 0x00000008,
+     VKD3D_SHADER_BINDING_FLAG_RAW_VA     = 0x00000010,
+     VKD3D_SHADER_BINDING_FLAG_RAW_SSBO   = 0x00000020,
++    VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY = 0x40000000,
+ 
+     VKD3D_FORCE_32_BIT_ENUM(VKD3D_SHADER_BINDING_FLAG),
+ };
+--- a/libs/vkd3d-shader/dxbc.c
++++ b/libs/vkd3d-shader/dxbc.c
+@@ -1577,12 +1577,14 @@
+     enum vkd3d_sm4_register_type register_type;
+     DWORD token, order;
+ 
++    param->lightning_extended_operand = false;
+     if (*ptr >= end)
+     {
+         WARN("Invalid ptr %p >= end %p.\n", *ptr, end);
+         return false;
+     }
+     token = *(*ptr)++;
++    param->lightning_extended_operand = !!(token & VKD3D_SM4_REGISTER_MODIFIER);
+ 
+     register_type = (token & VKD3D_SM4_REGISTER_TYPE_MASK) >> VKD3D_SM4_REGISTER_TYPE_SHIFT;
+     if (register_type >= ARRAY_SIZE(register_type_table)
+@@ -1904,6 +1906,7 @@
+     const DWORD *p;
+     DWORD precise;
+ 
++    ins->lightning_extended_instruction = false;
+     list_move_head(&priv->src_free, &priv->src);
+ 
+     if (*ptr >= priv->end)
+@@ -1914,6 +1917,7 @@
+     remaining = priv->end - *ptr;
+ 
+     opcode_token = *(*ptr)++;
++    ins->lightning_extended_instruction = !!(opcode_token & VKD3D_SM4_INSTRUCTION_MODIFIER);
+     opcode = opcode_token & VKD3D_SM4_OPCODE_MASK;
+ 
+     len = ((opcode_token & VKD3D_SM4_INSTRUCTION_LENGTH_MASK) >> VKD3D_SM4_INSTRUCTION_LENGTH_SHIFT);
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -2354,6 +2354,7 @@
+     uint32_t binding_idx;
+ 
+     const struct vkd3d_shader_scan_info *scan_info;
++    unsigned int output_topology_mode;
+     unsigned int input_control_point_count;
+     unsigned int output_control_point_count;
+ 
+@@ -2612,7 +2613,7 @@
+ 
+     for (i = 0; i < shader_interface->binding_count; ++i)
+     {
+-        const uint32_t mask = ~(VKD3D_SHADER_BINDING_FLAG_BINDLESS | VKD3D_SHADER_BINDING_FLAG_RAW_VA);
++        const uint32_t mask = ~(VKD3D_SHADER_BINDING_FLAG_BINDLESS | VKD3D_SHADER_BINDING_FLAG_RAW_VA | VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY);
+         const struct vkd3d_shader_resource_binding *current = &shader_interface->bindings[i];
+ 
+         if ((current->flags & mask) != binding_flags)
+@@ -4534,8 +4535,10 @@
+         const struct vkd3d_shader_transform_feedback_element *e = &xfb_info->elements[i];
+ 
+         if (e->stream_index == signature_element->stream_index
+-                && !ascii_strcasecmp(e->semantic_name, signature_element->semantic_name)
+-                && e->semantic_index == signature_element->semantic_index)
++                && (e->semantic_name
++                    ? (!ascii_strcasecmp(e->semantic_name, signature_element->semantic_name)
++                        && e->semantic_index == signature_element->semantic_index)
++                    : e->semantic_index == signature_element->register_index))
+         {
+             xfb_element = e;
+             break;
+@@ -5319,7 +5322,11 @@
+         if (builtin)
+         {
+             if (phase)
++            {
+                 id = vkd3d_dxbc_compiler_emit_shader_phase_builtin_variable(compiler, phase, builtin);
++                /* The phase helper owns Patch on its shared tessellation builtin. */
++                apply_patch_decoration = false;
++            }
+             else
+                 id = vkd3d_dxbc_compiler_emit_builtin_variable(compiler, builtin, storage_class, array_size);
+ 
+@@ -5676,7 +5683,8 @@
+         else
+         {
+             vkd3d_spirv_enable_capability(builder, SpvCapabilityUniformBufferArrayDynamicIndexing);
+-            vkd3d_spirv_enable_capability(builder, SpvCapabilityUniformBufferArrayNonUniformIndexingEXT);
++            if (!(binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY))
++                vkd3d_spirv_enable_capability(builder, SpvCapabilityUniformBufferArrayNonUniformIndexingEXT);
+         }
+     }
+     else if (flags & VKD3D_SHADER_GLOBAL_BINDING_RAW_SSBO)
+@@ -5695,7 +5703,8 @@
+             vkd3d_spirv_build_op_member_decorate(builder, type_id, 0, SpvDecorationNonReadable, NULL, 0);
+ 
+         vkd3d_spirv_enable_capability(builder, SpvCapabilityStorageBufferArrayDynamicIndexing);
+-        vkd3d_spirv_enable_capability(builder, SpvCapabilityStorageBufferArrayNonUniformIndexingEXT);
++        if (!(binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY))
++            vkd3d_spirv_enable_capability(builder, SpvCapabilityStorageBufferArrayNonUniformIndexingEXT);
+     }
+     else if (data_type == VKD3D_DATA_RESOURCE)
+     {
+@@ -5713,6 +5722,7 @@
+         else
+         {
+             vkd3d_spirv_enable_capability(builder, SpvCapabilitySampledImageArrayDynamicIndexing);
++            if (!(binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY))
+             vkd3d_spirv_enable_capability(builder, SpvCapabilitySampledImageArrayNonUniformIndexingEXT);
+         }
+     }
+@@ -5782,7 +5792,8 @@
+         type_id = vkd3d_spirv_get_op_type_sampler(builder);
+ 
+         vkd3d_spirv_enable_capability(builder, SpvCapabilitySampledImageArrayDynamicIndexing);
+-        vkd3d_spirv_enable_capability(builder, SpvCapabilitySampledImageArrayNonUniformIndexingEXT);
++        if (!(binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY))
++            vkd3d_spirv_enable_capability(builder, SpvCapabilitySampledImageArrayNonUniformIndexingEXT);
+     }
+     else
+     {
+@@ -5795,13 +5806,17 @@
+         uint32_t array_type_id;
+ 
+         /* Declare an actual descriptor array */
+-        array_type_id = vkd3d_spirv_get_op_type_runtime_array(builder, type_id);
++        array_type_id = binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY
++                ? vkd3d_spirv_get_op_type_array(builder, type_id, vkd3d_dxbc_compiler_get_constant_uint(compiler, binding->register_count))
++                : vkd3d_spirv_get_op_type_runtime_array(builder, type_id);
+         var_id = vkd3d_spirv_build_op_variable(builder, &builder->global_stream,
+                 vkd3d_spirv_get_op_type_pointer(builder, storage_class, array_type_id),
+                 storage_class, 0);
+ 
+-        vkd3d_spirv_enable_capability(builder, SpvCapabilityRuntimeDescriptorArrayEXT);
+-        vkd3d_spirv_enable_capability(builder, SpvCapabilityShaderNonUniformEXT);
++        if (!(binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY))
++            vkd3d_spirv_enable_capability(builder, SpvCapabilityRuntimeDescriptorArrayEXT);
++        if (!(binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY))
++            vkd3d_spirv_enable_capability(builder, SpvCapabilityShaderNonUniformEXT);
+     }
+ 
+     vkd3d_dxbc_compiler_emit_descriptor_binding(compiler, var_id, binding_info);
+@@ -7039,6 +7054,8 @@
+         uav_atomic = (uav_flags & VKD3D_SHADER_UAV_FLAG_ATOMIC_ACCESS) != 0;
+         if (raw_structured || uav_atomic || (uav_read && !vkd3d_dxbc_compiler_supports_typed_uav_load_without_format(compiler)))
+             format = image_format_for_image_read(data_type);
++        else if (uav_read)
++            vkd3d_spirv_enable_capability(builder, SpvCapabilityStorageImageReadWithoutFormat);
+     }
+ 
+     sampled_type_id = vkd3d_spirv_get_type_id(builder, data_type, 1);
+@@ -7510,10 +7527,10 @@
+ static void vkd3d_dxbc_compiler_emit_dcl_stream(struct vkd3d_dxbc_compiler *compiler,
+         const struct vkd3d_shader_instruction *instruction)
+ {
+-    unsigned int stream_idx = instruction->src[0].reg.idx[0].offset;
+-
+-    if (stream_idx)
+-        FIXME("Multiple streams are not supported yet.\n");
++    /* Native SO lowering copies shared DXBC output registers to stream-specific
++     * capture variables at each actual stream emission. */
++    (void)compiler;
++    (void)instruction;
+ }
+ 
+ static void vkd3d_dxbc_compiler_emit_output_vertex_count(struct vkd3d_dxbc_compiler *compiler,
+@@ -7576,6 +7593,9 @@
+             return;
+     }
+ 
++    if (compiler->output_topology_mode == (unsigned int)mode)
++        return;
++    compiler->output_topology_mode = mode;
+     vkd3d_dxbc_compiler_emit_execution_mode(compiler, mode, NULL, 0);
+ }
+ 
+@@ -8897,6 +8917,10 @@
+     cf_info = compiler->control_flow_depth
+             ? &compiler->control_flow_info[compiler->control_flow_depth - 1] : NULL;
+ 
++    /* A hull phase containing only control flow still needs its own block. */
++    if (compiler->shader_type == VKD3D_SHADER_TYPE_HULL)
++        vkd3d_dxbc_compiler_get_current_shader_phase(compiler);
++
+     switch (instruction->handler_idx)
+     {
+         case VKD3DSIH_IF:
+@@ -9338,6 +9362,18 @@
+     {
+         index_id = vkd3d_dxbc_compiler_get_constant_uint(compiler,
+                 descriptor_index + reg->idx[0].offset);
++    }
++
++    if (binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY)
++    {
++        if (reg->modifier == VKD3DSPRM_NONUNIFORM)
++        {
++            vkd3d_spirv_enable_capability(builder, binding->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV
++                    ? SpvCapabilityUniformBufferArrayNonUniformIndexingEXT : (binding->flags & VKD3D_SHADER_BINDING_FLAG_BUFFER)
++                    ? SpvCapabilityStorageBufferArrayNonUniformIndexingEXT : SpvCapabilitySampledImageArrayNonUniformIndexingEXT);
++            vkd3d_dxbc_compiler_decorate_nonuniform(compiler, index_id);
++        }
++        return index_id;
+     }
+ 
+     index_id = vkd3d_spirv_build_op_iadd(builder,
+@@ -11309,15 +11345,15 @@
+         const struct vkd3d_shader_instruction *instruction)
+ {
+     unsigned int memory_semantics = SpvMemorySemanticsAcquireReleaseMask;
+-    SpvScope execution_scope = SpvScopeWorkgroup;
+-    SpvScope memory_scope = SpvScopeWorkgroup;
+     unsigned int flags = instruction->flags;
++    SpvScope execution_scope = (flags & VKD3DSSF_THREAD_GROUP) ? SpvScopeWorkgroup : SpvScopeMax;
++    SpvScope memory_scope = compiler->shader_type == VKD3D_SHADER_TYPE_COMPUTE ? SpvScopeWorkgroup : SpvScopeInvocation;
+ 
+     if (flags & VKD3DSSF_GROUP_SHARED_MEMORY)
+         memory_semantics |= SpvMemorySemanticsWorkgroupMemoryMask;
+     if (flags & (VKD3DSSF_UAV_MEMORY_LOCAL | VKD3DSSF_UAV_MEMORY_GLOBAL))
+         memory_semantics |= SpvMemorySemanticsUniformMemoryMask | SpvMemorySemanticsImageMemoryMask;
+-    if ((flags & VKD3DSSF_UAV_MEMORY_GLOBAL) && compiler->scan_info->declares_globally_coherent_uav)
++    if (flags & VKD3DSSF_UAV_MEMORY_GLOBAL)
+         memory_scope = SpvScopeDevice;
+ 
+     vkd3d_dxbc_compiler_emit_barrier(compiler, execution_scope, memory_scope, memory_semantics);
+@@ -11334,14 +11370,15 @@
+     else
+         stream_idx = 0;
+ 
++    vkd3d_dxbc_compiler_emit_shader_epilogue_invocation(compiler);
+     if (stream_idx)
+     {
+-        FIXME("Multiple streams are not supported yet.\n");
+-        return;
+-    }
+-
+-    vkd3d_dxbc_compiler_emit_shader_epilogue_invocation(compiler);
+-    vkd3d_spirv_build_op_emit_vertex(builder);
++        vkd3d_spirv_enable_capability(builder, SpvCapabilityGeometryStreams);
++        vkd3d_spirv_build_op1(&builder->function_stream, SpvOpEmitStreamVertex,
++                vkd3d_dxbc_compiler_get_constant_uint(compiler, stream_idx));
++    }
++    else
++        vkd3d_spirv_build_op_emit_vertex(builder);
+ }
+ 
+ static void vkd3d_dxbc_compiler_emit_cut_stream(struct vkd3d_dxbc_compiler *compiler,
+@@ -11357,11 +11394,12 @@
+ 
+     if (stream_idx)
+     {
+-        FIXME("Multiple streams are not supported yet.\n");
+-        return;
+-    }
+-
+-    vkd3d_spirv_build_op_end_primitive(builder);
++        vkd3d_spirv_enable_capability(builder, SpvCapabilityGeometryStreams);
++        vkd3d_spirv_build_op1(&builder->function_stream, SpvOpEndStreamPrimitive,
++                vkd3d_dxbc_compiler_get_constant_uint(compiler, stream_idx));
++    }
++    else
++        vkd3d_spirv_build_op_end_primitive(builder);
+ }
+ 
+ static void vkd3d_dxbc_compiler_emit_check_sparse_access(struct vkd3d_dxbc_compiler *compiler,
 --- a/libs/vkd3d-shader/vkd3d_shader_main.c
 +++ b/libs/vkd3d-shader/vkd3d_shader_main.c
 @@ -182,6 +182,7 @@
@@ -312,36 +581,769 @@
  void vkd3d_compute_dxbc_checksum(const void *dxbc, size_t size, uint32_t checksum[4]);
  
  void vkd3d_shader_dump_spirv_shader(vkd3d_shader_hash_t hash, const struct vkd3d_shader_code *shader);
---- a/libs/vkd3d-shader/dxbc.c
-+++ b/libs/vkd3d-shader/dxbc.c
-@@ -1577,12 +1577,14 @@
-     enum vkd3d_sm4_register_type register_type;
-     DWORD token, order;
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -7092,7 +7092,7 @@
+     bool promote_coherent;
+     bool decl_coherent;
  
-+    param->lightning_extended_operand = false;
-     if (*ptr >= end)
-     {
-         WARN("Invalid ptr %p >= end %p.\n", *ptr, end);
-         return false;
+-    if (instruction->flags & ~(VKD3DSUF_GLOBALLY_COHERENT | VKD3DSUF_RASTERIZER_ORDERED))
++    if (instruction->flags & ~(VKD3DSUF_GLOBALLY_COHERENT | VKD3DSUF_RASTERIZER_ORDERED | VKD3DSUF_ORDER_PRESERVING_COUNTER))
+         FIXME("Unhandled instruction flags %#x.\n", instruction->flags);
+ 
+     is_uav = reg->type == VKD3DSPR_UAV;
+@@ -7257,7 +7257,25 @@
+         counter_binding = vkd3d_dxbc_compiler_get_resource_binding(compiler, reg,
+                 VKD3D_SHADER_BINDING_FLAG_AUX_BUFFER);
+ 
+-        if (counter_binding && (counter_binding->flags & VKD3D_SHADER_BINDING_FLAG_BINDLESS))
++        if (counter_binding && (counter_binding->flags & VKD3D_SHADER_BINDING_FLAG_RAW_SSBO)
++                && !(counter_binding->flags & VKD3D_SHADER_BINDING_FLAG_BINDLESS))
++        {
++            /* Lightning's application counter is an independent four-byte
++             * SSBO, regardless of the structured data's declaration type. */
++            uint32_t array_type_id, block_type_id;
++            counter_type_id = vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_UINT, 1);
++            array_type_id = vkd3d_spirv_build_op_type_runtime_array(builder, counter_type_id);
++            vkd3d_spirv_build_op_decorate1(builder, array_type_id, SpvDecorationArrayStride, 4);
++            block_type_id = vkd3d_spirv_build_op_type_struct(builder, &array_type_id, 1);
++            vkd3d_spirv_build_op_decorate(builder, block_type_id, SpvDecorationBufferBlock, NULL, 0);
++            vkd3d_spirv_build_op_member_decorate1(builder, block_type_id, 0, SpvDecorationOffset, 0);
++            counter_var_id = vkd3d_spirv_build_op_variable(builder, &builder->global_stream,
++                    vkd3d_spirv_get_op_type_pointer(builder, SpvStorageClassUniform, block_type_id),
++                    SpvStorageClassUniform, 0);
++            vkd3d_dxbc_compiler_emit_descriptor_binding(compiler, counter_var_id, &counter_binding->binding);
++            vkd3d_spirv_build_op_name(builder, counter_var_id, "u%u_counter", reg->idx[0].offset);
++        }
++        else if (counter_binding && (counter_binding->flags & VKD3D_SHADER_BINDING_FLAG_BINDLESS))
+         {
+             SpvStorageClass storage_class = (counter_binding->flags & VKD3D_SHADER_BINDING_FLAG_RAW_VA)
+                     ? SpvStorageClassUniform : SpvStorageClassUniformConstant;
+@@ -10724,6 +10742,15 @@
+                 instruction->handler_idx == VKD3DSIH_IMM_ATOMIC_ALLOC);
+ 
+         check_post_decrement = false;
++    }
++    else if (binding && (binding->flags & VKD3D_SHADER_BINDING_FLAG_RAW_SSBO)
++            && !(binding->flags & VKD3D_SHADER_BINDING_FLAG_BINDLESS))
++    {
++        uint32_t indices[2] = {zero_id, zero_id};
++        uint32_t ptr_type_id = vkd3d_spirv_get_op_type_pointer(builder, SpvStorageClassUniform, type_id);
++        pointer_id = vkd3d_spirv_build_op_access_chain(builder, ptr_type_id,
++                resource_symbol->info.resource.uav_counter_id, indices, ARRAY_SIZE(indices));
++        check_post_decrement = true;
      }
-     token = *(*ptr)++;
-+    param->lightning_extended_operand = !!(token & VKD3D_SM4_REGISTER_MODIFIER);
+     else if (binding && (binding->flags & VKD3D_SHADER_BINDING_FLAG_BINDLESS))
+     {
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -2613,8 +2613,12 @@
  
-     register_type = (token & VKD3D_SM4_REGISTER_TYPE_MASK) >> VKD3D_SM4_REGISTER_TYPE_SHIFT;
-     if (register_type >= ARRAY_SIZE(register_type_table)
-@@ -1904,6 +1906,7 @@
-     const DWORD *p;
-     DWORD precise;
+     for (i = 0; i < shader_interface->binding_count; ++i)
+     {
+-        const uint32_t mask = ~(VKD3D_SHADER_BINDING_FLAG_BINDLESS | VKD3D_SHADER_BINDING_FLAG_RAW_VA | VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY);
++        uint32_t mask = ~(VKD3D_SHADER_BINDING_FLAG_BINDLESS | VKD3D_SHADER_BINDING_FLAG_RAW_VA | VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY);
+         const struct vkd3d_shader_resource_binding *current = &shader_interface->bindings[i];
++        /* AUX_BUFFER selects the counter role. Its independent storage kind
++         * remains available on the returned binding for counter lowering. */
++        if (binding_flags == VKD3D_SHADER_BINDING_FLAG_AUX_BUFFER)
++            mask &= ~VKD3D_SHADER_BINDING_FLAG_RAW_SSBO;
  
-+    ins->lightning_extended_instruction = false;
-     list_move_head(&priv->src_free, &priv->src);
+         if ((current->flags & mask) != binding_flags)
+             continue;
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -7262,6 +7262,17 @@
+                 VKD3D_SHADER_BINDING_FLAG_AUX_BUFFER);
  
-     if (*ptr >= priv->end)
-@@ -1914,6 +1917,7 @@
-     remaining = priv->end - *ptr;
+         if (counter_binding && (counter_binding->flags & VKD3D_SHADER_BINDING_FLAG_RAW_SSBO)
++                && (counter_binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY))
++        {
++            /* Each descriptor selects independent application counter bytes. */
++            global_binding = vkd3d_dxbc_compiler_get_global_binding(compiler,
++                    VKD3D_DATA_UAV, VKD3D_SHADER_RESOURCE_NONE, VKD3D_TYPE_UINT,
++                    SpvStorageClassUniform, counter_binding, SpvImageFormatUnknown,
++                    VKD3D_SHADER_GLOBAL_BINDING_RAW_SSBO);
++            counter_type_id = global_binding->type_id;
++            counter_var_id = global_binding->var_id;
++        }
++        else if (counter_binding && (counter_binding->flags & VKD3D_SHADER_BINDING_FLAG_RAW_SSBO)
+                 && !(counter_binding->flags & VKD3D_SHADER_BINDING_FLAG_BINDLESS))
+         {
+             /* Lightning's application counter is an independent four-byte
+@@ -10746,6 +10757,20 @@
+                 instruction->handler_idx == VKD3DSIH_IMM_ATOMIC_ALLOC);
  
-     opcode_token = *(*ptr)++;
-+    ins->lightning_extended_instruction = !!(opcode_token & VKD3D_SM4_INSTRUCTION_MODIFIER);
-     opcode = opcode_token & VKD3D_SM4_OPCODE_MASK;
+         check_post_decrement = false;
++    }
++    else if (binding && (binding->flags & VKD3D_SHADER_BINDING_FLAG_RAW_SSBO)
++            && (binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY))
++    {
++        uint32_t indices[3];
++        uint32_t ptr_type_id = vkd3d_spirv_get_op_type_pointer(builder, SpvStorageClassUniform, type_id);
++        indices[0] = vkd3d_dxbc_compiler_get_resource_index(compiler, &src->reg, binding);
++        indices[1] = zero_id;
++        indices[2] = zero_id;
++        pointer_id = vkd3d_spirv_build_op_access_chain(builder, ptr_type_id,
++                resource_symbol->info.resource.uav_counter_id, indices, ARRAY_SIZE(indices));
++        if (src->reg.modifier == VKD3DSPRM_NONUNIFORM)
++            vkd3d_dxbc_compiler_decorate_nonuniform(compiler, pointer_id);
++        check_post_decrement = true;
+     }
+     else if (binding && (binding->flags & VKD3D_SHADER_BINDING_FLAG_RAW_SSBO)
+             && !(binding->flags & VKD3D_SHADER_BINDING_FLAG_BINDLESS))
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -9402,7 +9402,7 @@
+         if (reg->modifier == VKD3DSPRM_NONUNIFORM)
+         {
+             vkd3d_spirv_enable_capability(builder, binding->type == VKD3D_SHADER_DESCRIPTOR_TYPE_CBV
+-                    ? SpvCapabilityUniformBufferArrayNonUniformIndexingEXT : (binding->flags & VKD3D_SHADER_BINDING_FLAG_BUFFER)
++                    ? SpvCapabilityUniformBufferArrayNonUniformIndexingEXT : (binding->flags & (VKD3D_SHADER_BINDING_FLAG_BUFFER | VKD3D_SHADER_BINDING_FLAG_RAW_SSBO))
+                     ? SpvCapabilityStorageBufferArrayNonUniformIndexingEXT : SpvCapabilitySampledImageArrayNonUniformIndexingEXT);
+             vkd3d_dxbc_compiler_decorate_nonuniform(compiler, index_id);
+         }
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -2337,6 +2337,7 @@
+     const struct vkd3d_shader_signature *output_signature;
+     const struct vkd3d_shader_signature *patch_constant_signature;
+     uint32_t input_vars[MAX_REG_OUTPUT];
++    uint32_t lightning_distance_inputs[2];
+     uint32_t output_vars[MAX_REG_OUTPUT];
+     uint32_t patch_constant_vars[MAX_REG_OUTPUT];
+     struct vkd3d_shader_output_info
+@@ -4741,6 +4742,61 @@
+     vkd3d_spirv_add_iface_variable(builder, var_id);
+     var_ids[reg_idx] = var_id;
+     return var_id;
++}
++
++/* R0 clip/cull signatures name physical lanes. Pixel inputs consume scalar
++ * built-in arrays,not one scalar builtin broadcast into every DXBC lane. */
++static uint32_t lightning_emit_distance_input(struct vkd3d_dxbc_compiler *compiler,
++        const struct vkd3d_shader_dst_param *dst, const struct vkd3d_shader_signature_element *element,
++        enum vkd3d_shader_input_sysval_semantic sysval, enum vkd3d_shader_interpolation_mode interpolation)
++{
++    struct vkd3d_spirv_builder *builder = &compiler->spirv_builder;
++    const struct vkd3d_shader_signature *signature = compiler->input_signature;
++    const struct vkd3d_spirv_builtin *builtin = get_spirv_builtin_for_sysval(compiler, sysval);
++    const bool cull = sysval == VKD3D_SIV_CULL_DISTANCE;
++    struct vkd3d_symbol symbol;
++    struct rb_entry *entry;
++    uint32_t mask = 0, input_id, scalar, pointer;
++    unsigned int i;
++    for (i = 0; i < signature->element_count; ++i)
++    {
++        const struct vkd3d_shader_signature_element *e = &signature->elements[i];
++        if (e->sysval_semantic == element->sysval_semantic && e->semantic_index < 8)
++            mask |= (e->mask & 15) << (4 * e->semantic_index);
++    }
++    input_id = compiler->lightning_distance_inputs[cull];
++    if (!input_id)
++    {
++        input_id = vkd3d_dxbc_compiler_emit_builtin_variable(compiler, builtin,
++                SpvStorageClassInput, vkd3d_popcount(mask));
++        vkd3d_dxbc_compiler_emit_interpolation_decorations(compiler, input_id, interpolation);
++        compiler->lightning_distance_inputs[cull] = input_id;
++    }
++    vkd3d_symbol_make_register(&symbol, &dst->reg);
++    if (!(entry = rb_get(&compiler->symbol_table, &symbol)))
++    {
++        uint32_t id = vkd3d_dxbc_compiler_emit_array_variable(compiler, &builder->global_stream,
++                SpvStorageClassPrivate, VKD3D_TYPE_FLOAT, 4, 0);
++        vkd3d_symbol_set_register_info(&symbol, id, SpvStorageClassPrivate,
++                VKD3D_TYPE_FLOAT, VKD3DSP_WRITEMASK_ALL);
++        vkd3d_dxbc_compiler_put_symbol(compiler, &symbol);
++        vkd3d_dxbc_compiler_emit_register_debug_name(builder, id, &dst->reg);
++    }
++    scalar = vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_FLOAT, 1);
++    pointer = vkd3d_spirv_get_op_type_pointer(builder, SpvStorageClassInput, scalar);
++    for (i = 0; i < 4; ++i)
++    {
++        struct vkd3d_shader_register target = dst->reg;
++        uint32_t bit = 4 * element->semantic_index + i, before, index, address, value;
++        if (!(dst->write_mask & (1u << i))) continue;
++        before = bit ? mask & ((1u << bit) - 1) : 0;
++        index = vkd3d_dxbc_compiler_get_constant_uint(compiler, vkd3d_popcount(before));
++        address = vkd3d_spirv_build_op_access_chain1(builder, pointer, input_id, index);
++        value = vkd3d_spirv_build_op_load(builder, scalar, address, SpvMemoryAccessMaskNone);
++        target.data_type = VKD3D_DATA_FLOAT;
++        vkd3d_dxbc_compiler_emit_store_reg(compiler, &target, 1u << i, value);
++    }
++    return input_id;
+ }
  
-     len = ((opcode_token & VKD3D_SM4_INSTRUCTION_LENGTH_MASK) >> VKD3D_SM4_INSTRUCTION_LENGTH_SHIFT);
+ static uint32_t vkd3d_dxbc_compiler_emit_input(struct vkd3d_dxbc_compiler *compiler,
+@@ -4794,6 +4850,10 @@
+ 
+     if (compiler->shader_type == VKD3D_SHADER_TYPE_HULL && !sysval && signature_element->sysval_semantic)
+         sysval = vkd3d_siv_from_sysval(signature_element->sysval_semantic);
++
++    if (compiler->shader_type == VKD3D_SHADER_TYPE_PIXEL &&
++            (sysval == VKD3D_SIV_CLIP_DISTANCE || sysval == VKD3D_SIV_CULL_DISTANCE))
++        return lightning_emit_distance_input(compiler, dst, signature_element, sysval, interpolation_mode);
+ 
+     builtin = get_spirv_builtin_for_sysval(compiler, sysval);
+ 
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -2337,7 +2337,8 @@
+     const struct vkd3d_shader_signature *output_signature;
+     const struct vkd3d_shader_signature *patch_constant_signature;
+     uint32_t input_vars[MAX_REG_OUTPUT];
+-    uint32_t lightning_distance_inputs[2];
++    uint32_t lightning_distance_inputs[2], lightning_distance_outputs[2];
++    uint32_t lightning_output_reads[MAX_REG_OUTPUT];
+     uint32_t output_vars[MAX_REG_OUTPUT];
+     uint32_t patch_constant_vars[MAX_REG_OUTPUT];
+     struct vkd3d_shader_output_info
+@@ -4744,54 +4745,86 @@
+     return var_id;
+ }
+ 
+-/* R0 clip/cull signatures name physical lanes. Pixel inputs consume scalar
+- * built-in arrays,not one scalar builtin broadcast into every DXBC lane. */
++/* A distance interface is scalar[N] for a pixel and scalar[vertices][N]
++ * between pre-rasterization stages. Keep physical DXBC lanes private. */
++static uint32_t lightning_distance_variable(struct vkd3d_dxbc_compiler *compiler,
++        const struct vkd3d_spirv_builtin *builtin, SpvStorageClass storage,
++        unsigned int count, unsigned int vertices)
++{
++    struct vkd3d_spirv_builder *builder = &compiler->spirv_builder;
++    uint32_t type, pointer, id;
++    if (!vertices) return vkd3d_dxbc_compiler_emit_builtin_variable(compiler, builtin, storage, count);
++    type = vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_FLOAT, 1);
++    type = vkd3d_spirv_get_op_type_array(builder, type, vkd3d_dxbc_compiler_get_constant_uint(compiler, count));
++    type = vkd3d_spirv_get_op_type_array(builder, type, vkd3d_dxbc_compiler_get_constant_uint(compiler, vertices));
++    pointer = vkd3d_spirv_get_op_type_pointer(builder, storage, type);
++    id = vkd3d_spirv_build_op_variable(builder, &builder->global_stream, pointer, storage, 0);
++    vkd3d_spirv_add_iface_variable(builder, id);
++    vkd3d_dxbc_compiler_decorate_builtin(compiler, id, builtin->spirv_builtin, storage);
++    return id;
++}
++
+ static uint32_t lightning_emit_distance_input(struct vkd3d_dxbc_compiler *compiler,
+         const struct vkd3d_shader_dst_param *dst, const struct vkd3d_shader_signature_element *element,
+-        enum vkd3d_shader_input_sysval_semantic sysval, enum vkd3d_shader_interpolation_mode interpolation)
+-{
+-    struct vkd3d_spirv_builder *builder = &compiler->spirv_builder;
+-    const struct vkd3d_shader_signature *signature = compiler->input_signature;
++        enum vkd3d_shader_input_sysval_semantic sysval, enum vkd3d_shader_interpolation_mode interpolation,
++        unsigned int vertices)
++{
++    struct vkd3d_spirv_builder *builder = &compiler->spirv_builder;
++    const bool output = dst->reg.type == VKD3DSPR_OUTCONTROLPOINT;
++    const SpvStorageClass storage = output ? SpvStorageClassOutput : SpvStorageClassInput;
++    const struct vkd3d_shader_signature *signature = output ? compiler->output_signature : compiler->input_signature;
+     const struct vkd3d_spirv_builtin *builtin = get_spirv_builtin_for_sysval(compiler, sysval);
+     const bool cull = sysval == VKD3D_SIV_CULL_DISTANCE;
+     struct vkd3d_symbol symbol;
+-    struct rb_entry *entry;
+     uint32_t mask = 0, input_id, scalar, pointer;
+-    unsigned int i;
++    unsigned int i, vertex;
+     for (i = 0; i < signature->element_count; ++i)
+     {
+         const struct vkd3d_shader_signature_element *e = &signature->elements[i];
+         if (e->sysval_semantic == element->sysval_semantic && e->semantic_index < 8)
+             mask |= (e->mask & 15) << (4 * e->semantic_index);
+     }
+-    input_id = compiler->lightning_distance_inputs[cull];
++    input_id = output ? compiler->lightning_distance_outputs[cull] : compiler->lightning_distance_inputs[cull];
+     if (!input_id)
+     {
+-        input_id = vkd3d_dxbc_compiler_emit_builtin_variable(compiler, builtin,
+-                SpvStorageClassInput, vkd3d_popcount(mask));
+-        vkd3d_dxbc_compiler_emit_interpolation_decorations(compiler, input_id, interpolation);
+-        compiler->lightning_distance_inputs[cull] = input_id;
++        input_id = lightning_distance_variable(compiler, builtin, storage, vkd3d_popcount(mask), vertices);
++        if (compiler->shader_type == VKD3D_SHADER_TYPE_PIXEL)
++            vkd3d_dxbc_compiler_emit_interpolation_decorations(compiler, input_id, interpolation);
++        if(output)compiler->lightning_distance_outputs[cull] = input_id;
++        else compiler->lightning_distance_inputs[cull] = input_id;
+     }
+     vkd3d_symbol_make_register(&symbol, &dst->reg);
+-    if (!(entry = rb_get(&compiler->symbol_table, &symbol)))
+-    {
+-        uint32_t id = vkd3d_dxbc_compiler_emit_array_variable(compiler, &builder->global_stream,
+-                SpvStorageClassPrivate, VKD3D_TYPE_FLOAT, 4, 0);
+-        vkd3d_symbol_set_register_info(&symbol, id, SpvStorageClassPrivate,
+-                VKD3D_TYPE_FLOAT, VKD3DSP_WRITEMASK_ALL);
+-        vkd3d_dxbc_compiler_put_symbol(compiler, &symbol);
+-        vkd3d_dxbc_compiler_emit_register_debug_name(builder, id, &dst->reg);
++    {
++        struct rb_entry *entry = rb_get(&compiler->symbol_table, &symbol);
++        const unsigned int reg = dst->reg.idx[1].offset != ~0u ? dst->reg.idx[1].offset : dst->reg.idx[0].offset;
++        if (!entry || (output && !compiler->lightning_output_reads[reg]))
++        {
++            uint32_t id = vkd3d_dxbc_compiler_emit_array_variable(compiler, &builder->global_stream,
++                    SpvStorageClassPrivate, VKD3D_TYPE_FLOAT, 4, vertices);
++            struct vkd3d_symbol *target = entry ? RB_ENTRY_VALUE(entry, struct vkd3d_symbol, entry) : &symbol;
++            vkd3d_symbol_set_register_info(target, id, SpvStorageClassPrivate, VKD3D_TYPE_FLOAT, VKD3DSP_WRITEMASK_ALL);
++            if (!entry) vkd3d_dxbc_compiler_put_symbol(compiler, target);
++            if (output) compiler->lightning_output_reads[reg] = id;
++            vkd3d_dxbc_compiler_emit_register_debug_name(builder, id, &dst->reg);
++        }
+     }
+     scalar = vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_FLOAT, 1);
+-    pointer = vkd3d_spirv_get_op_type_pointer(builder, SpvStorageClassInput, scalar);
+-    for (i = 0; i < 4; ++i)
++    pointer = vkd3d_spirv_get_op_type_pointer(builder, storage, scalar);
++    for (vertex = 0; vertex < max(vertices, 1); ++vertex) for (i = 0; i < 4; ++i)
+     {
+         struct vkd3d_shader_register target = dst->reg;
+         uint32_t bit = 4 * element->semantic_index + i, before, index, address, value;
+         if (!(dst->write_mask & (1u << i))) continue;
+         before = bit ? mask & ((1u << bit) - 1) : 0;
+         index = vkd3d_dxbc_compiler_get_constant_uint(compiler, vkd3d_popcount(before));
+-        address = vkd3d_spirv_build_op_access_chain1(builder, pointer, input_id, index);
++        if (vertices)
++        {
++            uint32_t v = vkd3d_dxbc_compiler_get_constant_uint(compiler, vertex);
++            uint32_t indices[2] = {v, index};
++            address = vkd3d_spirv_build_op_access_chain(builder, pointer, input_id, indices, 2);
++            target.idx[0].offset = vertex;
++        }
++        else address = vkd3d_spirv_build_op_access_chain1(builder, pointer, input_id, index);
+         value = vkd3d_spirv_build_op_load(builder, scalar, address, SpvMemoryAccessMaskNone);
+         target.data_type = VKD3D_DATA_FLOAT;
+         vkd3d_dxbc_compiler_emit_store_reg(compiler, &target, 1u << i, value);
+@@ -4841,6 +4874,23 @@
+     is_patch_constant = reg->type == VKD3DSPR_PATCHCONST;
+     shader_signature = is_patch_constant ? compiler->patch_constant_signature : compiler->input_signature;
+ 
++    {
++        unsigned int matched = 0, j;
++        uint32_t input = 0;
++        for (j = 0; j < shader_signature->element_count; ++j)
++        {
++            const struct vkd3d_shader_signature_element *e = &shader_signature->elements[j];
++            struct vkd3d_shader_dst_param part = *dst;
++            if (e->register_index != reg_idx || (e->sysval_semantic != VKD3D_SV_CLIP_DISTANCE && e->sysval_semantic != VKD3D_SV_CULL_DISTANCE)) continue;
++            if (sysval && sysval != vkd3d_siv_from_sysval(e->sysval_semantic)) continue;
++            part.write_mask &= e->mask;
++            if (!part.write_mask) continue;
++            input = lightning_emit_distance_input(compiler, &part, e, vkd3d_siv_from_sysval(e->sysval_semantic), interpolation_mode, array_size);
++            matched |= part.write_mask;
++        }
++        if (matched == dst->write_mask) return input;
++    }
++
+     if (!(signature_element = vkd3d_find_signature_element_for_reg(shader_signature,
+             NULL, reg_idx, dst->write_mask)))
+     {
+@@ -4850,10 +4900,6 @@
+ 
+     if (compiler->shader_type == VKD3D_SHADER_TYPE_HULL && !sysval && signature_element->sysval_semantic)
+         sysval = vkd3d_siv_from_sysval(signature_element->sysval_semantic);
+-
+-    if (compiler->shader_type == VKD3D_SHADER_TYPE_PIXEL &&
+-            (sysval == VKD3D_SIV_CLIP_DISTANCE || sysval == VKD3D_SIV_CULL_DISTANCE))
+-        return lightning_emit_distance_input(compiler, dst, signature_element, sysval, interpolation_mode);
+ 
+     builtin = get_spirv_builtin_for_sysval(compiler, sysval);
+ 
+@@ -5095,8 +5141,20 @@
+             reg_symbol.info.reg.member_idx = reg_symbol.key.reg.idx;
+             vkd3d_dxbc_compiler_put_symbol(compiler, &reg_symbol);
+             return;
++        case VKD3DSPR_OUTCONTROLPOINT:
++        {
++            unsigned int i;
++            for(i=0;i<compiler->output_signature->element_count;++i)
++            {
++                const struct vkd3d_shader_signature_element *e=&compiler->output_signature->elements[i];
++                struct vkd3d_shader_dst_param part=*dst;
++                if(e->register_index!=reg->idx[1].offset || (e->sysval_semantic!=VKD3D_SV_CLIP_DISTANCE && e->sysval_semantic!=VKD3D_SV_CULL_DISTANCE))continue;
++                part.write_mask &= e->mask;
++                if(part.write_mask)lightning_emit_distance_input(compiler,&part,e,vkd3d_siv_from_sysval(e->sysval_semantic),VKD3DSIM_NONE,compiler->output_control_point_count);
++            }
++            return;
++        }
+         case VKD3DSPR_OUTPOINTID: /* Emitted in vkd3d_dxbc_compiler_emit_initial_declarations(). */
+-        case VKD3DSPR_OUTCONTROLPOINT: /* See vkd3d_dxbc_compiler_leave_shader_phase(). */
+             return;
+         default:
+             FIXME("Unhandled shader phase input register %#x.\n", reg->type);
+@@ -5197,16 +5255,20 @@
+     {
+         count = vkd3d_popcount(clip_distance_mask);
+         builtin = get_spirv_builtin_for_sysval(compiler, VKD3D_SIV_CLIP_DISTANCE);
+-        clip_distance_id = vkd3d_dxbc_compiler_emit_builtin_variable(compiler,
+-                builtin, SpvStorageClassOutput, count);
++        clip_distance_id = compiler->lightning_distance_outputs[0];
++        if (!clip_distance_id) clip_distance_id = lightning_distance_variable(compiler, builtin, SpvStorageClassOutput, count,
++                compiler->shader_type == VKD3D_SHADER_TYPE_HULL ? compiler->output_control_point_count : 0);
++        compiler->lightning_distance_outputs[0] = clip_distance_id;
+     }
+ 
+     if (cull_distance_mask)
+     {
+         count = vkd3d_popcount(cull_distance_mask);
+         builtin = get_spirv_builtin_for_sysval(compiler, VKD3D_SIV_CULL_DISTANCE);
+-        cull_distance_id = vkd3d_dxbc_compiler_emit_builtin_variable(compiler,
+-                builtin, SpvStorageClassOutput, count);
++        cull_distance_id = compiler->lightning_distance_outputs[1];
++        if (!cull_distance_id) cull_distance_id = lightning_distance_variable(compiler, builtin, SpvStorageClassOutput, count,
++                compiler->shader_type == VKD3D_SHADER_TYPE_HULL ? compiler->output_control_point_count : 0);
++        compiler->lightning_distance_outputs[1] = cull_distance_id;
+     }
+ 
+     for (i = 0; i < output_signature->element_count; ++i)
+@@ -5324,6 +5386,22 @@
+ 
+     array_size = is_control_point_phase(phase) ? compiler->output_control_point_count : 0;
+ 
++    if (!sysval && !is_patch_constant)
++    {
++        unsigned int matched = 0, j;
++        for (j = 0; j < shader_signature->element_count; ++j)
++        {
++            const struct vkd3d_shader_signature_element *e = &shader_signature->elements[j];
++            struct vkd3d_shader_dst_param part = *dst;
++            if (e->register_index != reg->idx[0].offset || (e->sysval_semantic != VKD3D_SV_CLIP_DISTANCE && e->sysval_semantic != VKD3D_SV_CULL_DISTANCE)) continue;
++            part.write_mask &= e->mask;
++            if (!part.write_mask) continue;
++            vkd3d_dxbc_compiler_emit_output(compiler, &part, vkd3d_siv_from_sysval(e->sysval_semantic));
++            matched |= part.write_mask;
++        }
++        if (matched == dst->write_mask) return;
++    }
++
+     if (!(signature_element = vkd3d_find_signature_element_for_reg(shader_signature,
+             &signature_idx, reg->idx[0].offset, dst->write_mask)))
+     {
+@@ -5419,7 +5497,7 @@
+ 
+     compiler->output_info[signature_idx].id = id;
+     compiler->output_info[signature_idx].component_type = component_type;
+-    compiler->output_info[signature_idx].dst_write_mask = (VKD3DSP_WRITEMASK_0 << output_component_count) - 1;
++    compiler->output_info[signature_idx].dst_write_mask = compiler->output_info[signature_idx].array_element_mask ? VKD3DSP_WRITEMASK_0 : (VKD3DSP_WRITEMASK_0 << output_component_count) - 1;
+ 
+     if (!builtin)
+         compiler->output_info[signature_idx].dst_write_mask &= write_mask;
+@@ -5536,6 +5614,9 @@
+     {
+         type_id = vkd3d_spirv_get_type_id(builder,
+                 output_info->component_type, vkd3d_write_mask_component_count(dst_write_mask));
++        if (output_info->array_element_mask)
++            type_id = vkd3d_spirv_get_op_type_array(builder, type_id,
++                    vkd3d_dxbc_compiler_get_constant_uint(compiler, vkd3d_popcount(output_info->array_element_mask)));
+         ptr_type_id = vkd3d_spirv_get_op_type_pointer(builder, SpvStorageClassOutput, type_id);
+         output_id = vkd3d_spirv_build_op_access_chain1(builder, ptr_type_id, output_id, output_index_id);
+     }
+@@ -7908,6 +7989,7 @@
+     phase->function_location = 0;
+ 
+     ++compiler->shader_phase_count;
++    if (is_control_point_phase(phase)) vkd3d_dxbc_compiler_emit_clip_cull_outputs(compiler);
+ }
+ 
+ static int vkd3d_dxbc_compiler_emit_shader_phase_instance_count(struct vkd3d_dxbc_compiler *compiler,
+@@ -7974,6 +8056,7 @@
+     uint32_t invocation_id, dst_write_mask;
+     unsigned int i;
+ 
++    vkd3d_dxbc_compiler_emit_clip_cull_outputs(compiler);
+     invocation_id = vkd3d_dxbc_compiler_emit_load_invocation_id(compiler);
+ 
+     assert(input_signature->element_count == output_signature->element_count);
+@@ -7984,6 +8067,44 @@
+ 
+         assert((input->mask & 0xff) == (output->mask & 0xff));
+         assert(input->component_type == output->component_type);
++
++        if (input->sysval_semantic == VKD3D_SV_CLIP_DISTANCE || input->sysval_semantic == VKD3D_SV_CULL_DISTANCE)
++        {
++            const bool cull = input->sysval_semantic == VKD3D_SV_CULL_DISTANCE;
++            const struct vkd3d_spirv_builtin *builtin = get_spirv_builtin_for_sysval(compiler, vkd3d_siv_from_sysval(input->sysval_semantic));
++            uint32_t mask = 0, id, scalar, input_pointer, output_pointer;
++            unsigned int j;
++            for (j = 0; j < input_signature->element_count; ++j)
++                if (input_signature->elements[j].sysval_semantic == input->sysval_semantic)
++                    calculate_clip_or_cull_distance_mask(&input_signature->elements[j], &mask);
++            id = compiler->lightning_distance_inputs[cull];
++            if (!id)
++            {
++                id = lightning_distance_variable(compiler, builtin, SpvStorageClassInput,
++                        vkd3d_popcount(mask), compiler->input_control_point_count);
++                compiler->lightning_distance_inputs[cull] = id;
++            }
++            scalar = vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_FLOAT, 1);
++            input_pointer = vkd3d_spirv_get_op_type_pointer(builder, SpvStorageClassInput, scalar);
++            output_pointer = vkd3d_spirv_get_op_type_pointer(builder, SpvStorageClassOutput, scalar);
++            for (j = 0; j < 4; ++j)
++            {
++                uint32_t bit, before, indexes[2], source, destination, value;
++                if (!(input->mask & (1u << j))) continue;
++                bit = input->semantic_index * 4 + j;
++                before = bit ? mask & ((1u << bit) - 1) : 0;
++                indexes[0] = invocation_id;
++                indexes[1] = vkd3d_dxbc_compiler_get_constant_uint(compiler, vkd3d_popcount(before));
++                source = vkd3d_spirv_build_op_access_chain(builder, input_pointer, id, indexes, 2);
++                value = vkd3d_spirv_build_op_load(builder, scalar, source, SpvMemoryAccessMaskNone);
++                bit = output->semantic_index * 4 + j;
++                before = bit ? compiler->output_info[i].array_element_mask & ((1u << bit) - 1) : 0;
++                indexes[1] = vkd3d_dxbc_compiler_get_constant_uint(compiler, vkd3d_popcount(before));
++                destination = vkd3d_spirv_build_op_access_chain(builder, output_pointer, compiler->output_info[i].id, indexes, 2);
++                vkd3d_spirv_build_op_store(builder, destination, value, SpvMemoryAccessMaskNone);
++            }
++            continue;
++        }
+ 
+         memset(&input_reg, 0, sizeof(input_reg));
+         input_reg.type = VKD3DSPR_INCONTROLPOINT;
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -11551,7 +11551,22 @@
+     else if (instruction->handler_idx == VKD3DSIH_EVAL_SNAPPED)
+     {
+         op = GLSLstd450InterpolateAtOffset;
+-        src_ids[src_count++] = vkd3d_dxbc_compiler_emit_load_src(compiler, &src[1], VKD3DSP_WRITEMASK_0 | VKD3DSP_WRITEMASK_1);
++        /* Direct3D uses signed four-bit offsets in sixteenths of a pixel.
++         * Ignore higher bits before converting to Vulkan's float offset. */
++        uint32_t integer_type = vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_INT, 2);
++        uint32_t float_type = vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_FLOAT, 2);
++        uint32_t shift = vkd3d_dxbc_compiler_get_constant_vector(compiler, VKD3D_TYPE_INT, 2, 28);
++        uint32_t offset = vkd3d_dxbc_compiler_emit_load_src(compiler, &src[1],
++                VKD3DSP_WRITEMASK_0 | VKD3DSP_WRITEMASK_1);
++        offset = vkd3d_spirv_build_op_bitcast(builder, integer_type, offset);
++        offset = vkd3d_spirv_build_op_shift_left_logical(builder, integer_type, offset, shift);
++        offset = vkd3d_spirv_build_op_tr2(builder, &builder->function_stream,
++                SpvOpShiftRightArithmetic, integer_type, offset, shift);
++        offset = vkd3d_spirv_build_op_tr1(builder, &builder->function_stream,
++                SpvOpConvertSToF, float_type, offset);
++        src_ids[src_count++] = vkd3d_spirv_build_op_tr2(builder, &builder->function_stream,
++                SpvOpFMul, float_type, offset,
++                vkd3d_dxbc_compiler_get_constant_vector(compiler, VKD3D_TYPE_FLOAT, 2, 0x3d800000));
+     }
+     else
+     {
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -4135,6 +4135,15 @@
+             break;
+         case VKD3DSIM_LINEAR_NOPERSPECTIVE:
+             vkd3d_spirv_build_op_decorate(builder, id, SpvDecorationNoPerspective, NULL, 0);
++            break;
++        case VKD3DSIM_LINEAR_NOPERSPECTIVE_CENTROID:
++            vkd3d_spirv_build_op_decorate(builder, id, SpvDecorationNoPerspective, NULL, 0);
++            vkd3d_spirv_build_op_decorate(builder, id, SpvDecorationCentroid, NULL, 0);
++            break;
++        case VKD3DSIM_LINEAR_NOPERSPECTIVE_SAMPLE:
++            vkd3d_spirv_build_op_decorate(builder, id, SpvDecorationNoPerspective, NULL, 0);
++            vkd3d_spirv_enable_capability(builder, SpvCapabilitySampleRateShading);
++            vkd3d_spirv_build_op_decorate(builder, id, SpvDecorationSample, NULL, 0);
+             break;
+         case VKD3DSIM_LINEAR_SAMPLE:
+             vkd3d_spirv_enable_capability(builder, SpvCapabilitySampleRateShading);
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -5457,6 +5457,12 @@
+     if (compiler->output_info[signature_idx].id)
+     {
+         id = compiler->output_info[signature_idx].id;
++        /* Repeated hull phases reuse the canonical IO variable. Packed
++         * signature elements may have different numeric classes in one
++         * register; preserve the cached variable type and vector width. */
++        component_type = compiler->output_info[signature_idx].component_type;
++        output_component_count = vkd3d_write_mask_component_count(
++                compiler->output_info[signature_idx].dst_write_mask);
+         if (compiler->output_info[signature_idx].array_element_mask)
+         {
+             use_private_variable = true;
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -9881,7 +9881,8 @@
+     const struct vkd3d_shader_dst_param *dst = instruction->dst;
+     const struct vkd3d_shader_src_param *src = instruction->src;
+     const struct vkd3d_shader_src_param *resource, *sampler;
+-    uint32_t type_id, coordinate_id, val_id;
++    uint32_t type_id, scalar_type_id, coordinate_id, val_id, components[4];
++    unsigned int coordinate_count;
+     struct vkd3d_shader_image image;
+ 
+     vkd3d_spirv_enable_capability(builder, SpvCapabilityImageQuery);
+@@ -9892,12 +9893,22 @@
+             &resource->reg, &sampler->reg, VKD3D_IMAGE_FLAG_SAMPLED);
+ 
+     type_id = vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_FLOAT, 2);
+-    coordinate_id = vkd3d_dxbc_compiler_emit_load_src(compiler, &src[0], VKD3DSP_WRITEMASK_ALL);
++    coordinate_count = image.resource_type_info->coordinate_component_count - image.resource_type_info->arrayed;
++    coordinate_id = vkd3d_dxbc_compiler_emit_load_src(compiler, &src[0],
++            vkd3d_write_mask_from_component_count(coordinate_count));
+     val_id = vkd3d_spirv_build_op_image_query_lod(builder,
+             type_id, image.sampled_image_id, coordinate_id);
+ 
++    /* D3D LOD returns (clamped,unclamped,0,0), independently of the
++     * sampled image component type. Arbitrary result swizzles are legal. */
++    scalar_type_id = vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_FLOAT, 1);
++    components[0] = vkd3d_spirv_build_op_composite_extract1(builder, scalar_type_id, val_id, 0);
++    components[1] = vkd3d_spirv_build_op_composite_extract1(builder, scalar_type_id, val_id, 1);
++    components[2] = components[3] = vkd3d_dxbc_compiler_get_constant_float(compiler, 0.0f);
++    type_id = vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_FLOAT, 4);
++    val_id = vkd3d_spirv_build_op_composite_construct(builder, type_id, components, 4);
+     vkd3d_dxbc_compiler_emit_store_dst_swizzled(compiler,
+-            dst, val_id, image.sampled_type, resource->swizzle);
++            dst, val_id, VKD3D_TYPE_FLOAT, resource->swizzle);
+ }
+ 
+ static void vkd3d_dxbc_compiler_emit_sample(struct vkd3d_dxbc_compiler *compiler,
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -2339,6 +2339,8 @@
+     uint32_t input_vars[MAX_REG_OUTPUT];
+     uint32_t lightning_distance_inputs[2], lightning_distance_outputs[2];
+     uint32_t lightning_output_reads[MAX_REG_OUTPUT];
++    uint8_t lightning_input_range_base[3][MAX_REG_OUTPUT];
++    uint8_t lightning_input_range_count[3][MAX_REG_OUTPUT];
+     uint32_t output_vars[MAX_REG_OUTPUT];
+     uint32_t patch_constant_vars[MAX_REG_OUTPUT];
+     struct vkd3d_shader_output_info
+@@ -3724,6 +3726,42 @@
+         return vkd3d_dxbc_compiler_emit_load_constant(compiler, reg, swizzle, write_mask);
+     else if (reg->type == VKD3DSPR_IMMCONST64)
+         return vkd3d_dxbc_compiler_emit_load_constant64(compiler, reg, swizzle, write_mask);
++
++    unsigned int input_kind = reg->type == VKD3DSPR_INPUT ? 0 :
++            reg->type == VKD3DSPR_INCONTROLPOINT ? 1 : reg->type == VKD3DSPR_PATCHCONST ? 2 : 3;
++    unsigned int input_dimension = reg->idx[1].offset == ~0u ? 0 : 1;
++    if (input_kind < 3 && reg->idx[input_dimension].rel_addr)
++    {
++        unsigned int reg_index = reg->idx[input_dimension].offset;
++        unsigned int base = reg_index < MAX_REG_OUTPUT ? compiler->lightning_input_range_base[input_kind][reg_index] : 0;
++        unsigned int count = reg_index < MAX_REG_OUTPUT ? compiler->lightning_input_range_count[input_kind][reg_index] : 0;
++        struct vkd3d_shader_register selected = *reg;
++        uint32_t index = vkd3d_dxbc_compiler_emit_register_addressing(compiler, &reg->idx[input_dimension]);
++        uint32_t zeroes[VKD3D_VEC4_SIZE] = {0};
++        unsigned int lanes = vkd3d_write_mask_component_count_typed(write_mask,
++                vkd3d_component_type_from_data_type(reg->data_type));
++        uint32_t type = vkd3d_spirv_get_type_id(builder, vkd3d_component_type_from_data_type(reg->data_type), lanes);
++        uint32_t result = vkd3d_dxbc_compiler_get_constant(compiler,
++                vkd3d_component_type_from_data_type(reg->data_type), lanes, zeroes);
++        selected.idx[input_dimension].rel_addr = NULL;
++        for (unsigned int i = 0; i < count; ++i)
++        {
++            selected.idx[input_dimension].offset = base + i;
++            uint32_t value = vkd3d_dxbc_compiler_emit_load_reg(compiler, &selected, swizzle, write_mask);
++            uint32_t condition = vkd3d_spirv_build_op_iequal(builder,
++                    vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_BOOL, 1), index,
++                    vkd3d_dxbc_compiler_get_constant_uint(compiler, base + i));
++            if (lanes > 1)
++            {
++                uint32_t conditions[VKD3D_VEC4_SIZE];
++                for (unsigned int lane = 0; lane < lanes; ++lane) conditions[lane] = condition;
++                condition = vkd3d_spirv_build_op_composite_construct(builder,
++                        vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_BOOL, lanes), conditions, lanes);
++            }
++            result = vkd3d_spirv_build_op_select(builder, type, condition, value, result);
++        }
++        return result;
++    }
+ 
+     component_count = vkd3d_write_mask_component_count(write_mask);
+     component_type = vkd3d_component_type_from_data_type(reg->data_type);
+@@ -7709,6 +7747,19 @@
+ {
+     const struct vkd3d_shader_index_range *range = &instruction->declaration.index_range;
+ 
++    unsigned int kind = range->dst.reg.type == VKD3DSPR_INPUT ? 0 :
++            range->dst.reg.type == VKD3DSPR_INCONTROLPOINT ? 1 : range->dst.reg.type == VKD3DSPR_PATCHCONST ? 2 : 3;
++    unsigned int dimension = range->dst.reg.idx[1].offset == ~0u ? 0 : 1;
++    unsigned int first = range->dst.reg.idx[dimension].offset;
++    if (kind < 3 && first < MAX_REG_OUTPUT && range->register_count <= MAX_REG_OUTPUT - first)
++    {
++        for (unsigned int i = first; i < first + range->register_count; ++i)
++        {
++            compiler->lightning_input_range_base[kind][i] = first;
++            compiler->lightning_input_range_count[kind][i] = range->register_count;
++        }
++        return;
++    }
+     if (!vkd3d_dxbc_compiler_check_index_range(compiler, range))
+         FIXME("Ignoring dcl_index_range %#x %u.\n", range->dst.reg.type, range->register_count);
+ }
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -2341,6 +2341,8 @@
+     uint32_t lightning_output_reads[MAX_REG_OUTPUT];
+     uint8_t lightning_input_range_base[3][MAX_REG_OUTPUT];
+     uint8_t lightning_input_range_count[3][MAX_REG_OUTPUT];
++    uint8_t lightning_output_range_base[MAX_REG_OUTPUT];
++    uint8_t lightning_output_range_count[MAX_REG_OUTPUT];
+     uint32_t output_vars[MAX_REG_OUTPUT];
+     uint32_t patch_constant_vars[MAX_REG_OUTPUT];
+     struct vkd3d_shader_output_info
+@@ -3982,6 +3984,39 @@
+     uint32_t type_id;
+ 
+     assert(reg->type != VKD3DSPR_IMMCONST && reg->type != VKD3DSPR_IMMCONST64);
++
++    if (compiler->shader_type == VKD3D_SHADER_TYPE_VERTEX && reg->type == VKD3DSPR_OUTPUT
++            && reg->idx[0].rel_addr && reg->idx[0].offset < MAX_REG_OUTPUT)
++    {
++        unsigned int base = compiler->lightning_output_range_base[reg->idx[0].offset];
++        unsigned int count = compiler->lightning_output_range_count[reg->idx[0].offset];
++        struct vkd3d_shader_register selected = *reg;
++        unsigned int lanes = vkd3d_write_mask_component_count_typed(write_mask,
++                vkd3d_component_type_from_data_type(reg->data_type));
++        uint32_t index = vkd3d_dxbc_compiler_emit_register_addressing(compiler, &reg->idx[0]);
++        uint32_t type = vkd3d_spirv_get_type_id(builder,
++                vkd3d_component_type_from_data_type(reg->data_type), lanes);
++        selected.idx[0].rel_addr = NULL;
++        for (unsigned int i = 0; i < count; ++i)
++        {
++            selected.idx[0].offset = base + i;
++            uint32_t prior = vkd3d_dxbc_compiler_emit_load_reg(compiler, &selected,
++                    VKD3D_NO_SWIZZLE, write_mask);
++            uint32_t condition = vkd3d_spirv_build_op_iequal(builder,
++                    vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_BOOL, 1), index,
++                    vkd3d_dxbc_compiler_get_constant_uint(compiler, base + i));
++            if (lanes > 1)
++            {
++                uint32_t conditions[VKD3D_VEC4_SIZE];
++                for (unsigned int lane = 0; lane < lanes; ++lane) conditions[lane] = condition;
++                condition = vkd3d_spirv_build_op_composite_construct(builder,
++                        vkd3d_spirv_get_type_id(builder, VKD3D_TYPE_BOOL, lanes), conditions, lanes);
++            }
++            uint32_t value = vkd3d_spirv_build_op_select(builder, type, condition, val_id, prior);
++            vkd3d_dxbc_compiler_emit_store_reg(compiler, &selected, write_mask, value);
++        }
++        return;
++    }
+ 
+     if (!vkd3d_dxbc_compiler_get_register_info(compiler, reg, &reg_info))
+         return;
+@@ -7747,6 +7782,19 @@
+ {
+     const struct vkd3d_shader_index_range *range = &instruction->declaration.index_range;
+ 
++    if (compiler->shader_type == VKD3D_SHADER_TYPE_VERTEX && range->dst.reg.type == VKD3DSPR_OUTPUT)
++    {
++        unsigned int first = range->dst.reg.idx[0].offset;
++        if (first < MAX_REG_OUTPUT && range->register_count <= MAX_REG_OUTPUT - first)
++        {
++            for (unsigned int i = first; i < first + range->register_count; ++i)
++            {
++                compiler->lightning_output_range_base[i] = first;
++                compiler->lightning_output_range_count[i] = range->register_count;
++            }
++            return;
++        }
++    }
+     unsigned int kind = range->dst.reg.type == VKD3DSPR_INPUT ? 0 :
+             range->dst.reg.type == VKD3DSPR_INCONTROLPOINT ? 1 : range->dst.reg.type == VKD3DSPR_PATCHCONST ? 2 : 3;
+     unsigned int dimension = range->dst.reg.idx[1].offset == ~0u ? 0 : 1;
+
+--- a/libs/vkd3d-shader/spirv.c
++++ b/libs/vkd3d-shader/spirv.c
+@@ -6040,7 +6040,7 @@
+ 
+         /* Declare an actual descriptor array */
+         array_type_id = binding->flags & VKD3D_SHADER_BINDING_FLAG_LIGHTNING_FIXED_ARRAY
+-                ? vkd3d_spirv_get_op_type_array(builder, type_id, vkd3d_dxbc_compiler_get_constant_uint(compiler, binding->register_count))
++                ? vkd3d_spirv_get_op_type_array(builder, type_id, vkd3d_dxbc_compiler_get_constant_uint(compiler, binding->descriptor_table ? binding->descriptor_table : binding->register_count))
+                 : vkd3d_spirv_get_op_type_runtime_array(builder, type_id);
+         var_id = vkd3d_spirv_build_op_variable(builder, &builder->global_stream,
+                 vkd3d_spirv_get_op_type_pointer(builder, storage_class, array_type_id),

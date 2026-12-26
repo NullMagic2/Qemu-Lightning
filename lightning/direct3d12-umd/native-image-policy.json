@@ -146,14 +146,14 @@
     "public_runtime_qualification": false
   },
   "public_texture_layout_reporting": {
-    "status": "implemented for supported single-subresource color textures",
+    "status": "implemented for supported single-mip color and D16/D32 depth textures, including 1D and 2D arrays",
     "device_path": "Public mapped R0 uses Vulkan linear images. Original diagnostic image bundles and older R0 profiles retain optimal tiling.",
-    "GetCaps_TEXTURE_LAYOUT": "One device-dependent layout (0x100), using predefined ROW_MAJOR swizzle for both R0 mip ranges. No custom bit-interleave patterns or standard 64KiB swizzle are claimed.",
-    "CheckSubresourceInfo": "Retains actual Vulkan offset and rowPitch; uses actual depthPitch for 3D and a single-slice stride for non-3D. No pitch is guessed for optimal tiling.",
+    "GetCaps_TEXTURE_LAYOUT": "One device-dependent layout (0x100), using predefined ROW_MAJOR swizzle for the two original selectors and six extended selectors. No custom bit-interleave patterns or standard 64KiB swizzle are claimed.",
+    "CheckSubresourceInfo": "Reports the Vulkan offset and row pitch for each subresource. Array layer offsets include Vulkan arrayPitch padding. Volume slices use depthPitch.",
     "allocation_and_creation": "Query and create use the same selected linear image contract; actual returned layout metadata must agree before a native object publishes.",
     "format_reporting": "Selected linear format/image/framebuffer limits govern public support and sample-quality queries.",
     "remaining": [
-      "Arrays, depth/stencil and multisampling on the public layout path",
+      "Optimal-tiled public depth, packed depth/stencil and multisampling",
       "General row-major texture layout sets, mip chains, sampling, placed and shared resources",
       "Native Windows and physical GPU qualification"
     ],
@@ -161,5 +161,350 @@
       "https://microsoft.github.io/DirectX-Specs/d3d/ResourceHeaps.html",
       "https://docs.vulkan.org/refpages/latest/refpages/source/VkSubresourceLayout.html"
     ]
+  },
+  "native_ordinary_textures": {
+    "production_changes": [
+      "Original native committed color textures now admit non-attachment resource roles and matching general or NON_RT_DS heap classes. Attachment-only heaps and views retain their actual role requirements. COMMON,shader-read and single-sample UAV initial states are represented independently from internal Vulkan attachment layouts. Depth resources retain their depth-role restrictions.",
+      "Native image metadata and descriptor leases preserve the declared logical initial state. Shader-ready ordinary textures can be consumed without an artificial render-target transition. COMMON/shader-read/UAV/attachment whole-image transactions preserve exact per-list state and return to the actual declared initial state.",
+      "Original transition callbacks classify image identities before shader/UAV state routing,so ordinary texture barriers cannot be mistaken for buffer barriers. Compute and graphics descriptor hydration,pending ownership and replay preserve the actual initial state across non-attachment textures."
+    ],
+    "remaining": [
+      "Copy-created image states,arbitrary final/persistent/subresource state contracts and mixed copy/draw histories remain unfinished. Current supported shader/UAV transactions return to the declared initial state between submissions.",
+      "Image UAV clears/atomics,remaining mandatory formats,complete minimum binding contracts,mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_persistent_shader_image_states": {
+    "production_changes": [
+      "Native whole-image shader/UAV states may now persist across command lists without a forced return to the creation state. Explicit per-list state transitions remain ordered and consumed descriptor state snapshots remain independent.",
+      "Only a confirmed accepted queue submission publishes its final whole-image shader/UAV state. Failed preflight,unattempted work and polling cannot advance or rewind that state. Independent later list hydration reads the actual accepted state from the retained image generation. Existing receipt ownership also retains the state transition image through pending,detached/reset and teardown lifetimes.",
+      "Barrier-only native lists can publish logical state changes through actual accepted empty submissions. Immutable resource creation metadata retains the original initial state. Physical Vulkan image layouts continue using the existing tested per-use attachment/shader or GENERAL transitions."
+    ],
+    "remaining": [
+      "Persistent copy/resolve and per-subresource image states,mixed command histories,split/UAV/aliasing barriers,image UAV clears/atomics,remaining mandatory formats and complete minimum binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_persistent_transfer_image_states": {
+    "production_changes": [
+      "Genuine native texture uploads,readbacks and whole ResourceCopy accept supported COMMON,shader,UAV and attachment boundary states. Whole-image transfers may finish in an independent shader/UAV/common/copy state rather than requiring a return to RENDER_TARGET. Non-attachment resources participate through their actual selected native allocation.",
+      "Original resource barriers route by resource identity and transfer role instead of treating ordinary COMMON/shader-to-copy image transitions as buffers. Each retained transfer tracks its actual boundary and final logical states. Accepted submissions publish both whole-image copy resource finals through their independently retained generations.",
+      "Per-subresource transfers still restore the same logical boundary until divergent subresource states are implemented. Private version1 transfer bundles preserve their original RT/copy/RT admission contract and existing retry/pending/uncertain lifetime paths remain unchanged."
+    ],
+    "remaining": [
+      "COPY-created images used without an explicit opening barrier,persistent resolve and divergent per-subresource image states,mixed command histories,split/UAV/aliasing barriers,image UAV clears/atomics,remaining mandatory formats and complete minimum binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_copy_created_images": {
+    "production_changes": [
+      "Original native image creation now admits COPY_SOURCE and COPY_DEST initial states. Genuine direct CopyTextureRegion uses an already selected copy state without requiring a fabricated opening barrier; exact image generations and transfer ownership are retained.",
+      "Whole-image public transfer and whole-copy states may remain in COPY_SOURCE/COPY_DEST at Close. Explicit end barriers are optional. Accepted submissions publish the actual copy final state. The frozen private transfer interfaces retain their explicit closing contract.",
+      "Cross-list copy-to-shader/common/UAV/copy transitions retain ordered whole-image logical state. A later transfer can consume a copy state selected earlier in the same list or an accepted prior list. Barrier-only public lists may leave copy states for later work. Partial subresource transfers still require restoring their boundary state."
+    ],
+    "remaining": [
+      "Direct whole ResourceCopy without pre-opening paired copy states,divergent per-subresource states,persistent resolve,mixed command histories,split/UAV/aliasing barriers,image UAV clears/atomics,remaining mandatory formats and complete minimum binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_direct_whole_image_copy": {
+    "production_changes": [
+      "Genuine whole-image ResourceCopy now consumes source and destination images already in selected copy states without requiring opening barriers. It accepts retained current state from an accepted prior list or a matching command-local transition.",
+      "The native transaction retains both exact image generations,including cases with one pre-opened copy resource. Actual resource type,format,dimensions,mips,layers,depth,samples and selected adapter still govern the existing whole-image copy admission. Mixed payload families and depth copying remain unavailable.",
+      "Already selected copy states retain their independent accepted final state and existing no-attempt,pending,detached/reset and retirement ownership. Whole-copy output can be read back through an independent copy-state transition without restoring an artificial render-target boundary."
+    ],
+    "remaining": [
+      "Texture transfers on COPY queues,implicit COMMON texture promotion,divergent per-subresource states,persistent resolve,mixed command histories,split/UAV/aliasing barriers,image UAV clears/atomics,remaining mandatory formats and complete minimum binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_copy_queue_textures_common": {
+    "production_changes": [
+      "Original typed COPY queues,allocators and command lists now admit bounded texture uploads,readbacks and whole ResourceCopy using their actual selected command pools and queue receipts. Pending reset and detached caller-storage retirement retain exact image and buffer generations until observed completion. Private version1 admission remains unchanged.",
+      "Ordinary COMMON color textures implicitly promote for selected copy source/destination roles. COPY queue image receipts preserve COMMON decay semantics,while DIRECT copy-destination write promotion remains persistent. Read-only COMMON promotion on DIRECT retains COMMON semantics after the accepted transfer. COPY queue barrier admission remains limited to COMMON and copy states.",
+      "Native sampled color views can consume COMMON through supported implicit pixel/non-pixel shader-read promotion. Depth and writable UAV image accesses are not implicitly promoted. Explicit wrong-role state snapshots still reject. A completed COPY upload/whole copy can hand its ordinary image to a DIRECT read without an artificial return-to-attachment transition."
+    ],
+    "remaining": [
+      "ExecuteCommandLists arrays beyond the existing single-list boundary,multiple mixed copy/draw/dispatch histories,divergent per-subresource states,persistent resolve,split/UAV/aliasing barriers,image UAV clears/atomics,remaining mandatory formats and complete minimum binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_subresource_shader_states": {
+    "production_changes": [
+      "Native initialized images retain an allocated per-mip/per-layer logical state ledger through their exact resource generation. Accepted shader-state submissions update only the selected subresource, and whole-resource transitions supersede local partial state points. Descriptor hydration checks every actual mip/layer covered by the consumed view, including post-Close descriptor replacement.",
+      "Graphics accepts an SRV and attachment of the same image when their actual aspect/mip/layer ranges are disjoint. Actual overlap remains refused. Vulkan rendering uses the selected views and preserves sibling mip contents.",
+      "Original public image allocation queries and creation choose opaque images for mip chains, multisampling, volumes, cube-capable arrays and packed depth/stencil classes that cannot use the linear image path. Simple mapped single-level images retain the existing linear path. Allocation query, creation and format support now use the same shape rule."
+    ],
+    "remaining": [
+      "Per-subresource transfer final states, general mixed command histories, ExecuteCommandLists arrays, persistent resolve, split/UAV/aliasing barriers, image UAV clears/atomics, remaining required formats and complete minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_subresource_transfer_history": {
+    "production_changes": [
+      "Public uploads and readbacks retain and publish their actual selected mip/layer final states. A partial copy no longer resets sibling states or requires an artificial return to its opening state. Original COPY-created and implicit COMMON transfers query the exact selected subresource. COPY queue decay touches only that selected range; whole ResourceCopy requires genuinely uniform whole-image source and destination states.",
+      "Native image state recording uses growable heap-backed ordered nodes instead of the sixteen-entry array. Each consumed draw retains an immutable backward history position, shared by its descriptor bindings without copying all state entries. Recording-generation ownership retains nodes and image generations through replay, failed preflight, pending reset and detached retirement. Accepted state publication follows actual chronological order. The obsolete scalar whole-image cache has been removed."
+    ],
+    "remaining": [
+      "ExecuteCommandLists arrays, general mixed copy/draw/dispatch histories, persistent resolve, split/UAV/aliasing barriers, image UAV clears/atomics, remaining required formats and complete minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_persistent_resolve": {
+    "production_changes": [
+      "Original public resolve barriers use the common per-subresource command history instead of a separate fixed paired transaction. Resolve consumes actual RESOLVE_SOURCE/RESOLVE_DEST states and permits independent COMMON, shader-read, copy or attachment final states. Both resources may remain in resolve states for subsequent independent lists without artificial closing/opening barriers.",
+      "Public ordinary native color images may be created in sample-compatible RESOLVE_SOURCE or RESOLVE_DEST states. Typed resolve validates exact retained source/destination generations, sample classes, format, extent and selected array layers. Actual accepted submissions publish only selected final state history; existing pending/reset/retry/retirement ownership remains shared.",
+      "Mixed resolve/copy barrier routing chooses the resolve-aware shared state path. Resolved contents can feed an independent readback directly, including nonzero array layers without modifying sibling states or contents. The special ResolveTransition storage and close validation were removed, reducing the production command implementation by176 net lines."
+    ],
+    "remaining": [
+      "Mip-relative resolves, ExecuteCommandLists arrays, general mixed copy/draw/dispatch histories, split/UAV/aliasing barriers, image UAV clears/atomics, remaining required formats and complete minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_public_uav_barriers": {
+    "production_changes": [
+      "The original public ResourceBarrier callback admits UAV barriers with a null global resource or an actual same-device native image/default-buffer resource. The active UAV union is copied, flags and live recording phase are checked, and genuine private version1 and COPY queue contracts remain unchanged. The barrier does not alter logical resource states.",
+      "Every implemented UAV-consuming shader operation already records Vulkan availability/visibility barriers before and after its exact buffer/image ranges. Explicit public UAV barriers use that existing stronger ordering without redundant GPU work, artificial state changes or a second lifetime/synchronization framework. The optional resource identity is checked synchronously; no GPU resource handle is borrowed by this global ordering marker."
+    ],
+    "remaining": [
+      "Mip-relative resolves, ExecuteCommandLists arrays, general mixed copy/draw/dispatch histories, split/aliasing barriers, image UAV clears, remaining required formats and complete minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_full_view_image_uav_clears": {
+    "production_changes": [
+      "Original ClearUnorderedAccessViewUint and Float callbacks now record full-view native texture clears for actual32-bit R/RG/RGBA integer and floating formats. Exact CPU and currently-bound GPU UAV descriptors must describe the same non-null resource, format, selected mip and array/volume range. Each clear snapshots all four values and validates the actual selected subresource UAV state.",
+      "A recorded clear owns an independent native storage view and image generation, so CPU descriptor storage can retire immediately. Growable command histories retain these owners through no-attempt retry, replay, accepted pending reset, caller-storage retirement and actual completion. DIRECT and clear-only COMPUTE lists use the shared queue receipt.",
+      "Native adapter normalization and the Vulkan command queue execute real selected-range image clears with explicit visibility/layout transitions. Mip-relative views,1D/2D arrays and full3D mip volumes preserve untouched siblings. No shader or graphics PSO is required for a clear-only list. Earlier raw-buffer clears and compiler ABI4 remain unchanged."
+    ],
+    "remaining": [
+      "Clear rectangles, integer bit-pattern clears of floating/packed/normalized textures, floating clears of remaining formats and interleaved compute dispatch/clear histories remain unfinished.",
+      "Mip-relative resolves, ExecuteCommandLists arrays, general mixed copy/draw/dispatch histories, split/aliasing barriers, remaining required formats and complete minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_growable_mixed_compute_history": {
+    "production_changes": [
+      "Public native compute dispatch and indirect-dispatch commands now use the same growable generation-owned history as graphics, texture clears and buffer fills. The old eight-dispatch admission quota and separate fixed public compute owner arrays were removed. Typed compute/graphics pipeline leases share the existing node ownership without reinterpreting either stage.",
+      "Compute lists can interleave actual dispatches, full-view image UAV clears and raw buffer UAV clears in recorded order. Each consumed dispatch retains independent root constants, pipeline/root, descriptor keys, buffer/image state snapshots and indirect arguments. Shared receipt cleanup covers replay, pending reset and uncertain submissions.",
+      "The Vulkan mixed-stream path performs full preflight of actual selected compute limits, roots/descriptors and indirect ranges. It shares the extracted compute-step recorder with the unchanged private compute API. Resource-free indirect dispatch correctly acquires its required memory-barrier procedure before recording, including zero-count handling."
+    ],
+    "remaining": [
+      "DIRECT-list compute/graphics binding-state separation and mixed draw/dispatch execution, general mixed copy histories, ExecuteCommandLists arrays, clear rectangles and remaining format/bit-pattern clear contracts remain unfinished.",
+      "Mip-relative resolves, split/aliasing barriers, remaining required formats and complete minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_direct_mixed_compute": {
+    "production_changes": [
+      "Original DIRECT command lists now bind typed compute PSOs, dispatch directly and execute GPU DISPATCH signatures alongside graphics work in the same growable recorded stream. Compute-only and private ABI contracts retain their stage restrictions.",
+      "Graphics and compute root signatures, constants, root buffer bindings and descriptor-table handles have independent retained state. SetPipelineState selects the actual typed PSO without changing either root bank; root changes invalidate only that stage. Shared descriptor-heap changes invalidate both table banks; ClearRootArguments clears both argument banks while preserving signatures.",
+      "Existing generation-owned pending/reset/replay cleanup now moves and retires both root banks. Each consumed command continues to own an independent root/PSO/descriptor snapshot."
+    ],
+    "remaining": [
+      "General mixed copy histories and ExecuteCommandLists arrays, clear rectangles and remaining format/bit-pattern clear contracts remain unfinished.",
+      "Mip-relative resolves, split/aliasing barriers, remaining required formats and complete minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_batched_work_histories": {
+    "production_changes": [
+      "Original public ExecuteCommandLists now accepts arrays of distinct implemented DIRECT/COMPUTE work histories, including leading and interior empty lists, and merges their retained commands into one actual GPU command buffer and receipt. The private ABI1 callback retains its single-list contract.",
+      "Batch admission validates every member before moving owners. Small generation-owned nodes retain each exact recording and allocator; temporary stream-tail links preserve API order without cloning owners or constructing large owner arrays on the Windows stack. Completion or a no-attempt failure restores original independent stream boundaries and list generations; detached/reset members release only their old pending owners.",
+      "Managed queues reserve every batch member before enqueuing one existing Execute ticket. Staging failure rolls back all earlier reservations. Accepted image states are published in list order, and no-attempt retry, replay, pending reset, uncertain submission, failed drain and safe-drain teardown retain the full batch contract."
+    ],
+    "remaining": [
+      "General mixed copy histories, transfer/attachment-only submission arrays, duplicate-list entries and expansion beyond the current native registry capacity remain unfinished.",
+      "Cross-list resource transition chains, clear rectangles and remaining format/bit-pattern clears, mip-relative resolves, split/aliasing barriers, remaining formats and full minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_mixed_buffer_copies": {
+    "production_changes": [
+      "Public buffer-region and whole-buffer copies now use the growable retained work history on DIRECT, COMPUTE and COPY lists. Copies can appear before, between and after implemented draws, dispatches, queries and UAV clears. The old sixteen-copy public history quota is removed; private ABI1 retains its existing policy.",
+      "Public COPY command-list arrays now merge through the existing retained batch receipt. Buffer-state transitions can occur between operations in public work streams, while COPY queues still admit only their valid transfer states. Exact typed copy leases, logical widths, byte ranges and public mapped READBACK ownership survive replay, pending reset, uncertain submission and safe drain.",
+      "The shared backend resolves real source/destination backing before any attempt and records per-copy availability/visibility dependencies outside rendering. Copy-only streams admit their retained buffer owner. Lazy transfer-procedure acquisition now handles independently cached copy and barrier procedures correctly."
+    ],
+    "remaining": [
+      "Texture transfers/copies/resolves and attachment-only clears still need the same mixed history and array integration.",
+      "Persistent accepted buffer-state/decay handling, cross-list resource state chains, clear rectangles and remaining format/bit-pattern clears, mip-relative resolves, split/aliasing barriers, remaining formats and full minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_accepted_buffer_states": {
+    "production_changes": [
+      "DEFAULT buffers now retain immutable creation metadata separately from accepted execution state. Actual consumed copy, shader/root/table, vertex/index, indirect, query, fill, stream-output and explicit-state operands are marked only after a valid accepted submission, before temporary descriptor ranges retire. The next ordered submission observes COMMON decay; UPLOAD/READBACK fixed states and untouched buffers remain unchanged.",
+      "Public command lists may close in any implemented valid final buffer state rather than returning to their creation state. A first explicit before-state may describe the output of an earlier unsubmitted list; local transition consistency, resource identity, heap class, queue state classes, ranges and consuming roles remain checked. Private ABI1 transaction rules are preserved.",
+      "The existing consumed-access history now also admits implicit COMMON query/counter writers. Reused DEFAULT descriptors can promote to another shader stage after accepted execution; repeated preflight failures do not publish decay. CPU readiness and all pending resource/allocator ownership still depend on actual receipts."
+    ],
+    "remaining": [
+      "Growable buffer-state histories and complete first-use inheritance without a local barrier across unsubmitted predecessor lists remain unfinished.",
+      "Texture transfers/copies/resolves and attachment-only clears need mixed history/array integration; clear rectangles and remaining bit-pattern clears, mip-relative resolves, split/aliasing barriers, remaining formats and full minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_buffer_state_history": {
+    "production_changes": [
+      "Replaced the fixed sixteen-resource buffer-state array with a growable immutable history owned by each command recording generation. Each consumed descriptor/root snapshot carries its exact history tail instead of copying a fixed-size state array. Later transitions cannot rewrite earlier consumed states.",
+      "Each state point retains its exact resource generation until actual receipt retirement, safe drain or unsubmitted cleanup. No-attempt retry and pending-reset detachment preserve the full history. Allocation failure releases its resource reference without publishing a partial state point."
+    ],
+    "remaining": [
+      "Complete first-use inheritance without a local barrier across unsubmitted predecessor lists.",
+      "Texture transfers/copies/resolves and attachment-only clears need mixed history/array integration; clear rectangles and remaining bit-pattern clears, mip-relative resolves, split/aliasing barriers, remaining formats and full minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_attachment_clear_history": {
+    "production_changes": [
+      "Public color and depth/stencil attachment clears now append independent growable work items to the shared command stream. They may precede or follow draws, compute dispatches and buffer copies, and participate in multi-list Execute arrays, ordered replay and pending reset without requiring or changing current OM, PSO or root state. The frozen private clear bundle remains compatible.",
+      "The backend reuses its existing attachment clear recorder for full and LOAD-preserving clipped rectangle clears, including depth/stencil aspect selection and read-only aspect checks. All required rendering procedures and views are resolved before any actual submission attempt. Exact consumed descriptor generations remain retained through completion or safe drain.",
+      "Public RTV/DSV clear callbacks now snapshot arbitrary rectangle counts into ordered small blocks, removing the public sixteen-rectangle quota. Public color clears preserve floating-point bit patterns, including NaNs and values outside normalized/half-float ranges, allowing Vulkan format conversion and normalized clamping. Unused public OM state does not generate an extra invented rendering scope."
+    ],
+    "remaining": [
+      "Complete first-use inheritance without a local barrier across unsubmitted predecessor lists.",
+      "Texture transfers/copies/resolves need mixed history/array integration; remaining UAV clear rectangles/bit-patterns, mip-relative resolves, split/aliasing barriers, remaining formats and full minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_texture_transfer_history": {
+    "production_changes": [
+      "Public buffer-to-image uploads and image-to-buffer readbacks now append independently retained work to the growable shared command stream instead of switching a list into an isolated transfer mode. Multiple copies mix with color/depth clears, draws, dispatches and buffer copies, and execute across public command-list arrays in one receipt.",
+      "Exact color image generation, full selected mip/array/volume extent, pitched footprint, upload span and public destination-writer owners survive replay, no-attempt retry, completion and pending reset. Public coherent READBACK mappings may remain live through ordered writes. Private transaction and mapping contracts remain unchanged.",
+      "Public texture copy barriers use immutable subresource histories shared with shader/attachment states. Barrier-only public lists no longer require an invented texture copy. Accepted implicit transfer states publish in command order, and every COPY-queue array member decays to COMMON.",
+      "The Vulkan backend preflights both copy directions and all native handles before beginning a command buffer. Each copy emits exact buffer and image dependencies and restores the backend internal attachment layout, preserving every prefix, row-padding and tail byte. The validation ICD now executes attachment clears and texture copies on its actual Vulkan-call-order event history rather than grouping all clears after copies."
+    ],
+    "remaining": [
+      "Complete first-use inheritance without a local barrier across unsubmitted predecessor lists.",
+      "Whole-image copies and resolves still need mixed history/array integration; partial texture-copy boxes, DEFAULT source buffers, remaining UAV clear rectangles/bit-patterns, mip-relative resolves, split/aliasing barriers, remaining formats and full minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_default_buffer_inheritance": {
+    "production_changes": [
+      "Public DEFAULT buffer first-use consumption no longer guesses inter-list state from immutable creation or last submitted metadata. A list can record its CBV/SRV/UAV, vertex/index, indirect, copy, fill, query/texture destination and stream-output uses before its predecessor is submitted. Existing exact local transition history remains authoritative; Windows/application ordering still owns cross-list state legality.",
+      "Only exact same-device DEFAULT resources inherit an unspecified incoming role. UPLOAD and READBACK retain their fixed state/backing-usage policy. Resource identity, confirmed GPUVA, heap class, local state conflicts, view/range/format validation, actual backend dependencies and receipt-based lifetime remain enforced. No extra global hint table, speculative state publication or fake CPU completion was added.",
+      "Late-bound public descriptor tables resolve the exact consumed immutable state tail for each resource, while unspecified DEFAULT first uses admit the required role. Six CBV state-class predecessors and genuine shader-writing UAV predecessors execute in the same public arrays before any earlier member was submitted. Close/no-attempt failures still publish no execution or decay."
+    ],
+    "remaining": [
+      "Image first-use inheritance across unsubmitted predecessor lists still needs the equivalent boundary.",
+      "Whole-image copies and resolves still need mixed history/array integration; partial texture-copy boxes, DEFAULT source buffers, remaining UAV clear rectangles/bit-patterns, mip-relative resolves, split/aliasing barriers, remaining formats and full minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_whole_image_copy_history": {
+    "production_changes": [
+      "Public whole-image ResourceCopy now appends independently retained work to the growable shared history instead of selecting an isolated image-copy list mode. Repeated copies mix with uploads/readbacks, clears, draws, dispatches and buffer work, and participate in command-list arrays, replay, pre-attempt retry and pending-generation detachment.",
+      "The exact source image generation is retained by the consumed work; immutable destination state history owns the exact destination. All selected color mips, array layers and volume slices copy with matching format, geometry and sample count. Compatible per-subresource COPY/COMMON states are checked independently. Destination COPY_DEST publication and COPY-queue source/destination COMMON decay occur only after an actual accepted receipt.",
+      "Private and public paths reuse the same Vulkan whole-image copy recorder. The shared path preflights native image pairs and required copy/barrier procedures before recording. The validation ICD executes every whole-image copy in the same actual Vulkan-call-order history as attachment clears and texture transfers, preserving intermediate readback results and exact owner cleanup."
+    ],
+    "remaining": [
+      "Image first-use inheritance across unsubmitted predecessor lists still needs the equivalent boundary.",
+      "Resolves still need mixed history/array integration and mip-relative destinations; partial texture-copy boxes, DEFAULT source buffers, remaining UAV clear rectangles/bit-patterns, split/aliasing barriers, placed resources, remaining formats and full minimum shader/binding contracts remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_whole_resolve_history": {
+    "production_changes": [
+      "Added RGBA16/RG16/R16/RGBA8/RG8/R8 signed and unsigned integer textures and RGB10A2_UINT. The shared native format table now drives41 color formats with exact byte extents,scalar classes and compatible type groups. Native image creation,typed RTV/SRV views,actual source queries,mip/layer/volume transfers and same-format whole copies use those mappings.",
+      "Integer RTV float clears now truncate and saturate to each actual destination component range before passing Vulkan a clear value. Eight-bit,sixteen-bit and packed10/2-bit formats cannot inherit the wider32-bit range. Negative unsigned values clamp to0,signed values preserve sign,out-of-range values saturate and NaNs become0; existing32-bit behavior is preserved.",
+      "The shared clear conversion covers both full-view load clears and explicit rectangle clears. Native typed sampled descriptors retain the actual signed/unsigned class and view generation. Modeled rendering records exact narrow/packed bytes rather than treating new formats as generic four-byte pixels."
+    ],
+    "remaining": [
+      "Remaining packed-float/RGB32/compressed/typeless formats,depth/stencil view classes,mandatory vertex-format roles and full minimum buffer/UAV binding contracts remain unfinished.",
+      "Compute image-copy queue admission,cross1D image copies,whole-resource typed reinterpretation,remaining UAV clears,split/aliasing barriers and placed resources remain open.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "public_compute_texture_copies": {
+    "production_changes": [
+      "Public COMPUTE lists now admit buffer-to-image,image-to-buffer,whole-image and image-region copies through the existing shared command stream. Removed four redundant DIRECT/COPY exclusions; queue construction,state restrictions,ordered GPU copies,retained generations and completion stay shared. DIRECT-only resolves retain their actual queue restriction."
+    ],
+    "remaining": [
+      "Remaining mandatory format and vertex roles,full minimum shader/resource binding,placed resources and aliasing/split barriers remain unfinished.",
+      "Mandatory public device callbacks,kernel scheduling and Windows-managed device creation/execution/teardown remain required for full D1."
+    ],
+    "testing_credit": 0
+  },
+  "native_IA_format_roles": {
+    "production_changes": [
+      "Added29 narrow integer,UNORM,SNORM,half-float and packed10-bit IA vertex formats. All41 admitted IA formats share typed facts with color mappings where applicable; selected Vulkan buffer-format support independently qualifies the actual vertex role. sRGB and BGRA remain IA-illegal.",
+      "Input members and APPEND now obey exact1/2/4-byte format alignment. Consumed vertex views preserve that per-slot alignment and actual byte extent through native pipeline requirements and backend submission; valid byte/halfword offsets and strides are no longer rejected by a blanket4-byte rule. Zero stride remains valid."
+    ],
+    "remaining": [
+      "Remaining packed-float/RGB32/compressed/typeless texture formats,depth/stencil view classes,arbitrary per-instance step rates and full minimum buffer/UAV binding contracts remain unfinished.",
+      "Cross1D image copies,whole-resource typed reinterpretation,remaining UAV clears,split/aliasing barriers and placed resources remain open.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed D3D12 creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_UAV_format_roles": {
+    "production_changes": [
+      "Expanded full-view fixed-function image UAV clears from9 to39 typed formats,including UNORM,SNORM,half-float,narrow integers and packed10/2-bit formats. Floating clears admit actual FLOAT/UNORM/SNORM storage formats; integer formats retain their Uint-only contract. sRGB remains storage-ineligible.",
+      "Uint clears preserve each destination component low bits. Narrow signed components are sign-extended to representable Vulkan clear integers; unsigned and packed components are masked to their true widths. CPU/GPU descriptor agreement,independent image/view generations,selected mip/layer/volume state and pending receipt ownership remain shared."
+    ],
+    "remaining": [
+      "Rectangular UAV clears,Uint bit-pattern clears on FLOAT/UNORM/SNORM views and broader buffer clears remain unfinished.",
+      "Remaining packed-float/RGB32/compressed/typeless textures,depth/stencil view classes,arbitrary per-instance step rates and full minimum buffer/UAV binding contracts remain unfinished.",
+      "Cross1D image copies,whole-resource typed reinterpretation,split/aliasing barriers and placed resources remain open. Mandatory callbacks/kernel scheduling and Windows-managed creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "native_compatible_image_copies": {
+    "production_changes": [
+      "Public whole-image copies now accept fully typed formats from the same DXGI type group,while retaining exact shape,mip,layer and sample constraints. The native and Vulkan backing admission use shared format-family facts; copies preserve raw bytes without numeric conversion.",
+      "Image regions involving1D and2D/3D textures now use the actual selected Vulkan maintenance5 feature. The native path records valid bounds and typed-compatible pairs; backend preflight rejects unavailable selected maintenance5 before GPU recording or submission. No unsupported host feature is advertised or emulated."
+    ],
+    "remaining": [
+      "Rectangular UAV clears,Uint bit-pattern clears on FLOAT/UNORM/SNORM views and broader buffer clears remain unfinished.",
+      "Remaining packed-float/RGB32/compressed/typeless textures,depth/stencil view classes,arbitrary per-instance step rates and full minimum buffer/UAV binding contracts remain unfinished.",
+      "Split/aliasing barriers,placed resources,mandatory callbacks/kernel scheduling and Windows-managed creation/execution/teardown remain full D1 requirements. Cross1D copies require selected maintenance5; a backend without it has no cross1D fallback."
+    ],
+    "testing_credit": 0
+  },
+  "r11_native_format": {
+    "production_changes": [
+      "R11G11B10_FLOAT is now represented in the shared native format facts and generated Vulkan mappings. The selected backend now admits its actual texture, render-target, typed UAV, sampled-image and vertex-buffer roles through the existing retained resource and command paths. Format groups keep this fully typed packed format separate from unrelated 32-bit formats.",
+      "Packed component metadata records the blue channel as10 bits and red/green as11 bits. The isolated Vulkan fixture encodes unsigned floating-point clears with round-to-nearest-even, subnormal and special-value handling; production GPU encoding remains the actual selected Vulkan format conversion."
+    ],
+    "remaining": [
+      "R9G9B9E5 shared-exponent textures,RGB32 textures,compressed/typeless textures and depth/stencil view classes remain unfinished.",
+      "Standalone heaps,unbound or reserved resources,placed textures,general OS GPUVA mapping,split/aliasing barriers,rectangular UAV clears,Uint bit-pattern clears on FLOAT/NORM views,broader buffer clears,arbitrary per-instance steps and full minimum resource binding remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
+  },
+  "shared_exponent_sampled_textures": {
+    "production_changes": [
+      "R9G9B9E5_SHAREDEXP now has native format facts, sampled-only image allocation and typed SRV construction across1D/2D/3D and array resources. Native policy excludes render-target, UAV, multisample and IA roles, including on Vulkan devices exposing broader capabilities. Attachment-support and multisample queries report unsupported roles without raising device errors.",
+      "The image backend admits sampled-plus-transfer usage without requiring color attachment or storage support. These textures initialize into GENERAL, transfer and copy whole/partial image ranges through their actual resting layout, and transition to sampled-read layout around shader use. Existing attachment entry points retain their original default layout contract.",
+      "Native mixed command metadata carries the source resting layout for image copies and sampled descriptor work. Footprint upload/readback and initialization use the exact typed format; independent resource ownership and actual receipt completion remain unchanged."
+    ],
+    "remaining": [
+      "RGB32 textures,compressed/typeless textures and broader depth/stencil view classes remain unfinished.",
+      "Standalone heaps,unbound or reserved resources,placed textures,general OS GPUVA mapping,split/aliasing barriers,rectangular UAV clears,Uint bit-pattern clears on FLOAT/NORM views,broader buffer clears,arbitrary per-instance steps and full minimum resource binding remain unfinished.",
+      "Mandatory callbacks/kernel scheduling and Windows-managed creation/execution/teardown remain full D1 requirements."
+    ],
+    "testing_credit": 0
   }
 }

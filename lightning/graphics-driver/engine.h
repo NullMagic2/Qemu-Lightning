@@ -81,4 +81,5 @@ BOOLEAN QlgEngineResponsive(QLG_ENGINE *engine);
 NTSTATUS QlgEngineSubmitSwitch(QLG_ENGINE *engine, const DXGKARG_SUBMITCOMMAND *args);
 /* A present packet carries patched DMA surface addresses and private data with one
  * QLG_PRESENT_COMMAND. Without a free slot the fence still retires, unpainted. */
+NTSTATUS QlgEngineSubmitNative(QLG_ENGINE *engine,const DXGKARG_SUBMITCOMMAND *args);
 NTSTATUS QlgEngineSubmitPresent(QLG_ENGINE *engine, const DXGKARG_SUBMITCOMMAND *args);

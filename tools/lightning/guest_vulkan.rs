@@ -41,7 +41,7 @@ pub fn build(layout: &Layout, jobs: usize) -> io::Result<()> {
     checked(
         Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
             .args(["--edition=2021", "-Dwarnings"])
-            .arg(source.join("build_windows_icd.rs"))
+            .arg(source.join("src/bin/build_windows_icd.rs"))
             .arg("-o")
             .arg(&builder),
     )?;

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generator": "lightning/opengl/CMakeLists.txt",
+  "generator": "lightning/opengl/Cargo.toml (QemuLightningOpenGLBuild)",
   "created": "2026-10-21",
   "architecture": "configured by QL_WINDOWS_ARCH",
   "mesa_commit": "ed458ffac6f410e6f03e54d17f47e8aeb55fe3a1",

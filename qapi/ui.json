@@ -1489,6 +1489,19 @@
   'data'    : { '*grab-mod'   : 'HotKeyMod' } }
 
 ##
+# @DisplayLightning:
+#
+# Out-of-process Rust HexTk DMA-BUF viewer display options.
+#
+# @socket: UNIX domain socket path for exporting DMA-BUF/SHM scanouts,
+#     cursors, input events, and Wayland DnD to `lightning-viewer`.
+#
+# Since: 11.1
+##
+{ 'struct'  : 'DisplayLightning',
+  'data'    : { 'socket' : 'str' } }
+
+##
 # @DisplayType:
 #
 # Display (user interface) type.
@@ -1523,6 +1536,10 @@
 #
 # @dbus: Start a D-Bus service for the display.  (Since 7.0)
 #
+# @lightning: Export DMA-BUF/SHM scanouts, cursors, input, and DnD
+#     over a UNIX socket to the out-of-process Rust viewer.
+#     (Since 11.1)
+#
 # Since: 2.12
 ##
 { 'enum'    : 'DisplayType',
@@ -1535,7 +1552,8 @@
     { 'name': 'curses', 'if': 'CONFIG_CURSES' },
     { 'name': 'cocoa', 'if': 'CONFIG_COCOA' },
     { 'name': 'spice-app', 'if': 'CONFIG_SPICE' },
-    { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' }
+    { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' },
+    { 'name': 'lightning', 'if': 'CONFIG_LIGHTNING' }
   ]
 }
 
@@ -1573,7 +1591,8 @@
       'egl-headless': { 'type': 'DisplayEGLHeadless',
                         'if': 'CONFIG_OPENGL' },
       'dbus': { 'type': 'DisplayDBus', 'if': 'CONFIG_DBUS_DISPLAY' },
-      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' }
+      'sdl': { 'type': 'DisplaySDL', 'if': 'CONFIG_SDL' },
+      'lightning': { 'type': 'DisplayLightning', 'if': 'CONFIG_LIGHTNING' }
   }
 }
 
@@ -1733,44 +1752,6 @@
             '*tls-port': 'int', '*cert-subject': 'str' } }
 
 ##
-# @LightningClipboardReply:
-#
-# One observation of the accelerated GTK clipboard.
-#
-# @epoch: Identifier of this console's clipboard session.
-# @revision: Revision of its current clipboard owner.
-# @waiting: A text request is in flight.  Retry with the previous
-#     observation.
-# @accepted: The supplied guest text became the current clipboard
-#     content.
-# @text: New host text, absent for non-text or guest-owned clipboard
-#     content.
-#
-# Since: 11.1
-##
-{ 'struct': 'LightningClipboardReply',
-  'data': { 'epoch': 'str', 'revision': 'uint64',
-            'waiting': 'bool', 'accepted': 'bool', '*text': 'str' } }
-
-##
-# @x-lightning-clipboard-sync:
-#
-# Synchronize UTF-8 text for a Lightning console started with
-# clipboard enabled.
-# A guest update is accepted only for the current epoch and revision.
-#
-# @epoch: Previously observed epoch, or an empty string for initial
-#     discovery.
-# @revision: Previously observed revision.
-# @text: Optional guest clipboard text.
-#
-# Since: 11.1
-##
-{ 'command': 'x-lightning-clipboard-sync',
-  'data': { 'epoch': 'str', 'revision': 'uint64', '*text': 'str' },
-  'returns': 'LightningClipboardReply' }
-
-##
 # @LightningFileDrag:
 #
 # File drag state from the active local GTK console.
@@ -1796,43 +1777,3 @@
 ##
 { 'command': 'x-lightning-file-drag', 'data': { 'offer': ['str'] },
   'returns': 'LightningFileDrag' }
-
-##
-# @LightningClipboardFormats:
-#
-# A clipboard revision with simultaneous target representations.
-#
-# @epoch: Session identity.
-# @revision: Clipboard generation.
-# @waiting: The current selection is still being loaded.
-# @accepted: The guest selection was published.
-# @text: UTF-8 plain text.
-# @html: UTF-8 HTML fragment.
-# @png: A PNG is available for this revision.
-# @files: Local host file or directory paths copied to the clipboard.
-#
-# Since: 11.1
-##
-{ 'struct': 'LightningClipboardFormats',
-  'data': { 'epoch': 'str', 'revision': 'uint64', 'waiting': 'bool',
-            'accepted': 'bool', '*text': 'str', '*html': 'str',
-            'png': 'bool', '*files': ['str'] } }
-
-##
-# @x-lightning-clipboard-formats:
-#
-# Exchange a clipboard selection with the local VM manager.
-#
-# @epoch: Last observed session.
-# @revision: Last observed generation.
-# @text: Guest plain text to publish.
-# @html: Guest HTML fragment to publish.
-# @png: Read the guest PNG from @file when publishing the selection.
-# @file: Private transfer file created by the manager for PNG data.
-#
-# Since: 11.1
-##
-{ 'command': 'x-lightning-clipboard-formats',
-  'data': { 'epoch': 'str', 'revision': 'uint64', '*text': 'str',
-            '*html': 'str', 'png': 'bool', '*file': 'str' },
-  'returns': 'LightningClipboardFormats' }

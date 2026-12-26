@@ -3,24 +3,31 @@
 //! Created: 2026-10-08
 //! Architecture: Versioned files live under LocalAppData; current-user registration
 //! starts the helper after sign-in. This package contains no Windows GPU driver.
-use std::{
-    ffi::c_void,
-    fs, io,
-    path::{Path, PathBuf},
-    ptr,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use super::win32::{process, registry::RegistryKey};
+#[cfg(not(test))]
+use super::win32::{shell, window, Hwnd};
 #[cfg(not(test))]
 use std::process::Command;
-type Key = *mut c_void;
-const CURRENT_USER: Key = 0x80000001u32 as i32 as isize as Key;
-const KEY_READ_WRITE: u32 = 0x2001f;
-const REG_SZ: u32 = 1;
-const NOT_FOUND: i32 = 2;
-const MAX_REGISTRY_BYTES: usize = 32768;
-const VERSION: &str = "0.3.0";
-const MARKER: &str = "Qemu user guest tools v1\n";
-const FILES: [&str; 3] = ["QemuTransfers.exe", "QemuGuestSetup.exe", "transfer.conf"];
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const VERSION: &str = "0.3.0.53";
+use super::packages::{self, owned_directory, FILES, MARKER};
+#[cfg(not(test))]
+const GRAPHICS_SETUP: &str = "QemuGraphicsSetup.exe";
+#[cfg(not(test))]
+const GRAPHICS_VERSION_FILE: &str = "graphics.version";
+#[cfg(not(test))]
+const GRAPHICS_UNINSTALL_KEY: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QemuLightning";
+#[cfg(not(test))]
+const DISPLAY_CLASS_KEY: &str =
+    "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
+#[cfg(not(test))]
+const LIGHTNING_PCI_ID: &str = "ven_1234&dev_11f1";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 #[cfg(not(test))]
 const RUN_NAME: &str = "QemuGuestTools";
@@ -38,154 +45,24 @@ const UNINSTALL_VALUES: [&str; 4] = [
     "InstallLocation",
     "UninstallString",
 ];
-#[link(name = "advapi32")]
-extern "system" {
-    fn RegCreateKeyExW(
-        root: Key,
-        name: *const u16,
-        reserved: u32,
-        class: *mut u16,
-        options: u32,
-        access: u32,
-        security: Key,
-        key: *mut Key,
-        disposition: *mut u32,
-    ) -> i32;
-    fn RegQueryValueExW(
-        key: Key,
-        name: *const u16,
-        reserved: *mut u32,
-        kind: *mut u32,
-        bytes: *mut u8,
-        size: *mut u32,
-    ) -> i32;
-    fn RegSetValueExW(
-        key: Key,
-        name: *const u16,
-        reserved: u32,
-        kind: u32,
-        bytes: *const u8,
-        size: u32,
-    ) -> i32;
-    fn RegDeleteValueW(key: Key, name: *const u16) -> i32;
-    fn RegCloseKey(key: Key) -> i32;
-}
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
-}
-fn check(code: i32) -> io::Result<()> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(code))
-    }
-}
-struct Registry(Key);
-impl Drop for Registry {
-    fn drop(&mut self) {
-        unsafe {
-            RegCloseKey(self.0);
-        }
-    }
-}
-impl Registry {
-    fn open(path: &str) -> io::Result<Self> {
-        let mut key = ptr::null_mut();
-        unsafe {
-            check(RegCreateKeyExW(
-                CURRENT_USER,
-                wide(path).as_ptr(),
-                0,
-                ptr::null_mut(),
-                0,
-                KEY_READ_WRITE,
-                ptr::null_mut(),
-                &mut key,
-                ptr::null_mut(),
-            ))?;
-        }
-        Ok(Self(key))
-    }
-    fn read(&self, name: &str) -> io::Result<Option<(u32, Vec<u8>)>> {
-        let mut kind = 0;
-        let mut size = MAX_REGISTRY_BYTES as u32;
-        let mut bytes = vec![0; MAX_REGISTRY_BYTES];
-        let code = unsafe {
-            RegQueryValueExW(
-                self.0,
-                wide(name).as_ptr(),
-                ptr::null_mut(),
-                &mut kind,
-                bytes.as_mut_ptr(),
-                &mut size,
-            )
-        };
 
-        if code == NOT_FOUND {
-            return Ok(None);
-        }
-        check(code)?;
-        bytes.truncate(size as usize);
-        Ok(Some((kind, bytes)))
-    }
-    fn restore(&self, name: &str, value: &Option<(u32, Vec<u8>)>) -> io::Result<()> {
-        let code = unsafe {
-            match value {
-                Some((kind, bytes)) => RegSetValueExW(
-                    self.0,
-                    wide(name).as_ptr(),
-                    0,
-                    *kind,
-                    bytes.as_ptr(),
-                    bytes.len() as u32,
-                ),
-                None => RegDeleteValueW(self.0, wide(name).as_ptr()),
-            }
-        };
-
-        if code == NOT_FOUND && value.is_none() {
-            Ok(())
-        } else {
-            check(code)
-        }
-    }
-    fn set(&self, name: &str, value: &str) -> io::Result<()> {
-        let bytes = wide(value).into_iter().flat_map(u16::to_le_bytes).collect();
-        self.restore(name, &Some((REG_SZ, bytes)))
-    }
-}
 fn root() -> io::Result<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(|base| PathBuf::from(base).join("Qemu").join("GuestTools"))
         .ok_or_else(|| io::Error::other("LocalAppData is unavailable"))
 }
-fn plain_directory(path: &Path) -> io::Result<()> {
-    use std::os::windows::fs::MetadataExt;
-    const REPARSE_POINT: u32 = 0x400;
-    let metadata = fs::symlink_metadata(path)?;
 
-    if !metadata.is_dir() || metadata.file_attributes() & REPARSE_POINT != 0 {
-        return Err(io::Error::other(
-            "Refusing a redirected guest-tools directory",
-        ));
-    }
-    Ok(())
+fn plain_directory(path: &Path) -> io::Result<()> {
+    packages::plain(path, true)
 }
-fn owned_directory(path: &Path) -> io::Result<()> {
-    plain_directory(path)?;
-    if fs::read_to_string(path.join("package.owner"))? != MARKER {
-        return Err(io::Error::other("Unrecognized guest-tools directory"));
-    }
-    Ok(())
-}
+
 fn config_valid(config: &str) -> io::Result<()> {
     let mut lines = config.lines();
     let address = lines.next().unwrap_or("");
     let token = lines.next().unwrap_or("");
 
     if address.parse::<std::net::SocketAddr>().is_err()
-        || token.len() != super::wire::TOKEN_BYTES
-        || !token.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !super::wire::valid_token_id(token)
         || lines.next().is_some()
     {
         return Err(io::Error::other(
@@ -194,91 +71,364 @@ fn config_valid(config: &str) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Stop the background helper through its Win32 event target.
+/// Use the current user's owned installation path to identify the process.
+#[cfg(not(test))]
+fn close_running_helper(root: &Path, removing: bool) -> io::Result<bool> {
+    const CLOSE_TIMEOUT_MS: u32 = 15_000;
+    let retry = || {
+        io::Error::other("Guest tools or setup is already starting. Wait a moment and try again.")
+    };
+    let hwnd = window::find_window("QemuTransferWindow").ok_or_else(retry)?;
+    let pid = window::window_thread_process_id(hwnd).ok_or_else(retry)?;
+    let proc_handle = process::open_process(
+        process::PROCESS_SYNCHRONIZE | process::PROCESS_QUERY_LIMITED_INFORMATION,
+        pid,
+    )?;
+    let executable = process::query_full_image_name(&proc_handle)?;
+    let version = executable.parent().ok_or_else(retry)?;
+    if executable.file_name().and_then(|name| name.to_str()) != Some(FILES[0])
+        || version.parent() != Some(root)
+        || owned_directory(version).is_err()
+    {
+        return Err(io::Error::other(
+            "End the manually started Guest Tools process in Task Manager, then run setup again.",
+        ));
+    }
+    if !super::confirm_update(removing) {
+        return Ok(false);
+    }
+
+    if window::window_thread_process_id(hwnd) == Some(pid) {
+        let _ = window::post_message(hwnd, window::WM_CLOSE, 0, 0);
+    }
+    match process::wait_handle(&proc_handle, CLOSE_TIMEOUT_MS)? {
+        process::WaitStatus::Signaled => Ok(true),
+        process::WaitStatus::Abandoned | process::WaitStatus::TimedOut => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Guest tools are still busy. Let them finish and run setup again.",
+        )),
+    }
+}
+
 /// Stage a complete immutable version before changing either registration key.
-fn install() -> io::Result<String> {
+fn install() -> io::Result<Option<String>> {
     let source = std::env::current_exe()?.parent().unwrap().to_owned();
     install_from(&source)
 }
-fn install_from(source: &Path) -> io::Result<String> {
-    let _instance = super::windows_support::instance()?;
-    config_valid(&fs::read_to_string(source.join("transfer.conf"))?)?;
+
+fn registered_version(root: &Path, startup: &RegistryKey) -> Option<PathBuf> {
+    let value = startup.read_string(RUN_NAME)?;
+    let exe = PathBuf::from(value.strip_prefix('"')?.split_once('"')?.0);
+    let dir = exe.parent()?;
+    if dir.parent()? != root || exe.file_name()? != FILES[0] {
+        return None;
+    }
+    owned_directory(dir).ok()?;
     for file in FILES {
-        if !source.join(file).is_file() {
-            return Err(io::Error::other("Guest-tools media is incomplete"));
+        packages::plain(&dir.join(file), false).ok()?;
+    }
+    Some(dir.to_owned())
+}
+
+#[cfg(not(test))]
+fn start_helper(version: &Path) -> io::Result<()> {
+    let mut child = Command::new(version.join(FILES[0]))
+        .arg("--background")
+        .spawn()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            return Err(io::Error::other(format!(
+                "Guest Tools exited early ({status})"
+            )));
         }
+        if let Some(hwnd) = window::find_window("QemuTransferWindow") {
+            if window::window_thread_process_id(hwnd) == Some(child.id())
+                && window::window_text(hwnd).as_deref() == Some("QemuTransfersReady")
+            {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // This handle belongs to the just-launched child, never another installation.
+    child.kill()?;
+    child.wait()?;
+    Err(io::Error::other("Guest Tools startup timed out"))
+}
+
+#[cfg(not(test))]
+fn offer_cleanup(root: &Path, current: &Path, previous: &Path, source: &Path) {
+    let keep = [current, previous, source];
+    let Ok(old) = packages::candidates(root, &keep) else {
+        return;
+    };
+    if old.is_empty() {
+        return;
+    }
+    let count = old.len();
+    let question = format!("Guest Tools {VERSION} started. Permanently remove {count} older package(s)?\n\nThe current and previous versions, downloads and unrecognized folders will be kept. Cancel keeps all versions.");
+    if super::message_box(&question, window::MB_OKCANCEL | window::MB_ICONINFORMATION)
+        != window::IDOK
+    {
+        return;
+    }
+    let failures = old
+        .iter()
+        .filter(|p| packages::remove_package(root, p, &keep).is_err())
+        .count();
+    if failures > 0 {
+        super::message_box(&format!("Could not fully remove {failures} package(s). Close any programs using them and retry setup."), window::MB_ICONERROR);
+    }
+}
+
+fn install_from(source: &Path) -> io::Result<Option<String>> {
+    let _setup = process::setup_instance()?;
+    for file in &FILES[..2] {
+        packages::plain(&source.join(file), false)?;
     }
     let root = root()?;
     fs::create_dir_all(&root)?;
     plain_directory(root.parent().unwrap())?;
     plain_directory(&root)?;
+    let startup = RegistryKey::open_or_create_hkcu(RUN_KEY)?;
+    let uninstall = RegistryKey::open_or_create_hkcu(UNINSTALL_KEY)?;
+    let previous = registered_version(&root, &startup);
+    if let Some(have) = uninstall.read_string("DisplayVersion") {
+        if previous.is_some()
+            && compare_versions(&have, VERSION) == Some(std::cmp::Ordering::Greater)
+        {
+            return Err(io::Error::other(format!(
+                "Guest Tools {have} is newer than {VERSION}. Use newer setup media."
+            )));
+        }
+    }
+    // Standalone updates can reuse the installed VM configuration in place.
+    // Never copy it back to distribution media or to the clipboard.
+    let mut config = source.join("transfer.conf");
+    if !config.try_exists()? {
+        config = previous
+            .as_ref()
+            .ok_or_else(|| {
+                io::Error::other(
+            "First installation requires transfer.conf from the attached Guest Tools drive."
+        )
+            })?
+            .join("transfer.conf");
+    }
+    packages::plain(&config, false)?;
+    config_valid(&fs::read_to_string(&config)?)?;
+    let old_startup = startup.read_raw(RUN_NAME)?;
+    let old_uninstall = UNINSTALL_VALUES
+        .iter()
+        .map(|name| uninstall.read_raw(name))
+        .collect::<io::Result<Vec<_>>>()?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_nanos();
     let version = root.join(format!("{VERSION}-{stamp}"));
     fs::create_dir(&version)?;
-    fs::write(version.join("package.owner"), MARKER)?;
+    let mut staged = Vec::new();
     let result = (|| {
         for file in FILES {
-            fs::copy(source.join(file), version.join(file))?;
+            let input = if file == "transfer.conf" {
+                config.clone()
+            } else {
+                source.join(file)
+            };
+            let output = version.join(file);
+            staged.push(output.clone());
+            fs::copy(input, output)?;
         }
-        let startup = Registry::open(RUN_KEY)?;
-        let uninstall = Registry::open(UNINSTALL_KEY)?;
-        let old_startup = startup.read(RUN_NAME)?;
-        let old_uninstall = UNINSTALL_VALUES
-            .iter()
-            .map(|name| uninstall.read(name))
-            .collect::<io::Result<Vec<_>>>()?;
-        let registration = (|| {
-            uninstall.set("DisplayName", "Qemu Guest Tools")?;
-            uninstall.set("DisplayVersion", VERSION)?;
-            uninstall.set("InstallLocation", &root.to_string_lossy())?;
-            uninstall.set(
-                "UninstallString",
-                &format!(
-                    "\"{}\" --uninstall",
-                    version.join("QemuGuestSetup.exe").display()
-                ),
-            )?;
-            startup.set(
-                RUN_NAME,
-                &format!(
-                    "\"{}\" --background",
-                    version.join("QemuTransfers.exe").display()
-                ),
-            )
-        })();
-
-        if let Err(error) = registration {
-            let mut rollback_failed = startup.restore(RUN_NAME, &old_startup).is_err();
-
-            for (name, old) in UNINSTALL_VALUES.iter().zip(old_uninstall) {
-                rollback_failed |= uninstall.restore(name, &old).is_err();
+        config_valid(&fs::read_to_string(version.join("transfer.conf"))?)?;
+        fs::write(version.join("package.owner"), MARKER)?;
+        let instance = match process::instance() {
+            #[cfg(not(test))]
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !close_running_helper(&root, false)? {
+                    return Ok(false);
+                }
+                process::instance()?
             }
-            if rollback_failed {
+            result => result?,
+        };
+        let registration = (|| -> io::Result<()> {
+            uninstall.set_string("DisplayName", "Qemu Guest Tools")?;
+            uninstall.set_string("DisplayVersion", VERSION)?;
+            uninstall.set_string("InstallLocation", &root.to_string_lossy())?;
+            uninstall.set_string(
+                "UninstallString",
+                &format!("\"{}\" --uninstall", version.join(FILES[1]).display()),
+            )?;
+            startup.set_string(
+                RUN_NAME,
+                &format!("\"{}\" --background", version.join(FILES[0]).display()),
+            )?;
+            drop(instance);
+            #[cfg(not(test))]
+            start_helper(&version)?;
+            Ok(())
+        })();
+        if let Err(error) = registration {
+            let mut failed = startup.restore(RUN_NAME, &old_startup).is_err();
+            for (name, value) in UNINSTALL_VALUES.iter().zip(old_uninstall.iter()) {
+                failed |= uninstall.restore(name, value).is_err();
+            }
+            if failed {
+                staged.clear();
                 return Err(io::Error::other(format!(
-                    "Registration failed ({error}); repair is required."
+                    "{error}. Could not restore registration. Run setup again."
                 )));
+            }
+            #[cfg(not(test))]
+            if let Some(old) = &previous {
+                if Command::new(old.join(FILES[0]))
+                    .arg("--background")
+                    .spawn()
+                    .is_err()
+                {
+                    return Err(io::Error::other(format!(
+                        "{error}. Previous startup restored. Sign in again to restart Guest Tools."
+                    )));
+                }
             }
             return Err(error);
         }
-        Ok(())
+        Ok(true)
     })();
-
-    if let Err(error) = result {
-        // Retain staged binaries on failure: a failed registry rollback may refer to them.
-        return Err(error);
+    if !matches!(result, Ok(true)) && !staged.is_empty() {
+        for path in staged {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_file(version.join("package.owner"));
+        let _ = fs::remove_dir(&version);
     }
-    drop(_instance);
+    if !result? {
+        return Ok(None);
+    }
     #[cfg(not(test))]
-    if let Err(error) = Command::new(version.join("QemuTransfers.exe"))
-        .arg("--background")
-        .spawn()
-    {
-        return Ok(format!("Installed guest tools and startup registration, but could not start the helper: {error}. Sign in again to retry."));
+    if let Some(old) = &previous {
+        offer_cleanup(&root, &version, old, source);
     }
-    Ok("Guest tools installed for your Windows account. They start now and at your next sign-in. Application sharing remains off until you enable it.".into())
+    #[cfg(not(test))]
+    if let Some(outcome) = launch_graphics_setup(source) {
+        return Ok(outcome);
+    }
+    Ok(Some(format!("Guest Tools {VERSION} installed for your Windows account. Transfers run in the background now and after sign-in.")))
 }
+
+fn parse_dotted_version(text: &str) -> Option<Vec<u64>> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed
+        .split('.')
+        .map(|part| part.trim().parse::<u64>().ok())
+        .collect()
+}
+
+fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    let a = parse_dotted_version(left)?;
+    let b = parse_dotted_version(right)?;
+    let len = a.len().max(b.len());
+    for i in 0..len {
+        let av = a.get(i).copied().unwrap_or(0);
+        let bv = b.get(i).copied().unwrap_or(0);
+        match av.cmp(&bv) {
+            std::cmp::Ordering::Equal => continue,
+            other => return Some(other),
+        }
+    }
+    Some(std::cmp::Ordering::Equal)
+}
+
+fn version_at_least(installed: &str, expected: &str) -> bool {
+    match compare_versions(installed, expected) {
+        Some(order) => order != std::cmp::Ordering::Less,
+        None => installed.trim() == expected.trim(),
+    }
+}
+
+#[cfg(not(test))]
+fn installed_graphics_version() -> Option<String> {
+    let mut best: Option<String> = None;
+    let mut consider = |candidate: String| {
+        let candidate = candidate.trim().to_owned();
+        if candidate.is_empty() {
+            return;
+        }
+        let replace = match &best {
+            None => true,
+            Some(current) => {
+                compare_versions(&candidate, current) == Some(std::cmp::Ordering::Greater)
+            }
+        };
+        if replace {
+            best = Some(candidate);
+        }
+    };
+    if let Some(ver) = RegistryKey::open_read_hklm(GRAPHICS_UNINSTALL_KEY)
+        .and_then(|key| key.read_string("DisplayVersion"))
+    {
+        consider(ver);
+    }
+    for index in 0..32u32 {
+        let subkey = format!("{DISPLAY_CLASS_KEY}\\{index:04}");
+        let Some(key) = RegistryKey::open_read_hklm(&subkey) else {
+            continue;
+        };
+        let is_lightning = key
+            .read_string("MatchingDeviceId")
+            .is_some_and(|id| id.to_ascii_lowercase().contains(LIGHTNING_PCI_ID))
+            || key
+                .read_string("DriverDesc")
+                .is_some_and(|desc| desc.to_ascii_lowercase().contains("qemu lightning"));
+        if is_lightning {
+            if let Some(ver) = key.read_string("DriverVersion") {
+                consider(ver);
+            }
+        }
+    }
+    best
+}
+
+#[cfg(not(test))]
+fn launch_graphics_setup(source: &Path) -> Option<Option<String>> {
+    let installer = source.join(GRAPHICS_SETUP);
+    if !installer.is_file() {
+        return None;
+    }
+    let expected = fs::read_to_string(source.join(GRAPHICS_VERSION_FILE))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let installed = installed_graphics_version();
+    if let (Some(want), Some(have)) = (&expected, &installed) {
+        if version_at_least(have, want) {
+            return Some(Some(format!(
+                "Guest tools installed and running.\n\nQemu-Lightning Graphics Driver {have} is already installed."
+            )));
+        }
+    }
+    if shell::shell_execute(
+        Hwnd::NULL,
+        "runas",
+        &installer.to_string_lossy(),
+        Some(&source.to_string_lossy()),
+        window::SW_SHOWNORMAL,
+    ) {
+        Some(None)
+    } else {
+        Some(Some(
+            "Guest tools installed and running.\n\nGraphics driver setup was canceled. Run QemuGraphicsSetup.exe from the QEMU_TRANSFERS drive later to install or update the graphics driver.".into(),
+        ))
+    }
+}
+
 fn remove_file_if_present(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -286,13 +436,14 @@ fn remove_file_if_present(path: &Path) -> io::Result<()> {
         Err(error) => Err(error),
     }
 }
+
 fn remove_files_keeping(running_setup: Option<&Path>) -> io::Result<String> {
-    let _instance = super::windows_support::instance()?;
+    let _instance = process::instance()?;
     let root = root()?;
     plain_directory(root.parent().unwrap())?;
     plain_directory(&root)?;
-    let startup = Registry::open(RUN_KEY)?;
-    let uninstall = Registry::open(UNINSTALL_KEY)?;
+    let startup = RegistryKey::open_or_create_hkcu(RUN_KEY)?;
+    let uninstall = RegistryKey::open_or_create_hkcu(UNINSTALL_KEY)?;
     // Delete only our values; never clear the shared Windows startup key.
     startup.restore(RUN_NAME, &None)?;
     for entry in fs::read_dir(&root)? {
@@ -317,10 +468,12 @@ fn remove_files_keeping(running_setup: Option<&Path>) -> io::Result<String> {
     let _ = fs::remove_dir(root);
     Ok("Guest tools and startup registration removed. Received files have been kept.".into())
 }
+
 #[cfg(test)]
 fn remove_files() -> io::Result<String> {
     remove_files_keeping(None)
 }
+
 /// Remove guest tools and registration in place without copying an executable into Temp.
 fn uninstall() -> io::Result<Option<String>> {
     let root = root()?;
@@ -331,12 +484,24 @@ fn uninstall() -> io::Result<Option<String>> {
             "Run the installed guest-tools uninstaller",
         ));
     }
+    let _setup = process::setup_instance()?;
+    #[cfg(not(test))]
+    match process::instance() {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if !close_running_helper(&root, true)? {
+                return Ok(None);
+            }
+        }
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
     remove_files_keeping(Some(&exe)).map(Some)
 }
+
 pub fn dispatch(argument: Option<&str>) -> io::Result<Option<String>> {
     match argument {
         Some("--uninstall") => uninstall(),
-        None | Some("--install") => install().map(Some),
+        None | Some("--install") => install(),
         _ => Err(io::Error::other("Unknown setup option")),
     }
 }
@@ -344,6 +509,15 @@ pub fn dispatch(argument: Option<&str>) -> io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphics_version_comparison_avoids_downgrades() {
+        assert!(version_at_least("0.1.0.930", "0.1.0.928"));
+        assert!(version_at_least("0.1.0.928", "0.1.0.928"));
+        assert!(!version_at_least("0.1.0.924", "0.1.0.928"));
+        assert!(version_at_least("0.2", "0.1.9.999"));
+    }
+
     #[test]
     fn per_user_install_update_and_uninstall_keep_downloads() {
         let previous = std::env::var_os("LOCALAPPDATA");
@@ -364,20 +538,21 @@ mod tests {
         let downloads = fixture.join("received-user-file.txt");
         fs::write(&downloads, "preserve me").unwrap();
         install_from(&source).unwrap();
-        let startup = Registry::open(RUN_KEY).unwrap();
-        let first = startup.read(RUN_NAME).unwrap();
+        let startup = RegistryKey::open_or_create_hkcu(RUN_KEY).unwrap();
+        let first = startup.read_raw(RUN_NAME).unwrap();
         assert!(first.is_some());
+        fs::remove_file(source.join("transfer.conf")).unwrap();
         install_from(&source).unwrap();
-        let updated = startup.read(RUN_NAME).unwrap();
+        let updated = startup.read_raw(RUN_NAME).unwrap();
         assert_ne!(first, updated);
         fs::write(source.join("transfer.conf"), "bad configuration").unwrap();
         assert!(install_from(&source).is_err());
-        assert_eq!(updated, startup.read(RUN_NAME).unwrap());
-        let instance = super::super::windows_support::instance().unwrap();
+        assert_eq!(updated, startup.read_raw(RUN_NAME).unwrap());
+        let instance = process::instance().unwrap();
         assert!(remove_files().is_err());
         drop(instance);
         remove_files().unwrap();
-        assert!(startup.read(RUN_NAME).unwrap().is_none());
+        assert!(startup.read_raw(RUN_NAME).unwrap().is_none());
         assert!(!root().unwrap().exists());
         assert_eq!(fs::read_to_string(downloads).unwrap(), "preserve me");
         if let Some(previous) = previous {

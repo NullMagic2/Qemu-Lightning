@@ -164,6 +164,10 @@ bool gd_wayland_pointer_grab(VirtualConsole *vc)
         return false;
     }
 
+    if (p->confined || p->locked || p->relative) {
+        gd_wayland_pointer_ungrab(p);
+    }
+
     if (absolute) {
         p->confined = zwp_pointer_constraints_v1_confine_pointer(
             p->constraints, surface, pointer, region,

@@ -277,6 +277,7 @@ void QlgMiniportRegistration(DRIVER_INITIALIZATION_DATA *table)
     table->DxgkDdiGetStandardAllocationDriverData = QlgMiniportStandardAllocation;
     table->DxgkDdiGetNodeMetadata = QlgMiniportNodeMetadata;
     table->DxgkDdiCalibrateGpuClock = QlgMiniportCalibrateGpuClock;
+    table->DxgkDdiFormatHistoryBuffer = QlgMiniportFormatHistoryBuffer;
     table->DxgkDdiCollectDbgInfo = QlgMiniportDebug;
     table->DxgkDdiQueryDependentEngineGroup = QlgMiniportDependentEngines;
     table->DxgkDdiQueryEngineStatus = QlgMiniportEngineStatus;

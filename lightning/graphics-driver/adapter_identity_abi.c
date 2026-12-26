@@ -5,6 +5,8 @@
  * and diagnostic dependencies stubbed. Never loads a driver or opens a GPU.
  */
 #include "miniport.h"
+#define QLG_DEFINE_QUERY_BRIDGE
+#include "miniport_wdk_bridge.h"
 __declspec(dllimport) __declspec(noreturn) void WINAPI ExitProcess(UINT);
 #define CHECK(condition) do { if (!(condition)) ExitProcess(__LINE__); } while (0)
 enum { FIXTURE_POISON = 0xa5, FIXTURE_LUID_LOW = 0x56781234, FIXTURE_LUID_HIGH = -9 };

@@ -36,6 +36,8 @@ The cursor alpha probe additionally established that Windows converts CreateIcon
 
 Builds and cleanup share a lock and use the sibling Binaries directory. VM data stays separate. Preserve the existing bounded transport, interrupt completion, resource ownership, safe shutdown and copy-only guest transfers while completing graphics support. Bulk transfers use the existing authenticated TCP bridge over the guest network, with the diagnostic serial channel limited to commands and small reports. The Windows helper exposes explicit --send and --receive-once operations with exclusive report creation, exact byte counts, bounded 256 KiB streaming on Windows while retaining the standard host copy implementation and an 8 GiB per-file limit; the host inbox keeps its existing 8 GiB aggregate quota. Receive operations coordinate upgraded helpers across Windows sessions and refuse a competing legacy helper for explicit downloads. The GUI/setup singleton remains per-session, and sending may run beside it. Files are copied into staged inboxes and only complete transfers are published. These changes add no graphics implementation credit. The user-requested C++17 OpenGL component reuses upstream Mesa WGL/Zink and the existing native Venus transport. Its AMD64 Windows acceptance creates a real GL 4.6 compatibility context reporting QEMU Lightning Venus on the RX 7900 XTX and passes 32 consecutive 1920x1080 offscreen frames with display lists, depth, exact pixel readback and normal exit. Its isolated dependency build reuses Lightning's existing Zink lost-wakeup patch without changing the source cache. Explicit module unload deadlocks in Mesa worker cleanup under the Windows loader lock, so the acceptance pins its verified DLL for process lifetime while retiring contexts and windows normally. Windowed runs require an interactive window station: an independent service-desktop GDI probe returns ERROR_ACCESS_DENIED on all three StretchBlt attempts. Windows system ICD registration and a reboot were tested, but the actual wglgears64 application still did not produce an accepted accelerated run. The ReactOS-first i386 dependency builds now include NT5-compatible Mesa WGL/Zink, Vulkan loader and Venus adapters, with import audits against the actual release DLL exports. The WGL frontend loads in the32-bit guest. Current canonical QEMU11.1.2 and the matching host renderer were rebuilt in place; that executable boots the guest with the normal Lightning64-bit BAR after a ReactOS PCI probing fix. A native C++ NT5 PnP transport installs and completes real OPEN/GET_CAPS/CLOSE DMA exchange with the host renderer. Per-process render sessions/mappings and renderer exchange are implemented. Actual ReactOS i386 Vulkan enumeration observes RADV NAVI31, and three full-HD WGL frames pass GPU-rendered depth/display-list and window-pixel checks through clipped external-image composition with clean context/window teardown. The unchanged original gears process loads the app-local Mesa/Venus modules and reports the same hardware renderer, but first-frame publication remains blocked in NT5 condition waits. A bounded C++ event-backed condition adapter passes 91 real Win32 fixture checks under GCC13 i386 and AMD64/Wine, including forced pre-wait notification, timeout races, lock reacquisition and capacity. Private runtime wiring and the actual gears rerun remain in progress; no original-gears FPS or smooth GDI claim follows from these results. These tests do not establish full OpenGL conformance, a gears performance result or physical Navi31 driver support. The NT5 WGL adapter now retains ordinary offscreen attachments for empty clients and recreates presentation resources on transitions; six GPU readback transitions and restored visible-window pixels pass. Loader-callout contexts use native RtlIsThreadWithinLoaderCallout admission to avoid joining fresh workers under the loader lock; normal caller threading remains enabled. The original 3DMark2001 SE installer completes texture conversion and reaches its main window with these fixes. Zink buffer-storage replacement now copies only interval bounds, retaining each resource's independent native range mutex. The Venus host retires completed fences before enforcing its unchanged in-flight quota, including clients that observe mapped counters without explicit sync reads. A standalone native WGL buffer-streaming acceptance performs 16,384 updates with exact GPU pixels and clean context destruction; 24 host service tests pass. The original 3DMark2001 SE 330 completes its normal 17-test selection at 1024x768, 32-bit color and pure hardware T&L with 11,332 points. A passive trace records 17 distinct render windows and no new heap, device-loss or focus error during that run. The earlier focus-loss abort was not reproduced with a headless one-shot test trigger; its original cause remains unconfirmed, and production code does not force foreground focus. The final standalone buffer acceptance also passes while the completed benchmark remains open, using a bounded two-minute deadline for loaded VMs.
 
+Since 25 December 2026 the manager is a HexTk program without GTK 3 or GTK-VNC. It uses plain HexTk widgets, follows the Hexface theme when that desktop is running, and shows the guest inside its own window: through the Lightning viewer socket when the installed QEMU has the `lightning` display, otherwise through its own VNC client. The window's GPU draws the viewer's plain-row DMA buffers without a copy; `dmabuf.rs` copies frames only when that is not possible. On Wayland and composited X11 the window's corners are transparent; on X11 without a compositor `corners.rs` cuts the window outline. The build uses an absolute path to the local HexTk tree. The entries below that mention a GTK manager describe earlier releases. QEMU's own GTK display backend is separate and unchanged.
+
 The local GTK manager now selects the native GTK OpenGL console and Lightning GPU scanout when the complete Venus bundle is available. Process identity records preserve the actual launched display mode, and the manager routes native console replies without attempting a VNC connection. Native keyboard/audio/fullscreen controls live in the QEMU window; select its lightning-pci tab for the Windows desktop after firmware boot. Guest shutdown remains available inside Windows or in the manager; closing the native display cannot abruptly terminate QEMU. The --embedded-display option and headless SSH agent retain the existing VNC compatibility route. The published manager passes 30 regular checks and an existing real KVM lifecycle check. The registered Windows 11 VM boots with GTK GL and gpu-scanout enabled; observed GPU frames are nonzero, invalid frames and the last GPU error are zero. This changes host presentation and does not establish native D3D12 runtime acceptance or a measured frame-rate gain. Local accelerated launches now explicitly disable hover capture and request grab-on-focus. GTK checks active toplevel, drawing-area and real X11 focus before capture; native XI2 focus loss releases the keyboard, and Ctrl+Alt+G release lasts until real refocus or a guest click. Failed GDK seat grabs do not claim keyboard/pointer ownership. Four repeated capture/release/refocus cycles pass with ordinary GTK and GTK OpenGL, including unfocused hover and explicit release; all30 regular manager checks pass. The current observed Windows display-idle state also wakes from a single Shift tap with GPU frames and a new primary, without a VM reset. The user-confirmed desktop freeze after leaving Casual Games remains unresolved; scanout activity and an idle-display wake do not prove UI responsiveness. These host changes add no native D3D12 implementation credit. Driver-mode confirmation now runs asynchronously after the switch signal returns. Cancellation and window close restore the saved value, while acceptance revalidates the selected stopped VM before submitting a change. The cancellation/repeat/close/accept GTK regression with a live main-loop heartbeat,31 normal manager checks and an isolated full-window smoke test pass.
 
 The registered Windows11 VM now enables single_lightning_display only for native accelerated presentation. This removes the VGA device and leaves exactly one PCI display and one lightning-pci tab, with actual GTK OpenGL and GPU scanout. Compatibility and installation mode retain VGA; the Acceleration form exposes One accelerated display with its guest-driver prerequisite. A live launch renders the Windows lock screen and, after host click-to-focus and Space, the password sign-in screen. The earlier VGA plus Lightning extended layout explains the wrong-head desktop/input observations. The clean Microsoft Jewel retest used VGA only, so accelerated Jewel/game-exit validation remains outstanding and no Jewel crash is confirmed. All30 regular manager checks pass; these host topology/input observations add no native D3D12 progress or performance claim.
@@ -54,7 +56,7 @@ The overall goal is to develop a driver that implements **GPU paravirtualization
 6. Deliver matching host/guest packages and normal-mode Windows installation through the applicable Microsoft signing process. A local development certificate does not satisfy that production requirement. Validate actual Windows loading, native D3D/DWM execution, resolution changes and frame pacing; count implementation progress separately from tests.
 7. Provide AMD64 and WOW64 OpenGL through WGL -> Mesa Zink -> existing Venus ICD -> Lightning PCI -> isolated host Vulkan execution. Keep the exact Vulkan manifest and matching native loader beside the application. Build the separate C++ component with CMake at lightning/opengl; its optional QL_BUILD_MESA_OPENGL target requires an explicitly supplied pinned Mesa checkout, Meson and Ninja, and never downloads dependencies implicitly. QL_MESA_DEMOS_SOURCE_ROOT builds the unmodified upstream Mesa demos gears source as C++17. The source pin is ed458ffac6f410e6f03e54d17f47e8aeb55fe3a1; only Zink is built, with no software rasterizer. The opt-in QL_REACTOS_I386 build uses the exact supplied NT5 system DLL exports, kernel32_vista synchronization imports and C++ CRT adapters. Its dependency builds and import audits pass; native transport session and GPU-memory lifetime integration must pass in ReactOS before rendering is claimed. The checked C++ missing-DXGI factory fallback replaces an unavailable optional function pointer at the pinned loader boundary. Real ReactOS i386 vkCreateInstance now succeeds and loads the native Venus DLL; adapter enumeration awaits the missing LightningNT5 display-filter registration. This is startup evidence, not GPU rendering.
 
-The native Windows OpenGL distribution has separate amd64 and x86 directories. Each contains QemuLightningOpenGL.dll, application-local opengl32.dll, matching QemuLightningVulkan.dll and manifest, vulkan-1.dll, the private QemuLightningVulkanLoader.dll alias and C++ tools. QL_WINDOWS_ARCH explicitly chooses the Windows target; QL_NATIVE_VULKAN_DIRECTORY supplies the matching flat native stack. From the matching directory, QemuLightningOpenGLInstall.exe --install APPLICATION_DIRECTORY copies eight owned runtime files only after validating every PE architecture, and --uninstall requires exact package hashes before removing any files. --register-icd ABSOLUTE_PROTECTED_ICD_DLL optionally registers that architecture under the sole present Lightning adapter; --unregister-icd restores its own original values and types. AMD64 and WOW64 registration use independent durable backups and preserve the other architecture. Registration requires an AMD64 Windows guest and protected Program Files paths; no system OpenGL loader is replaced and adapter restart/reboot is a separate action. Native paired deployment and exact registration rollback pass. Use QemuLightningOpenGLGpuPresentAcceptance.exe --lifecycle or --1080p --frames 16 --vsync 1 in the signed-in session for bounded native GPU presentation checks. Full conformance, explicit module unload/reset recovery and MSVC 2022 qualification remain pending.
+The native Windows OpenGL distribution has separate amd64 and x86 directories. Each contains QemuLightningOpenGL.dll, application-local opengl32.dll, matching QemuLightningVulkan.dll and manifest, vulkan-1.dll, the private QemuLightningVulkanLoader.dll alias and pure-Rust tools from the `lightning-opengl` Cargo crate (reusing `lightning_protocol::sha256` and `lightning_contracts::transport`, replacing `CMakeLists.txt`, all standalone C++ tools/tests, the `objdump` import-audit script, and the Windows/ReactOS policy implementations; platform-specific Mesa patches and minimal Mesa-internal C/C++ shims are separated cleanly under `lightning/opengl/shared/`, `lightning/opengl/windows/`, and `lightning/opengl/reactos/`). QL_WINDOWS_ARCH explicitly chooses the Windows target; QL_NATIVE_VULKAN_DIRECTORY supplies the matching flat native stack. From the matching directory, QemuLightningOpenGLInstall.exe --install APPLICATION_DIRECTORY copies eight owned runtime files only after validating every PE architecture, and --uninstall requires exact package hashes before removing any files. --register-icd ABSOLUTE_PROTECTED_ICD_DLL optionally registers that architecture under the sole present Lightning adapter; --unregister-icd restores its own original values and types. AMD64 and WOW64 registration use independent durable backups and preserve the other architecture. Registration requires an AMD64 Windows guest and protected Program Files paths; no system OpenGL loader is replaced and adapter restart/reboot is a separate action. Native paired deployment and exact registration rollback pass. Use QemuLightningOpenGLGpuPresentAcceptance.exe --lifecycle or --1080p --frames 16 --vsync 1 in the signed-in session for bounded native GPU presentation checks. Full conformance, explicit module unload/reset recovery and MSVC 2022 qualification remain pending.
 
 Native validation now establishes driver loading, shared-resource creation, display-mode selection and first desktop output. Candidate 39 accepts DMA-free MMIO flip notifications instead of returning STATUS_INVALID_PARAMETER. The subsequent stall exposed SetVidPnSourceAddress taking a DISPATCH_LEVEL lock while Windows held the interrupt lock at DIRQL. Candidate 40 moves address updates and vertical-blank latching into the interrupt synchronization domain. The WDK ABI fixture covers passive mode changes and already-synchronized flips, and candidate 40 completed 600 native Present calls without that deadlock. Candidate 41 carries cached versus write-combined mapping attributes from virglrenderer through MAP_BLOB to the Windows MDL mapping instead of treating every coherent allocation as write-back memory. Native ABI checks cover both cache modes; local/shared pattern readback, 128 larger upload frames (67,174,272 pixels), and the 64-frame dynamic vertex-buffer regression pass. Candidate 42 captures newly published primary updates once while retaining periodic vertical-blank notifications. Its native motion capture found no torn patterns in 52 observed frames, but user-reported corruption and Edge GPU-process failures remained.
 
@@ -208,7 +210,7 @@ The 17 November 2026 F1 multipass continuation keeps immutable SYSTEM snapshots 
 
 The 17 November 2026 F1 paging update indexes retained writable SYSTEM paging mappings before ticket publication. The bounded immutable upload lookup can find an earlier implicit writer larger than the snapshot and chooses the last destination page when several pages alias one PFN. The worker executes those destination pages in ascending order. The index belongs to the write mapping and survives for the same lifetime. WDDM 2.2 monitored-fence jobs reserve adapter paging admission before mapping and keep it through failure cleanup, cancellation or retirement. A reset cannot restart the adapter while a pending fence still owns its reservation. Fragmented and multipass transfers, remaining allocation-backed and signal aliases, and progress when separate DMA packets exhaust the shared metadata pool remain open.
 
-Qemu-Lightning can share plain Unicode text in both directions between the local accelerated GTK window and a signed-in Windows guest. Enable **Share text clipboard** in the VM’s Acceleration settings and use shared NAT with the current Windows guest tools. The option is off by default and is applied at VM start. The helper uses the existing authenticated, per-VM transfer channel. Session and ownership revisions prevent stale exchanges from replacing a newer clipboard. Text is limited to 256 KiB of UTF-8; clipboard text is not stored on disk. Images and file moves remain outside this clipboard path.
+Qemu-Lightning can share plain Unicode text in both directions between the local accelerated GTK window and a signed-in Windows guest. With shared NAT and the current Windows guest tools installed, the background helper synchronizes copied text and clear operations after sign-in. **Share text clipboard** in the VM’s Acceleration settings defaults on and takes effect at VM start. Existing explicit preferences are preserved. The helper uses the existing authenticated, per-VM transfer channel. Session and ownership revisions prevent stale exchanges from replacing a newer clipboard. Text is limited to 256 KiB of UTF-8; clipboard text is not stored on disk. Images and file moves remain outside this clipboard path.
 
 The 17 November 2026 D5 queue continuation lets up to eight same-process windows on a selected adapter own separate Win32 swapchains. A queued target holds its exact native DIRECT queue until retirement. A native frame reserves the head after earlier submissions and monitored-fence operations finish. That reservation and its image reference survive busy retries. The guest GPU test displays independent render-target colors through two window swapchains, resizes one, retires it, and presents through the other. The shared physical Vulkan queue still admits one in-flight presentation at a time. Public runtime integration remains open.
 
@@ -284,7 +286,7 @@ Qemu-Lightning-source/ -- Lightning-owned code and direct integration
 |       `-- misc/ -- Shared Lightning C device and memory contracts.
 |           |-- lightning-memory.h -- Generated C memory/scanout constants shared with Rust.
 |           |-- lightning-display.h -- Shared bounded CPU damage, epoch and publication protocol.
-|           |-- lightning-display-host.h -- C ABI for owned C++ staging and exact cursor policy.
+|           |-- lightning-display-host.h -- C ABI for owned Rust staging and exact cursor policy.
 |           `-- lightning-venus.h -- Own the native Vulkan DMA mailbox and real exported-FD aperture.
 |-- lightning/ -- Our guest/host graphics, manager and transfer implementation.
 |   |-- core/ -- Shared contracts and scalar scanout validation.
@@ -293,22 +295,9 @@ Qemu-Lightning-source/ -- Lightning-owned code and direct integration
 |   |   |   |-- memory_contract.rs -- Own the guest-visible video-memory BAR layout and PCI identity.
 |   |   |   `-- scanout_contract.rs -- Define one bounded XRGB8888 display plane in existing BAR4 memory and the BAR0 cursor plane.
 |   |   `-- scanout_library.rs -- Export the scanout validator and cursor shape converter to QEMU's C device adapter.
-|   |-- display/ -- C++17 partial-update staging and paced console publication.
-|   |   |-- present.cpp -- Checked descriptors/pixel copies, coalesced prefix ownership and cursor policy.
-|   |   |-- present_tests.cpp -- CPU-only failure, damage, destination, sequence, cadence and cursor checks.
-|   |   |-- gdi_protocol.hpp/.cpp -- Shared bounded GDI commands, transfer leases, ordered fences and CAP_SURFACES ledger.
-|   |   |-- gdi_controller.cpp -- Owned command snapshots, completed damage and immutable snapshot receipts.
-|   |   |-- gdi_damage.hpp -- Exact disjoint damage, rotating-image deficits and cheapest-free-slot chooser.
-|   |   |-- gdi_gpu.cpp -- Existing-context GPU fill/copy/upload/blend, off-screen surfaces and regional publication blits.
-|   |   |-- gpu_state.hpp -- Reused bounded GL-state ownership and initialization error boundary.
-|   |   |-- cursor_policy.hpp -- Shared exact-shape, clipping and scaled-overlay geometry.
-|   |   |-- cursor_gpu.cpp -- Context-owned cursor texture, receipts and actual draw retirement.
-|   |   |-- gl_area_bridge.cpp -- EGLImage siblings and producer-group retirement across GTK toplevels.
-|   |   |-- gdi_publication.cpp -- Immutable image pool, cumulative damage and consumer-fence retirement.
-|   |   |-- gdi_runtime.cpp -- Actual completion, bounded pool ownership and paced console publication.
-|   |   |-- gdi_test_backend.hpp -- Shared deterministic backend fixture.
-|   |   |-- gdi_presentation_bench.cpp, gdi_submit_bench.cpp -- Host-only publication and snapshot cost benchmarks.
-|   |   `-- gdi_*_tests.cpp -- Protocol, damage/history, controller, runtime, opt-in GPU and sandboxed software-EGL checks.
+|   |-- display/ -- Pure-Rust `lightning-display` crate (CPU damage, cursor plane, receipts, GTK damage, and GDI GPU offload), linked via `liblightning-qemu.a`.
+|   |   |-- Cargo.toml, build.rs -- Workspace crate definition and optional `opengl` (`libepoxy`) link wiring.
+|   |   `-- src/ -- Pure-Rust implementation and unit tests (`types`, `cadence`, `cursor_policy`, `present`, `receipts`, `gtk_damage`, `gdi_protocol`, `gdi_damage`, `gdi_controller`, `gdi_runtime`, `gl`, `gdi_gpu`, `gdi_publication`, `cursor_gpu`, `gl_area_bridge`, `tests`).
 |   |-- reactos/ -- ReactOS VM compatibility presets.
 |   |   `-- network.cfg -- Bundled RTL8139 Ethernet with DHCP/DNS over QEMU user NAT.
 |   |-- opengl/ -- C++17 Mesa WGL/Zink integration; paired AMD64/x86 Windows profiles and separate opt-in NT5 builds.
@@ -356,175 +345,17 @@ Qemu-Lightning-source/ -- Lightning-owned code and direct integration
 |   |   |-- windows-icd-adapter.cmake -- Attach the native Windows WGL bootstrap and lifecycle profile.
 |   |   |-- runtime_tests.cpp -- Verify shared argument quoting and trusted-basename boundaries.
 |   |   `-- package.json -- Identify sources, architecture, dependencies and validation limits.
-|   |-- direct3d-bridge/ -- Application-local DXVK packaging; not a native Direct3D UMD.
-|   |   |-- build_fixture.rs -- Build the native Direct3D bridge acceptance fixture with official headers.
-|   |   |-- generate_requirements.rs -- Extract the pinned DXVK device requirements for the native probe.
-|   |   |-- native_smoke.cpp -- Validate a selected adapter through ordinary DXGI and Direct3D 11 APIs.
-|   |   |-- package_runtime.rs -- Package exact DXVK binaries, matching sources, notices and native fixture.
-|   |   |-- stage_dxvk.rs -- Stage a pinned native Windows Direct3D-to-Vulkan application prototype.
-|   |   |-- legacy_launcher.rs -- Launch explicit PE32 applications with opt-in child-only XP compatibility and console/GUI variants.
-|   |   |-- legacy_d3d8_acceptance.cpp -- Check real native D3D8 HAL rendering, pixels and presentation.
-|   |   |-- package_legacy_runtime.rs -- Audit pinned x86 D3D8/D3D9 runtime, optional validated GUI launcher and notices.
-|   |   |-- Install-Legacy3D.ps1 -- Install scoped WOW64 adapter registration with hash verification and rollback.
-|   |   `-- vulkan_probe.h -- Gate the native application bridge on genuine pinned Vulkan features.
-|   |-- direct3d12-umd/ -- Private Windows adapter, selected Vulkan device/timeline ownership; native D3D12 devices unadvertised.
-|   |   |-- adapter.rs -- Bounded adapter identities, synchronized lazy backend states and close ownership in Rust.
-|   |   |-- adapter_abi.c -- Official WDK OpenAdapter12 entry and truthful unsupported-device callbacks.
-|   |   |-- adapter_abi_fixture.c -- Load the actual DLL and check the native adapter ABI and lifetime failures.
-|   |   |-- backend_contract.rs -- Versioned private scalar capability observations and guest-limit intersection.
-|   |   |-- backend_fixture.c -- Exercise production backend exports with explicitly modeled loader/ICD dependencies.
-|   |   |-- backend_fixture_icd.c -- Model one exact Vulkan ICD with official Vulkan function types.
-|   |   |-- backend_fixture_loader.c -- Model an exclusive Vulkan loader and lifetime accounting.
-|   |   |-- backend_fixture_model.h -- Shared private fixture scenarios and dependency counters.
-|   |   |-- backend_platform.c -- Query selected kernel identity and genuine Vulkan structures through exact sibling modules.
-|   |   |-- backend_platform.h -- Declare the thin official WDK/Win32 boundary to Rust policy.
-|   |   |-- build.rs -- Reproducible private production DLL and separately isolated modeled dependency fixtures.
-|   |   |-- freestanding_memory.rs -- Supply minimal memory operations for the standalone Windows build.
-|   |   |-- generate_backend_header.rs -- Generate scalar bridge declarations and every Rust/C field-offset assertion.
-|   |   |-- device.rs -- Select the conservative logical-device feature and queue profile in Rust.
-|   |   |-- native_caps.rs -- Intersect native shader implementation with physical evidence for official GetCaps.
-|   |   |-- shader.rs -- Validate the private UMD compile-copy request without promoting native capabilities.
-|   |   |-- shader_loader.c -- Pin the exact sibling compiler, verify its ABI/commit and copy owned results.
-|   |   |-- shader_loader.h -- Declare the bounded Win32 compiler-loading boundary.
-|   |   |-- shader_contract.rs -- Define compiler ABI, stage, quota, subset and source-pin constants.
-|   |   |-- generate_shader_header.rs -- Generate the shared compiler C ABI from Rust constants.
-|   |   |-- shader_bridge.rs -- Own input snapshots, subset admission, compilation serialization and result tokens.
-|   |   |-- shader_platform.c -- Adapt unchanged upstream DXBC parser/compiler structures and allocation release.
-|   |   |-- shader_fixture.c -- Exercise genuine pinned translation and standalone result ownership.
-|   |   |-- shader_umd_abi.c -- Verify the production UMD compile-copy and dependency failure boundary.
-|   |   |-- shader_bad_dependency_fixture.c -- Model incomplete or incompatible compiler ABI modules only.
-|   |   |-- shader_caps_abi.c -- Check genuine WDK capability calls never load the compiler dependency.
-|   |   |-- shader_opcodes.rs -- Generated instruction enum values from the pinned upstream parser.
-|   |   |-- shader_contract.h -- Generated private compiler ABI shared with the C adapters.
-|   |   |-- native_objects.rs -- Own experimental runtime storage, child lifetime, callback leases and shared fault policy.
-|   |   |-- native_pipelines.rs -- Own typed compute/graphics PSOs, atomic shader/state construction leases and persistent root retirement.
-|   |   |-- native_pipelines.h -- Declare genuine unified R0 pipeline callbacks in an experimental private bundle.
-|   |   |-- native_pipelines_abi.c -- Snapshot official PSO descriptors and retain exact-generation destruction callbacks.
-|   |   |-- generate_native_pipeline_header.rs -- Generate typed pipeline ownership constants and scalar contracts.
-|   |   |-- native_pipelines_fixture.c -- Check genuine PSO construction, source retirement, rollback and shared loss.
-|   |   |-- native_graphics_pipelines.h -- Expose an additive genuine R0 bounded graphics PSO bundle.
-|   |   |-- native_graphics_pipelines_fixture.c -- Check connected typed graphics construction, cleanup and lifetime.
-|   |   |-- native_fixed_states.rs -- Own normalized blend/raster/depth/input state and atomic construction leases.
-|   |   |-- native_fixed_states_abi.c -- Normalize genuine R0 fixed-state callbacks into retained Rust policy.
-|   |   |-- backend_graphics.c -- Construct and retire actual selected-device Vulkan graphics pipelines.
-|   |   |-- native-pipeline-policy.json -- Record bounded resource-free compute ownership and missing execution/state contracts.
-|   |   |-- backend_compute.c -- Create/destroy actual Vulkan compute pipelines and clean partial failed outputs.
-|   |   |-- backend_compute.h -- Declare synchronous trusted layout/module constructor ownership.
-|   |   |-- fence_schedule.rs -- Bound per-queue wait/execute/signal order, fairness and rewind-safe observation.
-|   |   |-- native_fences.rs -- Own exact native generations and local/imported KMT mappings through retryable destruction.
-|   |   |-- native_fence_queues.rs -- Retain queued list generations and OS wait owners; publish signals only after own host completion.
-|   |   |-- native_fences.h -- Genuine R0 fence callbacks plus explicit private PrepareFence/AttachQueue ownership boundary.
-|   |   |-- native_fences_abi.c -- Snapshot official fence descriptors and marshal exact-generation signal/wait callbacks.
-|   |   |-- generate_native_fence_header.rs -- Generate Rust-owned fence bundle versions and quotas.
-|   |   |-- fence_os.c -- Thin official KMT mapping, asynchronous event wait, CPU notification and NT-handle marshalling.
-|   |   |-- fence_os.h -- Trusted scalar OS-owner and waiter boundary; GPU addresses are never CPU pointers.
-|   |   |-- fence_os_loader.c -- Resolve genuine KMT exports exclusively from System32 gdi32.
-|   |   |-- fence_os_loader.h -- Separate production and modeled OS dependency resolution.
-|   |   |-- fence_worker.c -- Pin module and pump ready work; last-owner retirement joins with bounded retry.
-|   |   |-- fence_worker.h -- Win32 worker lifetime boundary for Rust queue scheduling.
-|   |   |-- fence_os_fixture_loader.c -- Distinct modeled KMT services exercise actual OS marshalling without claiming Windows acceptance.
-|   |   |-- native_fences_fixture.c -- Check real callback wiring, queued COPY bytes, async shared aliases and safe rejection/drain cleanup.
-|   |   |-- native-fence-policy.json -- Record bounded F3 source scope, owned registration prerequisites and unverified Windows/GPU boundaries.
-|   |   |-- native_commands.rs -- Own bounded native copy lists, accepted receipts and pending reference retirement.
-|   |   |-- native_commands.h -- Declare genuine R0 COPY callbacks and private completion/drain queries.
-|   |   |-- native_compute_commands.h -- Declare the separate genuine R0 compute command bundle preserving COPY ABI.
-|   |   |-- native_compute_commands_fixture.c -- Check explicit PSO/root binding, bounded dispatch and pending retirement.
-|   |   |-- native_direct_commands.h -- Expose genuine R0 bounded DIRECT state commands in an additive bundle.
-|   |   |-- native_direct_commands_fixture.c -- Check retained graphics state, queue completion/reset and failure ownership.
-|   |   |-- native_draw_commands.h -- Expose genuine R0 bounded procedural triangle callbacks.
-|   |   |-- native_draw_commands_fixture.c -- Check real draw admission, target/state owners and uncertain completion.
-|   |   |-- native_image_upload_commands.h -- Expose bounded genuine R0 upload callbacks.
-|   |   |-- native_image_upload_commands_fixture.c -- Verify physical layout arms, source bounds and exact shared read leases.
-|   |   |-- native-image-upload-policy.json -- Bound source footprints and retain general upload gaps.
-|   |   |-- native-draw-policy.json -- Bound procedural rasterization and retain public-readiness gaps.
-|   |   |-- native_render_target_commands.h -- Expose an additive genuine R0 DIRECT RTV binding and independent full/rectangle clear bundle.
-|   |   |-- native_render_target_commands_fixture.c -- Check native target references, independent clears, reset and failed-submission retention.
-|   |   |-- native_image_transition_commands.h -- Expose a genuine R0 closed RT/COPY_SOURCE/RT transition bundle.
-|   |   |-- native_image_transition_commands_fixture.c -- Check transition sequencing, image owners, retry and uncertain completion.
-|   |   |-- native_image_readback_commands.h -- Expose genuine R0 full-image-to-READBACK callbacks inside explicit transitions.
-|   |   |-- native_image_readback_commands_fixture.c -- Check pitched bytes, exclusive cross-bundle ownership and uncertain completion.
-|   |   |-- native_images.rs -- Own bounded committed native Texture2D requirements, storage, initialization and rollback.
-|   |   |-- native_images.h -- Expose an additive genuine R0 native image callback bundle.
-|   |   |-- native_images_abi.c -- Snapshot genuine image/heap descriptors and preserve runtime callback generations.
-|   |   |-- native_images_fixture.c -- Check real requirements, image initialization and retained failure cleanup.
-|   |   |-- native_descriptors.rs -- Own CPU RTV arenas, slot generations, typed image leases and transactional replacement.
-|   |   |-- native_descriptors.h -- Expose an additive genuine original R0 CPU descriptor callback bundle.
-|   |   |-- native_descriptors_abi.c -- Normalize official heap/view arguments, allocate CPU arena storage and retain callback generations.
-|   |   |-- native_descriptors_fixture.c -- Check real CPU addressing, image-view ownership, aliases and late-fault cleanup.
-|   |   |-- generate_native_descriptor_header.rs -- Generate owning descriptor shape and metadata contracts.
-|   |   |-- native-descriptor-policy.json -- Record the bounded CPU RTV subset and remaining descriptor/rendering contracts.
-|   |   |-- generate_native_image_header.rs -- Generate the owning image scalar ABI and layout assertions.
-|   |   |-- native-image-policy.json -- Record the fixed image subset and incomplete Windows/view contracts.
-|   |   |-- backend_image.c -- Create actual selected-device Vulkan images and dedicated backing.
-|   |   |-- backend_image.h -- Declare the private genuine Vulkan image owner boundary.
-|   |   |-- native_command_reset.h -- Expose additive genuine R0 command-list reset without changing prior bundles.
-|   |   |-- native_command_reset_fixture.c -- Check reset recording identity and retained pending submission ownership.
-|   |   |-- native-compute-command-policy.json -- Record typed one-shot compute admission, binding leases and remaining command gaps.
-|   |   |-- native_commands_abi.c -- Snapshot official command handles and retain exact-generation error callbacks.
-|   |   |-- generate_native_command_header.rs -- Generate bounded command ownership and completion scalar contracts.
-|   |   |-- native_commands_fixture.c -- Check connected native copy recording, submission, completion and retention.
-|   |   |-- native-command-policy.json -- Record one-shot COPY admission, owner lifetime and remaining native execution gaps.
-|   |   |-- native_transfer.rs -- Define actual-attempt/acceptance/drain facts for internal native submission.
-|   |   |-- generate_native_transfer_header.rs -- Generate the internal native transfer outcome ABI.
-|   |   |-- native_shaders.rs -- Own typed empty roots, same-device shader references and actual module retirement.
-|   |   |-- native_shaders.h -- Declare the explicitly experimental genuine R0 root/shader callback bundle.
-|   |   |-- native_shaders_abi.c -- Snapshot official R0 shader/root layouts and compile into actual module owners.
-|   |   |-- generate_native_shader_object_header.rs -- Generate the native object scalar/stage/query contract.
-|   |   |-- native_shaders_fixture.c -- Check connected real compiler and production native root/shader ownership.
-|   |   |-- native_pixel_shaders.h -- Expose additive genuine R0 bounded pixel module ownership without changing VS/CS bundles.
-|   |   |-- native_pixel_shaders_fixture.c -- Check actual native pixel compiler/module ownership and failure boundaries.
-|   |   |-- native-shader-policy.json -- Record admitted native objects and remaining binding/pipeline/public contracts.
-|   |   |-- backend_native_shader.c -- Create/destroy genuine selected-device empty layouts and shader modules.
-|   |   |-- backend_native_shader.h -- Declare the internal object constructor/lifetime boundary.
-|   |   |-- backend_native_shader_fixture.c -- Check real constructor shapes, failure outputs and exact cleanup.
-|   |   |-- shader_native.rs -- Own bounded native token/signature snapshots and genuine compiler admission.
-|   |   |-- shader_native_platform.c -- Marshal faithful builtin IO and reuse the actual upstream raw compiler entry.
-|   |   |-- shader_native_contract.rs -- Define the separately versioned native compiler scalar ABI.
-|   |   |-- shader_native_fingerprint.rs -- Generated verified base/integration source identity.
-|   |   |-- generate_shader_native_header.rs -- Generate the native compiler C ABI and fingerprint.
-|   |   |-- shader_native_loader.c -- Verify the native compiler ABI/base/patch and return caller-owned code.
-|   |   |-- shader_native_loader.h -- Declare the native token compile-copy boundary.
-|   |   |-- shader_native_fixture.c -- Compare real raw/container compiler output and reject unsupported metadata.
-|   |   |-- shader_platform_internal.h -- Share genuine upstream descriptor/inspection layouts across C adapters.
-|   |   |-- native_resources.rs -- Own bounded paired native heap/resource claims, mapping leases and rollback retirement.
-|   |   |-- native_resources.h -- Declare the explicitly experimental genuine-WDK resource callback bundle.
-|   |   |-- native_resources_abi.c -- Snapshot genuine heap/resource descriptors and adapt callbacks to Rust ownership.
-|   |   |-- native_resources_fixture.c -- Check connected native storage, full backing, mapping, failure and retirement behavior.
-|   |   |-- native_host_zero_fixture.c -- Check poisoned full host backing initialization, failure cleanup and unchanged private/default boundaries.
-|   |   |-- native_default_zero_fixture.c -- Check full DEFAULT initialization, bounded completion and retained drain cleanup before publication.
-|   |   |-- generate_native_resource_header.rs -- Generate the shared private native resource ABI.
-|   |   |-- native-resource-policy.json -- Record the admitted experimental subset and public/KMD contract gaps.
-|   |   |-- native_objects.h -- Declare the explicitly private genuine-WDK function bundle and storage contract.
-|   |   |-- native_objects_abi.c -- Adapt genuine native device/allocator callbacks without advertising incomplete tables.
-|   |   |-- generate_native_object_header.rs -- Generate native private scalar/cookie/callback contracts.
-|   |   |-- native-objects-policy.json -- Record readiness gates, implemented ownership and remaining native interfaces.
-|   |   |-- native_objects_fixture.c -- Check real allocator pools, callbacks, races and notification reentrancy.
-|   |   |-- native_pool.c -- Create/reset/destroy actual selected-device pools for native allocator storage.
-|   |   |-- native_pool.h -- Declare the native allocator pool ABI/lifetime boundary.
-|   |   |-- transfer.rs -- Validate token ownership, supported copy directions and bounded ranges.
-|   |   |-- generate_transfer_header.rs -- Generate the private transfer command/plan ABI.
-|   |   |-- transfer_fixture.c -- Exercise real recorded copies, completion pins and failure lifetime through exported production APIs.
-|   |   |-- generate_native_caps_header.rs -- Generate private feature selectors without redefining WDK structures.
-|   |   |-- native-caps-policy.json -- Record exact supported native shader-query schemas and unsupported capability boundaries.
-|   |   |-- resources.rs -- Own bounded private buffer tokens, allocation quotas, memory selection and CPU range policy.
-|   |   |-- generate_resource_header.rs -- Generate private buffer schemas and exact Rust/C layout checks.
-|   |   |-- backend_buffer.c -- Adapt dedicated Vulkan buffer allocation, binding and transient coherent CPU maps.
-|   |   |-- backend_buffer.h -- Declare opaque buffer-owner helpers without exporting Vulkan or mapped handles.
-|   |   |-- buffer_fixture.c -- Exercise production resource exports with modeled Vulkan memory and failures.
-|   |   |-- device-policy.json -- Record exact feature admission and private-device limitations.
-|   |   |-- generate_device_header.rs -- Generate private device schemas and layout checks.
-|   |   |-- device_fixture.c -- Exercise production device/queue exports against the modeled ICD.
-|   |   |-- queue.rs -- Own bounded timeline signal, observed completion and terminal error policy.
-|   |   |-- generate_queue_header.rs -- Generate scalar queue contracts and every field-offset check.
-|   |   |-- backend_queue.c -- Adapt owned timelines, Submit2, bounded waits and safe drain to genuine Vulkan ABIs.
-|   |   |-- backend_queue.h -- Declare the private opaque queue owner boundary.
-|   |   |-- backend_queue_fixture.c -- Check production queue calls through official Vulkan function models.
-|   |   |-- generate_requirements_header.rs -- Generate private inventory/evidence/report schemas and named rule identifiers.
-|   |   |-- requirements.rs -- Normalize extension inventory and evaluate named pinned backend prerequisites.
-|   |   |-- requirements-source.json -- Map the selected profile rules to immutable upstream source and hashes.
-|   |   |-- requirements_fixture.c -- Exercise named prerequisite classification and immutable inventory reader lifetimes.
-|   |   |-- vulkan-headers.sha256 -- Pin the consumed genuine Vulkan-Headers v1.4.335 dependency bytes.
-|   |   `-- build-instructions.txt -- Private build prerequisites, commands and unsupported-device boundary.
+|   |-- direct3d-bridge/ -- Pure-Rust DXVK packaging, Vulkan/D3D11/DComp/SM4.1/D3D8 acceptance suite, and WOW64 legacy installer/launcher.
+|   |   |-- src/{win_ffi,d3d_common,pixel_verify,requirements,vulkan_probe,installer,packaging}.rs -- Shared COM/Vulkan FFI, analytic pixel checks, DXVK requirement parsing, SHA-256 packaging, and WOW64 registry/ACL management.
+|   |   |-- src/bin/{native_smoke,native_d3d11_acceptance,buffer_map_acceptance,query_acceptance,composition_*_acceptance,shader_model41_acceptance,legacy_d3d8_acceptance}.rs -- Pure-Rust native smoke & acceptance binaries.
+|   |   |-- src/bin/{install_legacy3d,legacy_launcher}.rs -- Pure-Rust elevated WOW64 installer/rollback and PE32 application launcher.
+|   |   `-- src/bin/{generate_requirements,build_fixture,stage_dxvk,package_runtime,package_legacy_runtime}.rs -- Pinned DXVK staging, requirement generation, and runtime packagers.
+|   |-- direct3d12-umd/ -- Unified `lightning-direct3d12-umd` workspace crate: pure-Rust D3D12 ownership/policy/shader/fence/pool/query engine plus thin WDK/Vulkan C ABI shims.
+|   |   |-- Cargo.toml -- Workspace crate manifest (`rlib` with `#![no_std]` default-off feature, `emit-dx12-headers`, `build-native-umd`, and `QemuLightningD3D12Probe`).
+|   |   |-- src/ -- All `#![no_std]` Rust policy & OS/Vulkan/loader modules (`adapter.rs`, `backend_compute.rs`, `backend_contract.rs`, `backend_query.rs`, `device.rs`, `fence_os_loader.rs`, `fence_schedule.rs`, `fence_worker.rs`, `native_*.rs`, `queue.rs`, `requirements.rs`, `resources.rs`, `shader*.rs`, `transfer.rs`), freestanding staticlib/obj roots (`adapter_staticlib.rs`, `freestanding_memory.rs`, `shader_bridge.rs`), and `bin/` (`build_umd.rs`, `emit_headers.rs` including `blit-shaders`, `public_device_probe.rs`).
+|   |   |-- adapter_abi.c, native_*_abi.c, native_{wddm,wddm_resources,submit}.c, fence_os.c -- Thin WDK `OpenAdapter12` / `d3d12umddi.h` / `d3dkmthk.h` C ABI marshalers calling Rust policy.
+|   |   |-- backend_{platform,present,queue,buffer,image,graphics,blit,native_shader}.c, shader_{platform,native_platform}.c -- Thin Vulkan 1.4 / vkd3d-shader C adapters and checked-in SPIR-V headers.
+|   |   |-- *.json, vulkan-headers.sha256, build-instructions.txt -- Capability/readiness policy manifests, pinned Vulkan header hashes, and build notes.
 |   |-- direct3d-umd/ -- Owned native Direct3D 10/11 UMD (former Mesa d3d10umd) built on Zink in the pinned Mesa tree.
 |   |   |-- frontend/ -- D3D10/10.1/11.0 DDI (compute and UAVs included), DXGI DDI and DXBC shader translation on Gallium.
 |   |   |   |-- Adapter.cpp -- Open the adapter, report DDI versions (up to D3D11.1; QEMU_LIGHTNING_DDI_11_0 builds stop at 11.0) and caps (feature level 11_0 with doubles, the 11.1 options; QEMU_LIGHTNING_CAPS_10_1 builds keep 10_1).
@@ -609,32 +440,18 @@ Qemu-Lightning-source/ -- Lightning-owned code and direct integration
 |   |   |-- adapter_lifecycle.c -- Connect trusted PCI resources, paging mappings and object ownership.
 |   |   |-- adapter_lifecycle.h -- Own PCI-backed adapter start and two-phase, failure-safe stop.
 |   |   |-- adapter_lifecycle_kernel.c -- Supply the actual PASSIVE-level lifecycle guard using kernel imports.
+|   |   |-- Cargo.toml -- Unified `lightning-graphics-driver` workspace crate (`rlib` with `#![no_std]` default-off feature, header emitter, single-display helper, and native 64-bit Rust Windows driver installer).
+|   |   |-- src/ -- Pure-Rust `#![no_std]` WDDM policy (`cursor.rs`, `edid.rs`, `engine.rs`, `fence_proxy.rs`, `memory.rs`, `miniport_policy.rs`, `state.rs`), freestanding KMD staticlib roots (`kernel.rs`, `memory_library.rs`), unit test suites (`*_tests.rs`), and native Windows installer (`installer.rs`, `bin/driver_installer.rs`, `bin/emit_headers.rs`, `bin/single_display.rs`).
 |   |   |-- callbacks.h -- Expose the official WDDM callback ABI and nonpaged platform boundary.
 |   |   |-- completion.c -- Synchronize software-engine completion with ISR/DPC notifications.
 |   |   |-- completion.h -- Deliver finished DMA fences (and, in WDDM 2.2, monitored-fence signals) through the official Dxgkrnl interrupt ABI.
-|   |   |-- contract.rs -- Share the private allocation descriptor and engine identity constants.
 |   |   |-- display_abi.c -- Check monitor callbacks, Dxgkrnl mode ownership and flip/vertical-blank ordering using WDK types.
-|   |   |-- driver-package.json -- Windows graphics package metadata.
+|   |   |-- driver-package.json -- Windows graphics package metadata (targets native Rust `QemuLightningDriverInstall.exe`).
 |   |   |-- engine.h -- Bind paging admission, serial execution and reset to one engine.
-|   |   |-- engine.rs -- Own one bounded, ordered paging submission and fence timeline.
 |   |   |-- engine_bridge.c -- Forward exact WDK scheduling into one Rust paging timeline.
-|   |   |-- engine_header.rs -- Generate the shared engine ABI from its Rust policy.
-|   |   |-- engine_tests.rs -- Verify submission ordering, wrap, failure pinning, preemption and reset.
-|   |   |-- fence_proxy.c -- Queue and pump CPU signals of monitored fences behind host timelines (user mode).
-|   |   |-- fence_proxy_abi.c -- Check observable high-before-rewind updates, independent progress and retry ownership.
-|   |   |-- fence_proxy.h -- The W2 CPU fence proxy for user-mode drivers on the WDDM 2.x kernel.
-|   |   |-- generate_adapter_header.rs -- Generate unchanged handshake and distinct selected-adapter identity schemas for WDK shims.
-|   |   |-- generate_header.rs -- Generate the Rust policy ABI declarations and shared constants.
 |   |   |-- gpuva.c -- Walk committed or planned software PTE entries and retain translation prerequisites for opt-in 2.x paging.
 |   |   |-- gpuva.h -- Describe the software GPU MMU (three levels, 40-bit addresses, deferred physical page-table updates).
-|   |   |-- Install-QemuLightning.ps1 -- Setup engine: sign, trust and install the render adapter on a Windows guest.
-|   |   |-- single_display.rs -- Guarded user-session retirement of the orphan firmware desktop.
 |   |   |-- internal.h -- Define OS-owned wrappers around opaque Rust lifetime state.
-|   |   |-- kernel.rs -- Build the graphics lifetime policy without a user-mode runtime.
-|   |   |-- memory.rs -- Own allocation placements, physical range leases and retained producer dependency proofs through retirement.
-|   |   |-- memory_header.rs -- Generate the shared paging policy ABI for the official WDK shim.
-|   |   |-- memory_library.rs -- Build the backed paging policy without a user-mode runtime.
-|   |   |-- memory_tests.rs -- Test real range ownership and deferred paging lifetime policy.
 |   |   |-- miniport.c -- Wire native Windows entry/PnP, the Venus transport and the paging engine.
 |   |   |-- miniport.h -- Own actual native adapter entry, PnP, worker and Dxgkrnl lifetimes.
 |   |   |-- miniport_contracts.c -- Marshal native segment queries, paging patching and allocation metadata.
@@ -663,178 +480,93 @@ Qemu-Lightning-source/ -- Lightning-owned code and direct integration
 |   |   |-- QemuLightningGraphics.inf -- Describe the x64 render-only Venus adapter package.
 |   |   |-- QemuLightningVulkan.json -- Windows Vulkan ICD registration manifest.
 |   |   |-- scheduler.c -- Marshal the mandatory submission, fence and TDR DDIs onto the engine.
-|   |   |-- setup.nsi -- Build the setup.exe Windows installer for the render adapter.
-|   |   |-- state.rs -- Own WDDM object ownership, allocation accounting and reset phases.
-|   |   |-- tests.rs -- Exercise ownership rollback, quotas and TDR phase policy.
 |   |   |-- wddm2_abi.c -- Check the software MMU, the 2.0 queries and virtual paging bytes using WDK types.
 |   |   |-- worker.c -- Coordinate event wakes, parked failures and proven thread retirement.
 |   |   |-- worker.h -- Provide one bounded, serial PASSIVE worker for engine drain callbacks.
 |   |   `-- worker_kernel.c -- Supply real kernel event and system-thread operations.
-|   |-- guest-vulkan/ -- Venus host worker, guest ICD integration and PCI transport.
-|   |   |-- acceptance.cpp -- Require guest-visible Vulkan and verify a real submitted image readback.
-|   |   |-- aperture.rs -- Reserve guest BAR ranges while retaining actual exported memory FDs.
-|   |   |-- build_windows_icd.rs -- Reproduce the maintained Windows Venus ICD and the Direct3D UMD in an isolated output folder.
-|   |   |-- generate_transport_header.rs -- Generate the reviewed C ABI from the shared Rust Venus contract.
-|   |   |-- build_host_radv.rs -- Build and publish the isolated pinned GFX11 coverage backend without changing system Vulkan.
-|   |   |-- radv-tir16.patch -- Preserve native 16-sample locations, shader sample-count layout and attachment-free AMD coverage.
-|   |   |-- host_server.rs -- Serve one owned QEMU Venus connection outside the device lock; a restarted worker replaces a dead one's stale endpoint.
-|   |   |-- irq_fixture.rs -- Verify opt-in Venus interrupts and bounded Lightning display output.
-|   |   |-- kernel_policy.rs -- Validate immutable native Escape snapshots and host replies.
-|   |   |-- kernel_policy_abi_library.rs -- Link genuine packet validators into the explicit Windows ABI fixture.
-|   |   |-- kernel_transport.c -- Bind immutable Venus packets to real DMA and process-owned BAR3 MDLs.
-|   |   |-- kernel_transport.h -- Define owned native Venus adapter/device lifetime hooks.
-|   |   |-- kernel_transport_abi.c -- Exercise the genuine Venus kernel transport with deterministic OS mocks.
-|   |   |-- mesa-d3d10-gallium.patch -- Zink changes the Direct3D UMD needs in the pinned Mesa tree.
-|   |   |-- mesa-queue-lifetime.patch -- Destroy the shared queue barrier only after every worker finishes.
-|   |   |-- queue_lifetime_acceptance.c -- Exercise repeated queue drains with eight actual Windows workers.
-|   |   |-- mesa-windows-port.patch -- Mesa Windows platform integration changes.
-|   |   |-- mesa_specialization_storage.c -- Supply maintained Mesa specialization storage without an unused NIR compiler.
-|   |   |-- mesa_windows_renderer.c -- Bind maintained Venus renderer operations to native Windows Escape.
-|   |   |-- map_pressure_policy.rs -- Validate fixed-width cross-process participant leases and reclamation epochs.
-|   |   |-- windows_map_pressure.rs -- Own adapter/session Win32 registry, peer notifications, process-local workers and joined teardown.
-|   |   |-- map_cache_acceptance.c -- Exercise the production bounded renderer cache against modeled native mapping services.
-|   |   |-- map_pressure_acceptance.c -- Exercise cross-process idle reclamation and active pointer preservation with real Rust workers and Win32 process views.
-|   |   |-- map_pressure_registry_acceptance.c -- Exercise registry capacity, adapter isolation, dead-process reuse and worker lifetime.
-|   |   |-- d3d11_commands.rs -- Own bounded native command snapshots, staged upload versions, sealing, replay and abandonment.
-|   |   |-- d3d11_serialization.rs -- Own recursive native DDI entry serialization across adapters, devices and contexts.
-|   |   |-- d3d11_counter_pool.rs -- Own counter indices, stable GPU byte offsets and bounded allocation reuse.
-|   |   |-- generate_counter_header.rs -- Generate the shared counter layout consumed by the native DDI/NIR adapters.
-|   |   |-- generate_d3d11_commands_header.rs -- Generate the command journal C ABI and size constants from Rust.
-|   |   |-- forced_samples.rs -- Own validated forced-rasterization combinations, coverage policy and bounded native failure results.
-|   |   |-- generate_forced_samples_header.rs -- Generate the shared native policy ABI and constants.
-|   |   |-- forced_samples_protocol.rs -- Stage matching negotiated Venus codecs into private guest/host source snapshots, retaining pinned upstream formats and command IDs.
-|   |   |-- stage_mesa_port.rs -- Reproduce the maintained native Windows Venus source port.
-|   |   |-- windows_gpu_wsi.rs, windows-gpu-wsi.patch -- Stage the pinned Windows D3D11 shared-image WSI boundary without changing upstream caches.
-|   |   |-- stage_native_loader.rs -- Reproduce the pinned native Windows Khronos Vulkan loader build.
-|   |   |-- transport.h -- Generated C Venus transport contract.
-|   |   |-- transport_contract.rs -- Define the pointer-free Venus guest/kernel/host service packets.
-|   |   |-- venus_abi.c -- Bind the maintained virglrenderer Venus backend through its real ABI.
-|   |   |-- venus_backend.rs -- Own the process-wide Venus renderer and its observed fence timelines.
-|   |   |-- venus_ipc.c -- Transfer real exported blob FDs over the host Unix renderer socket.
-|   |   |-- venus_service.rs -- Own bounded Venus contexts, exported blobs and real completion syncs.
-|   |   |-- virgl-host-c11-threads.patch -- virglrenderer host C11-thread compatibility changes.
-|   |   |-- venus_loss_probe.h -- Pace the kernel session-state probe of a Venus wait that never reaches the kernel.
-|   |   |-- venus_loss_probe_tests.c -- Host test of that probe pacing (one probe per period, lost sticks).
-|   |   |-- virgl-host-device-binding.patch -- virglrenderer Vulkan device-selection changes.
-|   |   |-- virgl-host-memory-properties.patch -- virglrenderer host memory-property changes.
-|   |   |-- win32_present_acceptance.cpp -- Require actual native Lightning Vulkan HWND swapchain presentation.
+|   |-- guest-vulkan/ -- Unified `lightning-guest-vulkan` workspace crate: Venus host worker, Windows ICD/UMD Rust policy & platform boundary, Mesa staging tools, and pure-Rust acceptance probes.
+|   |   |-- Cargo.toml -- Workspace crate manifest (`rlib`, optional `virgl-abi` feature, 8 host/build binaries and 10 pure-Rust acceptance probes).
+|   |   |-- src/ -- `#![no_std]` policy & Windows platform modules (`d3d11_commands.rs`, `d3d11_counter_pool.rs`, `d3d11_serialization.rs`, `forced_samples.rs`, `kernel_policy.rs`, `map_pressure_policy.rs`, `windows_map_pressure.rs`, `windows_platform.rs`, `windows_transport.rs`), freestanding staticlib roots (`windows_library.rs`, `kernel_policy_abi_library.rs`), POSIX Venus host service (`aperture.rs`, `sync_publish.rs`, `sync_watch.rs`, `venus_backend.rs`, `venus_host_abi.rs`, `venus_service.rs`, `wire_service.rs`), staging helpers (`acceptance_common.rs`, `forced_samples_protocol.rs`, `windows_gpu_wsi.rs`), and `bin/` (8 tools/services + 10 pure-Rust acceptance binaries).
+|   |   |-- kernel_transport.c, kernel_transport.h, kernel_transport_abi.c, kernel_native_jobs.inc -- WDK kernel C transport binding immutable Venus packets to real DMA and BAR3 MDLs.
+|   |   |-- mesa_specialization_storage.c, mesa_windows_renderer.c -- Mesa-internal C shims binding maintained Venus renderer operations to the Rust `windows_platform` boundary.
+|   |   |-- transport.h, windows_platform.h, windows_sync_fd.h, venus_loss_probe.h, native_*.h -- Generated/shared C ABI headers for Mesa and WDK consumers.
 |   |   |-- windows_icd.def -- Export the genuine Khronos loader interface from native Venus.
-|   |   |-- windows_library.rs -- Own Windows transport, selected-adapter identity, idle-map coordination, native command-recording and forced-rasterization policy.
-|   |   |-- windows_platform.cpp -- Enumerate and close native KMT adapters, select the validated Lightning identity and issue real Escapes.
-|   |   |-- windows_platform.h -- Expose the native Windows service boundary to maintained Mesa.
-|   |   |-- windows_sync_fd.h -- Reject Linux sync-file handles in the native Windows Venus port.
-|   |   |-- windows_transport.rs -- Validate and sequence native Venus kernel transport operations.
-|   |   `-- wire_service.rs -- Dispatch bounded immutable requests to the actual Venus owner.
-|   |-- guest-packages/ -- Generic Rust package catalog, dependency planner and verified setup media.
-|   |   |-- src/ -- Resolve typed plans and build read-only CDs or standalone offline EXEs.
-|   |   |-- guest/ -- Native NT5 setup, bounded embedded-payload extraction, reboot recovery and PnP staging.
+|   |   `-- *.patch -- Pinned upstream patches (`mesa-d3d10-gallium`, `mesa-queue-lifetime`, `mesa-windows-port`, `radv-tir16`, `windows-gpu-wsi`, `virgl-host-*`).
+|   |-- guest-packages/ -- Pure-Rust package catalog, dependency planner, verified setup media, and native Windows/ReactOS setup backend.
+|   |   |-- src/ -- Host planner/media builder (`lib.rs`, `bundle.rs`, `main.rs`) and guest setup/recovery/bundle backend (`guest_*.rs`, `bin/guest_package_setup.rs`).
+|   |   |-- guest/ -- UAC elevation manifest resource (`setup.rc`, `setup.manifest`).
 |   |   `-- SCHEMA.txt -- Provider contract and guest recovery boundaries.
-|   |-- manager/ -- Rust GTK VM manager and its assets.
-|   |   |-- assets/ -- Manager translations, visual assets and attribution.
-|   |   |   |-- icons/ -- Application icons and language flags.
-|   |   |   |   |-- flags/ -- Language-selection flags and their license.
-|   |   |   |   |   |-- br-64.png -- Icon: br 64.
-|   |   |   |   |   |-- COPYING.flag-icons -- Attribution and license terms for COPYING.flag icons.
-|   |   |   |   |   |-- es-64.png -- Icon: es 64.
-|   |   |   |   |   |-- gr-64.png -- Icon: gr 64.
-|   |   |   |   |   `-- us-64.png -- Icon: us 64.
-|   |   |   |   |-- Fluent-lightning/ -- Fluent icons used by the manager.
-|   |   |   |   |   |-- applications.svg -- Icon: applications.
-|   |   |   |   |   |-- back.svg -- Icon: back.
-|   |   |   |   |   |-- computer.svg -- Icon: computer.
-|   |   |   |   |   |-- delete.svg -- Icon: delete.
-|   |   |   |   |   |-- files.svg -- Icon: files.
-|   |   |   |   |   |-- fullscreen.svg -- Icon: fullscreen.
-|   |   |   |   |   |-- import.svg -- Icon: import.
-|   |   |   |   |   |-- log.svg -- Icon: log.
-|   |   |   |   |   |-- network-off.svg -- Icon: network off.
-|   |   |   |   |   |-- network.svg -- Icon: network.
-|   |   |   |   |   |-- new.svg -- Icon: new.
-|   |   |   |   |   |-- pause.svg -- Icon: pause.
-|   |   |   |   |   |-- play.svg -- Icon: play.
-|   |   |   |   |   |-- power.svg -- Icon: power.
-|   |   |   |   |   |-- reconnect.svg -- Icon: reconnect.
-|   |   |   |   |   |-- reset.svg -- Icon: reset.
-|   |   |   |   |   |-- restore-snapshot.svg -- Icon: restore snapshot.
-|   |   |   |   |   |-- restore.svg -- Icon: restore.
-|   |   |   |   |   |-- settings.svg -- Icon: settings.
-|   |   |   |   |   |-- snapshots.svg -- Icon: snapshots.
-|   |   |   |   |   |-- sound-off.svg -- Icon: sound off.
-|   |   |   |   |   |-- sound.svg -- Icon: sound.
-|   |   |   |   |   |-- stats.svg -- Icon: stats.
-|   |   |   |   |   |-- usb.svg -- Icon: usb.
-|   |   |   |   |   `-- workspace.svg -- Icon: workspace.
-|   |   |   |   |-- hicolor/ -- Freedesktop application icon hierarchy.
-|   |   |   |   |   `-- scalable/ -- Scalable vector icons.
-|   |   |   |   |       `-- apps/ -- Application identity icons.
-|   |   |   |   |           `-- org.qemulightning.Manager.svg -- Icon: org.qemulightning.Manager.
-|   |   |   |   `-- Yaru-lightning/ -- Yaru icons used by the manager.
-|   |   |   |       |-- 24x24/ -- 24-by-24 raster icons.
-|   |   |   |       |   |-- actions/ -- Action icons.
-|   |   |   |       |   |   |-- system-reboot.png -- Icon: system reboot.
-|   |   |   |       |   |   `-- system-shutdown.png -- Icon: system shutdown.
-|   |   |   |       |   `-- places/ -- Filesystem/place icons.
-|   |   |   |       |       `-- folder.png -- Icon: folder.
-|   |   |   |       |-- 48x48/ -- 48-by-48 raster icons.
-|   |   |   |       |   `-- devices/ -- Device icons.
-|   |   |   |       |       `-- computer.png -- Icon: computer.
-|   |   |   |       |-- scalable/ -- Scalable vector icons.
-|   |   |   |       |   |-- actions/ -- Action icons.
-|   |   |   |       |   |   |-- audio-volume-high-symbolic.svg -- Icon: audio volume high symbolic.
-|   |   |   |       |   |   |-- audio-volume-muted-symbolic.svg -- Icon: audio volume muted symbolic.
-|   |   |   |       |   |   |-- document-open-symbolic.svg -- Icon: document open symbolic.
-|   |   |   |       |   |   |-- document-revert-symbolic.svg -- Icon: document revert symbolic.
-|   |   |   |       |   |   |-- edit-delete-symbolic.svg -- Icon: edit delete symbolic.
-|   |   |   |       |   |   |-- folder-open-symbolic.svg -- Icon: folder open symbolic.
-|   |   |   |       |   |   |-- list-add-symbolic.svg -- Icon: list add symbolic.
-|   |   |   |       |   |   |-- media-playback-pause-symbolic.svg -- Icon: media playback pause symbolic.
-|   |   |   |       |   |   |-- media-playback-start-symbolic.svg -- Icon: media playback start symbolic.
-|   |   |   |       |   |   |-- network-server-symbolic.svg -- Icon: network server symbolic.
-|   |   |   |       |   |   |-- network-wired-disconnected-symbolic.svg -- Icon: network wired disconnected symbolic.
-|   |   |   |       |   |   |-- network-wired-symbolic.svg -- Icon: network wired symbolic.
-|   |   |   |       |   |   |-- preferences-system-symbolic.svg -- Icon: preferences system symbolic.
-|   |   |   |       |   |   |-- system-reboot-symbolic.svg -- Icon: system reboot symbolic.
-|   |   |   |       |   |   |-- system-shutdown-symbolic.svg -- Icon: system shutdown symbolic.
-|   |   |   |       |   |   |-- text-x-generic-symbolic.svg -- Icon: text x generic symbolic.
-|   |   |   |       |   |   |-- utilities-system-monitor-symbolic.svg -- Icon: utilities system monitor symbolic.
-|   |   |   |       |   |   |-- video-display-symbolic.svg -- Icon: video display symbolic.
-|   |   |   |       |   |   |-- view-fullscreen-symbolic.svg -- Icon: view fullscreen symbolic.
-|   |   |   |       |   |   |-- view-list-symbolic.svg -- Icon: view list symbolic.
-|   |   |   |       |   |   |-- view-refresh-symbolic.svg -- Icon: view refresh symbolic.
-|   |   |   |       |   |   `-- view-restore-symbolic.svg -- Icon: view restore symbolic.
-|   |   |   |       |   `-- devices/ -- Device icons.
-|   |   |   |       |       `-- media-removable-symbolic.svg -- Icon: media removable symbolic.
-|   |   |   |       `-- index.theme -- Index unmodified Yaru assets for the GTK 3 manager.
-|   |   |   |-- FLUENT-LICENSE -- Attribution and license terms for FLUENT LICENSE.
-|   |   |   |-- FLUENT-PROVENANCE.txt -- Identify bundled Fluent artwork and custom companions.
-|   |   |   |-- GTK-VNC-COPYRIGHT -- Attribution and license terms for GTK VNC COPYRIGHT.
-|   |   |   |-- style.css -- Give the native GTK 3 workspace a clear, spacious visual hierarchy.
-|   |   |   |-- translations.json -- Manager localization strings.
-|   |   |   |-- YARU-COPYRIGHT -- Attribution and license terms for YARU COPYRIGHT.
-|   |   |   `-- YARU-PROVENANCE.txt -- Record the source and license of bundled icon assets.
-|   |   |-- src/ -- VM lifecycle, settings, display, storage, transfers and UI.
-|   |   |   |-- apps.rs -- Keep authenticated guest-window snapshots and per-application permissions.
-|   |   |   |-- apps_ui.rs -- Present per-application sharing and individual native Linux windows.
-|   |   |   |-- backend.rs -- Implement VM lifecycle, storage and snapshots without libvirt.
-|   |   |   |-- console.rs -- Embed a scalable GTK-VNC display inside the manager's right pane.
-|   |   |   |-- disk_lock.rs -- Explain QEMU disk and backing-image lock conflicts without bypassing locks.
-|   |   |   |-- drag.rs -- Share explicit display drag gestures with the authenticated guest service.
-|   |   |   |-- forms.rs -- Native, focused editors for common VM settings and advanced configuration.
-|   |   |   |-- i18n.rs -- Persist four interface languages and update GTK text without restarting guests.
-|   |   |   |-- icons.rs -- Provide consistent Fluent artwork for application-owned controls.
-|   |   |   |-- layout.rs -- Share spacing and scrolling rules across native GTK widgets.
-|   |   |   |-- main.rs -- Launch the local accelerated GTK manager or its compatibility/headless management modes.
-|   |   |   |-- model.rs -- Define validated, versioned VM settings shared by UI and backend.
-|   |   |   |-- qmp.rs -- Negotiate QMP and match replies while tolerating asynchronous events.
-|   |   |   |-- runtime.rs -- Own native GL or VNC launch plans, private sockets and actual process display identity.
-|   |   |   |-- storage.rs -- Persist the VM catalog atomically and operate on offline disk images.
-|   |   |   |-- storage_ui.rs -- Edit storage through consistent selectable lists and device dialogs.
-|   |   |   |-- tests.rs -- Check unsafe configuration boundaries and real QEMU lifecycle behavior.
-|   |   |   |-- transfers.rs -- Queue explicit host-to-guest files and receive files into a VM inbox.
-|   |   |   |-- ui.rs -- Present the native VM library, overview and management workflows.
-|   |   |   `-- worker.rs -- Keep QMP, disk operations and SSH off the GTK main thread.
-|   |   |-- Cargo.lock -- Pinned Cargo dependency versions.
-|   |   `-- Cargo.toml -- Build the native GTK 3 manager and its QMP management layer.
+|   |-- manager/ -- VM manager interface built from native HexTk widgets.
+|   |   |-- assets/ -- Style sheet, translations, logos and application icons.
+|   |   |   |-- icons/ -- Application icon theme installed with the package.
+|   |   |   |-- logos/ -- Guest system logos and language flags drawn by the manager.
+|   |   |   |-- ocaso.css -- Lay out and colour the Ocaso manager window with plain HexTk selectors.
+|   |   |   `-- translations.json -- Manager localization strings.
+|   |   |-- src/ -- HexTk interface; VM logic lives in manager-core.
+|   |   |   |-- display/ -- Guest display, input, sound and file drops.
+|   |   |   |   |-- bell.rs -- Wake the interface from the display thread and the display thread from the interface.
+|   |   |   |   |-- direct.rs -- Describe the guest's GPU buffers so that the window can draw them without a copy.
+|   |   |   |   |-- dmabuf.rs -- Copy GPU frames to memory when the window cannot draw them directly.
+|   |   |   |   |-- engine.rs -- Run one guest connection on its own thread and hand finished pictures to the window.
+|   |   |   |   |-- files.rs -- Drop host files into the guest and drag guest files out of it.
+|   |   |   |   |-- mod.rs -- Show the selected machine's screen inside the manager window.
+|   |   |   |   |-- picture.rs -- Scale guest pixels to the exact window pixels and cut them into strips.
+|   |   |   |   |-- screen.rs -- Draw the guest's strips and turn window events into guest input.
+|   |   |   |   |-- sound.rs -- Play the sound that QEMU sends through a VNC connection.
+|   |   |   |   |-- viewer.rs -- Show the frames of QEMU's Lightning display server.
+|   |   |   |   `-- vnc.rs -- Show a guest through QEMU's VNC server, locally or over an SSH tunnel.
+|   |   |   |-- pages/ -- One module for each tab.
+|   |   |   |   |-- applications.rs -- Open guest applications in their own windows on the host desktop.
+|   |   |   |   |-- controls.rs -- Show the start, pause or resume button and the power menu beside the tabs.
+|   |   |   |   |-- mod.rs -- Fill the page below the tabs for the selected machine.
+|   |   |   |   |-- settings.rs -- Change processor, memory and storage, and reach every other machine tool.
+|   |   |   |   |-- snapshots.rs -- Take, restore and delete offline snapshots.
+|   |   |   |   |-- tabs.rs -- Switch pages with a pill that slides under the five tab buttons.
+|   |   |   |   `-- usb.rs -- Connect host USB devices to the selected machine.
+|   |   |   |-- tests/ -- Unit tests, kept apart from the code.
+|   |   |   |   |-- attachments.rs -- Check storage editing.
+|   |   |   |   |-- catalog.rs -- Check that every interface text is translated.
+|   |   |   |   |-- corners.rs -- Check the window outline used where the desktop cannot blend corners.
+|   |   |   |   |-- keys.rs -- Check the keyboard tables.
+|   |   |   |   |-- look.rs -- Check the colours and styles.
+|   |   |   |   |-- mod.rs -- Check the parts of the manager that work without a desktop.
+|   |   |   |   |-- options.rs -- Check the command line.
+|   |   |   |   |-- picture.rs -- Check scaling, strips and placement of the guest picture.
+|   |   |   |   |-- pointer.rs -- Check pointer positions in seamless windows.
+|   |   |   |   |-- state.rs -- Check selection, search and the power states.
+|   |   |   |   |-- viewer.rs -- Check the accelerated display connection with shared memory.
+|   |   |   |   `-- vnc.rs -- Check the compatibility display connection.
+|   |   |   |-- app.rs -- Connect the window, the backend session and the display of the selected machine.
+|   |   |   |-- attachments.rs -- Hold the storage devices of a machine while they are being edited.
+|   |   |   |-- chooser.rs -- Pick files and folders with the desktop's chooser.
+|   |   |   |-- corners.rs -- Give the manager window its rounded corners with nothing opaque outside them.
+|   |   |   |-- editor.rs -- Create a machine quickly, or edit every setting of an existing one.
+|   |   |   |-- hexface.rs -- Notice a running Hexface desktop and take its colours for the manager window.
+|   |   |   |-- i18n.rs -- Persist four interface languages and translate text when a page is built.
+|   |   |   |-- icons.rs -- Draw the design's line icons, guest logos and application icon as crisp images.
+|   |   |   |-- keys.rs -- Translate host keys for the guest's three input paths.
+|   |   |   |-- layers.rs -- Put native widgets on top of one another, and keep the window's gradient behind them.
+|   |   |   |-- look.rs -- Turn the Ocaso design's colours into one stylesheet for the whole window.
+|   |   |   |-- machine_tools.rs -- Open, clone, inspect and remove machines, and change workspace.
+|   |   |   |-- main.rs -- Start the HexTk manager window or one of its headless modes.
+|   |   |   |-- menu.rs -- Show the design's rounded pop-up menus below a button.
+|   |   |   |-- modal.rs -- Show questions, notices and forms on a dimmed layer inside the manager window.
+|   |   |   |-- options.rs -- Read the command line of the manager.
+|   |   |   |-- paths.rs -- Locate the user's configuration directory by the XDG rules.
+|   |   |   |-- photo_decoder.rs -- Turn photos copied in a guest into PNG for the host clipboard.
+|   |   |   |-- screenshot.rs -- Save the manager window as a PNG for release checks.
+|   |   |   |-- seamless.rs -- Show shared guest applications in their own host windows and return their input.
+|   |   |   |-- session.rs -- Send one request at a time to the backend worker and remember why each was sent.
+|   |   |   |-- sidebar.rs -- Search, list, open and create virtual machines.
+|   |   |   |-- sky.rs -- Keep the window's gradient as a finished picture for every place that shows it.
+|   |   |   |-- start.rs -- Open the desktop connection, the manager window and its first style.
+|   |   |   |-- state.rs -- Hold what the window shows, apart from the widgets that show it.
+|   |   |   |-- storage.rs -- List, add, edit and detach the storage devices of one machine.
+|   |   |   |-- tiles.rs -- Draw finished picture strips at exact physical pixels.
+|   |   |   |-- titlebar.rs -- Draw the brand, language menu and window buttons.
+|   |   |   |-- widgets.rs -- Build the small set of styled HexTk controls that every page shares.
+|   |   |   `-- window.rs -- Lay out the title bar, library, tabs and pages of the manager window.
+|   |   `-- Cargo.toml -- Build the HexTk manager frontend atop lightning-manager-core.
 |   `-- transfers/ -- Windows guest file-transfer and window-capture tools.
 |       `-- src/ -- Guest Win32 transfer, drag/drop, capture and lifecycle implementation.
 |           |-- apps_guest.rs -- Capture explicitly selected desktop application windows without RDP.
@@ -861,7 +593,7 @@ Qemu-Lightning-source/ -- Lightning-owned code and direct integration
 |       |-- shader-integration-pin.json -- Pin the exact base, integration patch and modified upstream source hashes.
 |       |-- shader_integrated_sources.sha256 -- Verify the entire post-integration compiler source/header tree.
 |       |-- guest_vulkan.rs -- Build the pinned Windows Vulkan ICD through the shared dispatcher.
-|       |-- gui.rs -- Build and publish the GTK manager and optional Windows transfer helper.
+|       |-- gui.rs -- Build and publish the HexTk manager and optional Windows transfer helper.
 |       |-- layout.rs -- Own build paths and guard deletion with a source ownership marker.
 |       |-- main.rs -- Dispatch reproducible builds and conservative cleanup.
 |       |-- run-tool.sh -- Compile and run dependency-free Rust build/cleanup automation.

@@ -12,6 +12,8 @@
 #include "gpuva.h"
 #include "paging_submit.h"
 #include "platform_memory.h"
+#include "../guest-vulkan/native_context.h"
+#include "../guest-vulkan/native_job.h"
 #include <stdlib.h>
 #include <string.h>
 __declspec(dllimport) __declspec(noreturn) void WINAPI ExitProcess(UINT);
@@ -253,7 +255,10 @@ static void fixture_release(void *context, void *memory)
     free(memory);
 }
 
-/* miniport_contracts.c links against these; only the segment matters here. */
+/* Rust `miniport_policy.rs` + thin WDK marshaler bridge (replaces `miniport_contracts.c`). */
+#define QLG_DEFINE_CONTRACTS_BRIDGE
+#include "miniport_wdk_bridge.h"
+
 NTSTATUS QlgLifecycleQuerySegment(const QLG_ADAPTER_LIFECYCLE *lifecycle,
                                   DXGK_SEGMENTDESCRIPTOR *segment)
 {
@@ -264,6 +269,7 @@ NTSTATUS QlgLifecycleQuerySegment(const QLG_ADAPTER_LIFECYCLE *lifecycle,
     return STATUS_SUCCESS;
 }
 
+#ifndef QLG_NATIVE_ENGINE_FIXTURE
 /* This fixture exercises allocation callbacks without a scheduling engine. */
 BOOLEAN QlgEngineDestroyReadyLocked(QLG_ENGINE *engine)
 {
@@ -276,6 +282,8 @@ void QlgEngineFree(QLG_ENGINE *engine)
     UNREFERENCED_PARAMETER(engine);
     QlgPanic();
 }
+
+#endif
 
 void QlgCursorCaps(const QLG_MINIPORT *owner, DXGK_DRIVERCAPS *caps)
 {
@@ -3513,6 +3521,336 @@ static void check_submit_translation(void)
     CHECK(QlgWddm2TranslateSubmit(&virtual_args, &args) == STATUS_NOT_SUPPORTED);
 }
 
+static UINT native_binds,native_releases;
+#if defined(QLG_NATIVE_ENGINE_FIXTURE)
+static UINT native_cancels;
+static NTSTATUS context_native_cancel(void *cookie,UINT64 queue,UINT64 job)
+{
+    CHECK(cookie==&core && queue==73 && job==91);++native_cancels;return STATUS_SUCCESS;
+}
+static void check_native_cancellation(QLG_OBJECT *context)
+{
+    struct {UINT64 prefix;QLV_NATIVE_COMMAND command;} packet={0};
+    packet.command=(QLV_NATIVE_COMMAND){QLV_NATIVE_COMMAND_MAGIC,QLV_NATIVE_JOB_VERSION,sizeof(packet.command),91,0};
+    DXGKARG_CANCELCOMMAND args={0};args.hContext=context;args.DmaBufferSize=32;
+    args.pDmaBufferPrivateData=&packet;args.DmaBufferPrivateDataSize=sizeof(packet);
+    args.DmaBufferPrivateDataSubmissionStartOffset=8;args.DmaBufferPrivateDataSubmissionEndOffset=sizeof(packet);
+    core.venus_native_job_cancel=context_native_cancel;
+    CHECK(QlgCancelCommand(&core,&args)==STATUS_SUCCESS && native_cancels==1);
+    CHECK(QlgCancelCommand(&core,&args)==STATUS_SUCCESS && native_cancels==2);
+    --args.DmaBufferPrivateDataSubmissionEndOffset;
+    CHECK(QlgCancelCommand(&core,&args)==STATUS_INVALID_PARAMETER && native_cancels==2);
+    ++args.DmaBufferPrivateDataSubmissionEndOffset;packet.command.reserved=1;
+    CHECK(QlgCancelCommand(&core,&args)==STATUS_INVALID_PARAMETER && native_cancels==2);
+    packet.command.reserved=0;args.pDmaBufferPrivateData=&packet.command;
+    args.DmaBufferPrivateDataSubmissionStartOffset=args.DmaBufferPrivateDataSubmissionEndOffset=0;
+    args.DmaBufferUmdPrivateDataSize=32;
+    CHECK(QlgCancelCommand(&core,&args)==STATUS_SUCCESS && native_cancels==3);
+    args.pDmaBufferPrivateData=NULL;args.DmaBufferPrivateDataSize=0;
+    args.DmaBufferUmdPrivateDataSize=0;args.DmaBufferSize=0;
+    CHECK(QlgCancelCommand(&core,&args)==STATUS_SUCCESS && native_cancels==3);
+    core.venus_native_job_cancel=NULL;
+}
+#endif
+
+static BOOLEAN reject_native_bind;
+static NTSTATUS context_native_bind(void *cookie,const void *data,UINT64 *token)
+{
+    const QLV_NATIVE_CONTEXT *binding=data;
+    CHECK(cookie==&core && binding->session==UINT64_C(0x123456789) && binding->queue_key==41);
+    CHECK(binding->magic==QLV_NATIVE_CONTEXT_MAGIC && binding->version==QLV_NATIVE_CONTEXT_VERSION && binding->bytes==sizeof(*binding));
+    ++native_binds;
+    if(reject_native_bind)return STATUS_ACCESS_DENIED;
+    *token=73;return STATUS_SUCCESS;
+}
+static NTSTATUS context_native_release(void *cookie,UINT64 token)
+{
+    CHECK(cookie==&core && token==73);++native_releases;return STATUS_SUCCESS;
+}
+static void check_native_context_binding(void)
+{
+    DXGKARG_CREATEDEVICE device_args={0};
+    DXGKARG_CREATECONTEXT args={0};
+    QLV_NATIVE_CONTEXT binding={QLV_NATIVE_CONTEXT_MAGIC,QLV_NATIVE_CONTEXT_VERSION,
+        sizeof(binding),UINT64_C(0x123456789),41};
+    CHECK(QlgCreateDevice(&core,&device_args)==STATUS_SUCCESS);
+    QLG_OBJECT *device=device_args.hDevice;
+    UINT blocks=data_blocks;
+    args.Flags.VirtualAddressing=1;args.pPrivateDriverData=&binding;args.PrivateDriverDataSize=sizeof(binding);
+    CHECK(QlgCreateContext(device,&args)==STATUS_NOT_SUPPORTED && data_blocks==blocks);
+    core.venus_native_queue_bind=context_native_bind;core.venus_native_queue_release=context_native_release;
+    ++binding.version;
+    CHECK(QlgCreateContext(device,&args)==STATUS_INVALID_PARAMETER && !native_binds && data_blocks==blocks);
+    --binding.version;reject_native_bind=TRUE;
+    CHECK(QlgCreateContext(device,&args)==STATUS_ACCESS_DENIED && native_binds==1 && !native_releases && data_blocks==blocks);
+    /* Failed binding must release the already initialized Rust context count. */
+    CHECK(qlg_device_can_drop(device->parent->state,device->state)==STATUS_SUCCESS);
+    reject_native_bind=FALSE;
+    CHECK(QlgCreateContext(device,&args)==STATUS_SUCCESS && native_binds==2 && data_blocks==blocks+1);
+    QLG_OBJECT *context=args.hContext;
+    CHECK(context->native_queue_token==73 && !args.ContextInfo.AllocationListSize && !args.ContextInfo.PatchLocationListSize);
+    CHECK(args.ContextInfo.Caps.DriverManagesResidency && args.ContextInfo.Caps.NoPatchingRequired && !args.ContextInfo.Caps.UseIoMmu);
+    CHECK(QlgDestroyDevice(device)==STATUS_DEVICE_BUSY && !native_releases);
+#if defined(QLG_NATIVE_ENGINE_FIXTURE)
+    check_native_cancellation(context);
+#endif
+    CHECK(QlgDestroyContext(context)==STATUS_SUCCESS && native_releases==1 && data_blocks==blocks);
+    /* Original zero-private-data virtual contexts remain available to the OS. */
+    args.pPrivateDriverData=NULL;args.PrivateDriverDataSize=0;
+    CHECK(QlgCreateContext(device,&args)==STATUS_SUCCESS && native_binds==2);
+    CHECK(!args.ContextInfo.Caps.Value);
+    CHECK(QlgDestroyContext(args.hContext)==STATUS_SUCCESS && native_releases==1);
+    for(UINT kind=0;kind<3;++kind){
+        args.Flags.Value=0;
+        if(kind==1)args.Flags.SystemContext=1;
+        if(kind==2)args.Flags.GdiContext=1;
+        CHECK(QlgCreateContext(device,&args)==STATUS_SUCCESS && native_binds==2);
+        CHECK(!args.ContextInfo.Caps.Value && args.ContextInfo.AllocationListSize==QLG_BATCH_ALLOCATIONS && args.ContextInfo.PatchLocationListSize==QLG_BATCH_ALLOCATIONS);
+        CHECK(QlgDestroyContext(args.hContext)==STATUS_SUCCESS && native_releases==1);
+    }
+    CHECK(QlgDestroyDevice(device)==STATUS_SUCCESS && data_blocks==blocks-2);
+    core.venus_native_queue_bind=NULL;core.venus_native_queue_release=NULL;
+}
+
+static QLG_OBJECT *native_shared_allocation;
+static UINT native_shared_retains,native_shared_drops,native_shared_acquires,native_shared_releases;
+static LONG native_shared_handle_cookie;
+static NTSTATUS native_shared_retain(void *context,ULONG id,UINT64 *lease)
+{
+    CHECK(context==&core && id==73);++native_shared_retains;*lease=9001;return STATUS_SUCCESS;
+}
+static void native_shared_drop(void *context,UINT64 lease)
+{CHECK(context==&core && lease==9001);++native_shared_drops;}
+static void *APIENTRY native_shared_acquire(const DXGKARGCB_GETHANDLEDATA *query,DXGKARG_RELEASE_HANDLE *reference)
+{
+    CHECK(query->hObject==43 && query->Type==DXGK_HANDLE_ALLOCATION && !query->Flags.Value);
+    ++native_shared_acquires;*reference=&native_shared_handle_cookie;return native_shared_allocation;
+}
+static void APIENTRY native_shared_release(DXGKARGCB_RELEASEHANDLEDATA reference)
+{
+    CHECK(reference.Type==DXGK_HANDLE_ALLOCATION && reference.ReleaseHandle==&native_shared_handle_cookie);
+    ++native_shared_releases;
+}
+static void check_native_shared_allocation_bytes(UINT64 bytes)
+{
+    const UINT blocks=data_blocks;
+    QLG_NATIVE_BUFFER_ALLOCATION_DESC descriptor={0};
+    descriptor.allocation=(QLG_ALLOCATION_DESC){.magic=QLG_PRIVATE_MAGIC,.version=QLG_PRIVATE_VERSION,
+        .bytes=bytes,.kind=QLG_RESOURCE_BUFFER,.shared_id=73,.logical_bytes=bytes};
+    descriptor.native=(QLG_NATIVE_BUFFER_SHARE){.magic=QLG_NATIVE_BUFFER_SHARE_MAGIC,.version=QLG_NATIVE_BUFFER_SHARE_VERSION,
+        .heap_bytes=bytes,.width=257,.allocation_size=bytes,.memory_pool=1,.heap_flags=4,.buffer_kind=1,.buffer_usage=0x201f3};
+    DXGK_ALLOCATIONINFO info={0};info.pPrivateDriverData=&descriptor;info.PrivateDriverDataSize=sizeof(descriptor);
+    DXGKARG_CREATEALLOCATION create={0};create.NumAllocations=1;create.pAllocationInfo=&info;create.Flags.Resource=1;
+    core.venus_allocation_retain=native_shared_retain;core.venus_allocation_release=native_shared_drop;
+    core.services.acquire_handle=native_shared_acquire;core.services.release_handle=native_shared_release;
+    descriptor.native.version++;
+    CHECK(QlgCreateAllocation(&core,&create)==STATUS_INVALID_PARAMETER && !native_shared_retains && data_blocks==blocks);
+    descriptor.native.version--;
+    CHECK(QlgCreateAllocation(&core,&create)==STATUS_SUCCESS && native_shared_retains==1 && !native_shared_drops);
+    native_shared_allocation=info.hAllocation;
+    CHECK(native_shared_allocation->has_native_buffer_allocation &&
+        native_shared_allocation->native_buffer_allocation.native.width==257 && native_shared_allocation->native_buffer_allocation.native.heap_bytes==bytes && info.Size==bytes);
+    DXGKARG_CREATEDEVICE devices[2]={0};
+    CHECK(QlgCreateDevice(&core,&devices[0])==STATUS_SUCCESS && QlgCreateDevice(&core,&devices[1])==STATUS_SUCCESS);
+    QLG_NATIVE_BUFFER_ALLOCATION_DESC incoming=descriptor;
+    DXGK_OPENALLOCATIONINFO opened[2]={{0}};
+    DXGKARG_OPENALLOCATION open={0};open.NumAllocations=1;
+    for(UINT i=0;i<2;++i){
+        opened[i].hAllocation=43;opened[i].pPrivateDriverData=&incoming;opened[i].PrivateDriverDataSize=sizeof(incoming);
+        open.pOpenAllocation=&opened[i];
+        incoming.native.width=258;
+        CHECK(QlgOpenAllocation(devices[i].hDevice,&open)==STATUS_INVALID_PARAMETER && !opened[i].hDeviceSpecificAllocation);
+        incoming.native.width=257;incoming.allocation.shared_id=74;
+        CHECK(QlgOpenAllocation(devices[i].hDevice,&open)==STATUS_INVALID_PARAMETER && !opened[i].hDeviceSpecificAllocation);
+        incoming.allocation.shared_id=73;
+        if(bytes>65536){incoming.native.heap_bytes=65536;CHECK(QlgOpenAllocation(devices[i].hDevice,&open)==STATUS_INVALID_PARAMETER && !opened[i].hDeviceSpecificAllocation);incoming.native.heap_bytes=bytes;}
+        CHECK(QlgOpenAllocation(devices[i].hDevice,&open)==STATUS_SUCCESS && opened[i].hDeviceSpecificAllocation);
+        CHECK(QlgDestroyDevice(devices[i].hDevice)==STATUS_DEVICE_BUSY);
+    }
+    descriptor.native.width=999; // The original caller snapshot is no longer owned.
+    CHECK(native_shared_allocation->native_buffer_allocation.native.width==257);
+    HANDLE allocation=info.hAllocation;
+    DXGKARG_DESTROYALLOCATION destroy={0};destroy.NumAllocations=1;destroy.pAllocationList=&allocation;
+    destroy.hResource=create.hResource;destroy.Flags.DestroyResource=1;
+    CHECK(QlgDestroyAllocation(&core,&destroy)==STATUS_DEVICE_BUSY && !native_shared_drops);
+    for(UINT i=0;i<2;++i){
+        HANDLE handle=opened[i].hDeviceSpecificAllocation;
+        DXGKARG_CLOSEALLOCATION close={0};close.NumAllocations=1;close.pOpenHandleList=&handle;
+        CHECK(QlgCloseAllocation(devices[i].hDevice,&close)==STATUS_SUCCESS);
+        CHECK(QlgDestroyDevice(devices[i].hDevice)==STATUS_SUCCESS && !native_shared_drops);
+    }
+    CHECK(QlgDestroyAllocation(&core,&destroy)==STATUS_SUCCESS && native_shared_drops==1 &&
+        data_blocks==blocks && native_shared_acquires==(bytes>65536?8u:6u) && native_shared_releases==native_shared_acquires);
+    native_shared_allocation=NULL;
+    core.venus_allocation_retain=NULL;core.venus_allocation_release=NULL;
+    core.services.acquire_handle=NULL;core.services.release_handle=NULL;
+    printf("PASS native tagged allocation create,two-device open,immutable import facts,independent close and retained blob retirement\n");
+}
+
+static void check_native_shared_allocation(void){check_native_shared_allocation_bytes(65536);}
+
+static void check_native_shared_image_allocation(void)
+{
+    const UINT blocks=data_blocks,retains=native_shared_retains,drops=native_shared_drops;
+    const BOOLEAN attached=core.memory_attached;core.memory_attached=TRUE;
+    const SIZE_T offsets[]={
+        offsetof(QLG_NATIVE_IMAGE_SHARE,magic),offsetof(QLG_NATIVE_IMAGE_SHARE,version),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,heap_bytes),offsetof(QLG_NATIVE_IMAGE_SHARE,alignment),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,width),offsetof(QLG_NATIVE_IMAGE_SHARE,linear_offset),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,row_pitch),offsetof(QLG_NATIVE_IMAGE_SHARE,depth_pitch),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,array_pitch),offsetof(QLG_NATIVE_IMAGE_SHARE,height),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,depth_or_array),offsetof(QLG_NATIVE_IMAGE_SHARE,resource_type),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,format),offsetof(QLG_NATIVE_IMAGE_SHARE,mip_levels),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,sample_count),offsetof(QLG_NATIVE_IMAGE_SHARE,sample_quality),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,resource_flags),offsetof(QLG_NATIVE_IMAGE_SHARE,initial_state),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,layout),offsetof(QLG_NATIVE_IMAGE_SHARE,linear_layout),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,memory_pool),offsetof(QLG_NATIVE_IMAGE_SHARE,cpu_page),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,heap_flags),offsetof(QLG_NATIVE_IMAGE_SHARE,creation_node),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,visible_node),offsetof(QLG_NATIVE_IMAGE_SHARE,image_usage),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,memory_type_index),offsetof(QLG_NATIVE_IMAGE_SHARE,vk_format),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,vk_flags),offsetof(QLG_NATIVE_IMAGE_SHARE,vk_usage),
+        offsetof(QLG_NATIVE_IMAGE_SHARE,reserved)};
+    core.venus_allocation_retain=native_shared_retain;core.venus_allocation_release=native_shared_drop;
+    core.services.acquire_handle=native_shared_acquire;core.services.release_handle=native_shared_release;
+    for(UINT variant=0;variant<20;++variant) {
+        QLG_NATIVE_IMAGE_ALLOCATION_DESC descriptor={0};
+        descriptor.allocation=(QLG_ALLOCATION_DESC){.magic=QLG_PRIVATE_MAGIC,.version=QLG_PRIVATE_VERSION,
+            .bytes=65536,.kind=QLG_RESOURCE_BUFFER,.shared_id=73,.logical_bytes=65536,
+            .image_format=28,.levels=3,.layers=2};
+        descriptor.native=(QLG_NATIVE_IMAGE_SHARE){.magic=QLG_NATIVE_IMAGE_SHARE_MAGIC,.version=QLG_NATIVE_IMAGE_SHARE_VERSION,
+            .heap_bytes=65536,.width=16,.height=8,.depth_or_array=2,.resource_type=3,.format=28,
+            .mip_levels=3,.sample_count=1,.resource_flags=1,.initial_state=4,.layout=0x100,
+            .memory_pool=1,.heap_flags=0x20,.image_usage=1,.vk_format=37,.vk_flags=8,.vk_usage=31};
+        if(variant==0){descriptor.native.resource_type=2;descriptor.native.height=1;}
+        if(variant==2){descriptor.native.resource_type=4;descriptor.native.depth_or_array=4;descriptor.allocation.layers=1;descriptor.native.vk_flags|=0x20;}
+        if(variant==3 || variant==15){descriptor.native.format=40;descriptor.allocation.image_format=40;descriptor.native.resource_flags=2;
+            descriptor.native.initial_state=0x10;descriptor.native.image_usage=2;descriptor.native.vk_format=126;descriptor.native.vk_usage=39;descriptor.native.vk_flags=0;}
+        if(variant==4){descriptor.native.linear_layout=1;descriptor.native.linear_offset=256;
+            descriptor.native.row_pitch=512;descriptor.native.array_pitch=12288;descriptor.native.mip_levels=descriptor.allocation.levels=1;}
+        if(variant==5){descriptor.native.sample_count=4;descriptor.native.sample_quality=UINT_MAX;
+            descriptor.native.mip_levels=descriptor.allocation.levels=1;descriptor.native.vk_usage=23;}
+        if(variant>=6 && variant<14){
+            static const UINT formats[4]={28,29,87,91},vk_formats[4]={37,43,44,50};UINT color=(variant-6)/2;
+            descriptor.native.format=descriptor.allocation.image_format=formats[color];descriptor.native.vk_format=vk_formats[color];
+            descriptor.native.depth_or_array=descriptor.allocation.layers=1;descriptor.native.mip_levels=descriptor.allocation.levels=1;
+            descriptor.native.linear_layout=1;descriptor.native.linear_offset=256;descriptor.native.row_pitch=512;descriptor.native.depth_pitch=4096;
+            descriptor.native.heap_flags=0x10|((variant&1)?0x20:0);
+        }
+        if(variant==14 || variant==15 || variant==17){descriptor.native.memory_pool=0;descriptor.native.memory_type_index=1;}
+        if(variant>=16){descriptor.native.heap_flags=0x22;}
+        if(variant>=18){
+            descriptor.native.layout=1;descriptor.native.linear_layout=1;
+            descriptor.native.linear_offset=256;descriptor.native.row_pitch=512;
+            descriptor.native.depth_pitch=4096;descriptor.native.array_pitch=8192;
+            descriptor.native.mip_levels=descriptor.allocation.levels=1;
+            if(variant==19){descriptor.native.depth_or_array=descriptor.allocation.layers=1;descriptor.native.heap_flags=0x30;}
+        }
+        DXGK_ALLOCATIONINFO info={0};info.pPrivateDriverData=&descriptor;info.PrivateDriverDataSize=sizeof(descriptor);
+        DXGKARG_CREATEALLOCATION create={0};create.NumAllocations=1;create.pAllocationInfo=&info;create.Flags.Resource=1;
+        descriptor.native.version++;
+        CHECK(QlgCreateAllocation(&core,&create)==STATUS_INVALID_PARAMETER && data_blocks==blocks);
+        descriptor.native.version--;
+        CHECK(QlgCreateAllocation(&core,&create)==STATUS_SUCCESS);
+        native_shared_allocation=info.hAllocation;
+        CHECK(native_shared_allocation->has_native_image_allocation && !native_shared_allocation->has_native_buffer_allocation &&
+            memcmp(&native_shared_allocation->native_image_allocation,&descriptor,sizeof(descriptor))==0);
+        CHECK(!info.Flags.CpuVisible && !info.Flags.Cached);
+        CHECK(info.SupportedReadSegmentSet==(core.memory_attached?(descriptor.native.memory_pool==0?QLM_APERTURE_SEGMENT_MASK:QLM_MEMORY_SEGMENT_MASK):0));
+        CHECK(info.SupportedWriteSegmentSet==info.SupportedReadSegmentSet);
+        QLG_NATIVE_PRIMARY_LAYOUT primary={0};
+        if((variant>=6 && variant<14)||variant==19){CHECK(qlg_native_image_primary_layout(&descriptor,&primary)==1 && primary.width==16 && primary.height==8 && primary.pitch==512 && primary.offset==256 && primary.shared_id==73);
+            CHECK(native_shared_allocation->width==16 && native_shared_allocation->height==8 && native_shared_allocation->pitch==512 && native_shared_allocation->resource_kind==QLG_RESOURCE_BUFFER && native_shared_allocation->primary_format!=0);
+        }else CHECK(qlg_native_image_primary_layout(&descriptor,&primary)==0);
+
+        DXGKARG_CREATEDEVICE devices[2]={0};
+        CHECK(QlgCreateDevice(&core,&devices[0])==STATUS_SUCCESS && QlgCreateDevice(&core,&devices[1])==STATUS_SUCCESS);
+        QLG_NATIVE_IMAGE_ALLOCATION_DESC incoming=descriptor;
+        DXGK_OPENALLOCATIONINFO opened[2]={{0}};DXGKARG_OPENALLOCATION open={0};open.NumAllocations=1;
+        for(UINT device=0;device<2;++device) {
+            opened[device].hAllocation=43;opened[device].pPrivateDriverData=&incoming;opened[device].PrivateDriverDataSize=sizeof(incoming);
+            open.pOpenAllocation=&opened[device];
+            for(UINT field=0;field<ARRAYSIZE(offsets);++field) {
+                incoming=descriptor;((BYTE*)&incoming.native)[offsets[field]]^=1;
+                CHECK(QlgOpenAllocation(devices[device].hDevice,&open)==STATUS_INVALID_PARAMETER);
+            }
+            incoming=descriptor;opened[device].PrivateDriverDataSize=sizeof(QLG_ALLOCATION_DESC);
+            CHECK(QlgOpenAllocation(devices[device].hDevice,&open)==STATUS_INVALID_PARAMETER);
+            opened[device].PrivateDriverDataSize=sizeof(incoming);
+            CHECK(QlgOpenAllocation(devices[device].hDevice,&open)==STATUS_SUCCESS);
+        }
+        CHECK(memcmp(&native_shared_allocation->native_image_allocation,&descriptor,sizeof(descriptor))==0);
+        DXGKARG_DESTROYALLOCATION destroy={0};destroy.NumAllocations=1;destroy.pAllocationList=&info.hAllocation;
+        destroy.Flags.DestroyResource=1;destroy.hResource=create.hResource;
+        CHECK(QlgDestroyAllocation(&core,&destroy)==STATUS_DEVICE_BUSY && native_shared_drops==drops+variant);
+        for(UINT device=0;device<2;++device) {
+            DXGKARG_CLOSEALLOCATION close={0};close.NumAllocations=1;close.pOpenHandleList=&opened[device].hDeviceSpecificAllocation;
+            CHECK(QlgCloseAllocation(devices[device].hDevice,&close)==STATUS_SUCCESS);
+            CHECK(QlgDestroyDevice(devices[device].hDevice)==STATUS_SUCCESS && native_shared_drops==drops+variant);
+        }
+        CHECK(QlgDestroyAllocation(&core,&destroy)==STATUS_SUCCESS && native_shared_drops==drops+variant+1 && data_blocks==blocks);
+        native_shared_allocation=NULL;
+    }
+    CHECK(native_shared_retains==retains+20 && native_shared_drops==drops+20);
+    core.venus_allocation_retain=NULL;core.venus_allocation_release=NULL;
+    core.services.acquire_handle=NULL;core.services.release_handle=NULL;
+    core.memory_attached=attached;
+    printf("PASS20 native texture metadata histories (including ROW_MAJOR array and primary):31 immutable fields,two device opens,failed-open references,exact local/system placement,retained blob and independent retirement\n");
+}
+
+static void check_native_heap_placement(void)
+{
+    const UINT blocks=data_blocks,retains=native_shared_retains,drops=native_shared_drops;
+    const BOOLEAN attached=core.memory_attached;
+    core.venus_allocation_retain=native_shared_retain;core.venus_allocation_release=native_shared_drop;
+    for(UINT connected=0;connected<2;++connected)for(UINT kind=0;kind<5;++kind)for(UINT heap_only=0;heap_only<2;++heap_only){
+        QLG_NATIVE_BUFFER_ALLOCATION_DESC descriptor={0};
+        descriptor.allocation=(QLG_ALLOCATION_DESC){.magic=QLG_PRIVATE_MAGIC,.version=QLG_PRIVATE_VERSION,
+            .bytes=65536,.kind=QLG_RESOURCE_BUFFER,.shared_id=73,.logical_bytes=65536};
+        descriptor.native=(QLG_NATIVE_BUFFER_SHARE){.magic=QLG_NATIVE_BUFFER_SHARE_MAGIC,.version=QLG_NATIVE_BUFFER_SHARE_VERSION,
+            .heap_bytes=65536,.width=heap_only?0:257,.allocation_size=65536,.memory_pool=kind?0:1,
+            .cpu_page=kind==4?0:kind==1?1:kind?2:0,.heap_flags=4,.buffer_kind=kind==4?1:kind==3?3:kind?2:1,
+            .buffer_usage=kind==4?0x201ff:kind==3?0x20023:kind?0x201f1:0x201f3};
+        // A heap-only WRITE_BACK allocation uses the real readback backing role.
+        if(heap_only && kind==2){descriptor.native.buffer_kind=3;descriptor.native.buffer_usage=0x20023;}
+        DXGK_ALLOCATIONINFO info={0};info.pPrivateDriverData=&descriptor;info.PrivateDriverDataSize=sizeof(descriptor);
+        info.FlagsWddm2.Value=0x80000400u;
+        DXGKARG_CREATEALLOCATION create={0};create.NumAllocations=1;create.pAllocationInfo=&info;create.Flags.Resource=1;
+        core.memory_attached=(BOOLEAN)connected;
+        CHECK(QlgCreateAllocation(&core,&create)==STATUS_SUCCESS);
+        CHECK(info.SupportedReadSegmentSet==(connected?(kind?QLM_APERTURE_SEGMENT_MASK:QLM_MEMORY_SEGMENT_MASK):0));
+        CHECK(info.SupportedWriteSegmentSet==info.SupportedReadSegmentSet);
+        CHECK(info.Flags.CpuVisible==(kind!=0 && kind!=4) && info.Flags.Cached==(kind==2 || kind==3));
+        CHECK((info.FlagsWddm2.Value&0x80000400u)==0x80000400u && !info.FlagsWddm2.AccessedPhysically && !info.FlagsWddm2.ExplicitResidencyNotification);
+        HANDLE allocation=info.hAllocation;DXGKARG_DESTROYALLOCATION destroy={0};destroy.NumAllocations=1;
+        destroy.pAllocationList=&allocation;destroy.hResource=create.hResource;destroy.Flags.DestroyResource=1;
+        CHECK(QlgDestroyAllocation(&core,&destroy)==STATUS_SUCCESS && data_blocks==blocks);
+    }
+    CHECK(native_shared_retains==retains+20 && native_shared_drops==drops+20);
+    core.memory_attached=attached;core.venus_allocation_retain=NULL;core.venus_allocation_release=NULL;
+    printf("PASS20 native heap/resource placement cases:exact local/system segments,CPU visibility,WRITE_BACK caching,WRITE_COMBINE,GPU-only system memory and reserved OS flags;no retained allocation leaks\n");
+}
+
+static void check_combined_texture_heap_allocation(void){
+    const UINT blocks=data_blocks,retains=native_shared_retains,drops=native_shared_drops;
+    const BOOLEAN attached=core.memory_attached;core.memory_attached=TRUE;
+    core.venus_allocation_retain=native_shared_retain;core.venus_allocation_release=native_shared_drop;
+    for(UINT pool=0;pool<2;++pool){
+        QLG_NATIVE_BUFFER_ALLOCATION_DESC d={0};
+        d.allocation=(QLG_ALLOCATION_DESC){.magic=QLG_PRIVATE_MAGIC,.version=QLG_PRIVATE_VERSION,.bytes=131072,.kind=QLG_RESOURCE_BUFFER,.shared_id=73,.logical_bytes=131072};
+        d.native=(QLG_NATIVE_BUFFER_SHARE){.magic=QLG_NATIVE_BUFFER_SHARE_MAGIC,.version=QLG_NATIVE_BUFFER_SHARE_VERSION,.heap_bytes=131072,.alignment=65536,.allocation_size=131072,.memory_pool=pool,.heap_flags=0x22,.buffer_kind=1,.memory_type_index=pool?0:1,.buffer_usage=3};
+        DXGK_ALLOCATIONINFO info={0};info.pPrivateDriverData=&d;info.PrivateDriverDataSize=sizeof(d);
+        DXGKARG_CREATEALLOCATION create={0};create.NumAllocations=1;create.pAllocationInfo=&info;create.Flags.Resource=1;
+        CHECK(QlgCreateAllocation(&core,&create)==STATUS_SUCCESS);
+        CHECK(info.SupportedReadSegmentSet==(pool?QLM_MEMORY_SEGMENT_MASK:QLM_APERTURE_SEGMENT_MASK));
+        CHECK(info.SupportedWriteSegmentSet==info.SupportedReadSegmentSet && !info.Flags.CpuVisible && !info.Flags.Cached);
+        DXGKARG_DESTROYALLOCATION destroy={0};destroy.NumAllocations=1;destroy.pAllocationList=&info.hAllocation;destroy.hResource=create.hResource;destroy.Flags.DestroyResource=1;
+        CHECK(QlgDestroyAllocation(&core,&destroy)==STATUS_SUCCESS && data_blocks==blocks);
+    }
+    CHECK(native_shared_retains==retains+2 && native_shared_drops==drops+2);
+    core.venus_allocation_retain=NULL;core.venus_allocation_release=NULL;core.memory_attached=attached;
+    printf("PASS2 combined texture-only carrier allocations:actual local/system segment,exactclass/usage,noCPUaccess,no owner leaks\n");
+}
+
 static void check_processes(void)
 {
     DXGKARG_CREATEPROCESS args = {0};
@@ -3722,6 +4060,38 @@ void main(void)
     init_allocation(&allocation_a, TWO_PAGES);
     init_allocation(&allocation_b, TWO_PAGES);
 
+#ifdef QL_PRIMARY_ONLY
+    check_native_shared_image_allocation();
+    printf("PASS native primary metadata:8 primary format/heap combinations;actual kernel allocation geometry;opaque CPU admission;two-device import and retirement\n");
+    ExitProcess(0);
+#endif
+#ifdef QL_PADDED_BUFFER_ONLY
+    check_native_shared_allocation_bytes(131072);
+    CHECK(data_blocks==0);
+    printf("PASS padded128KiBbuffer allocation:logicalwidth257,exactphysicalsize,two-deviceopenedfacts,valid-smaller-heapforgeryrejected,independentretirement\n");
+    ExitProcess(0);
+#endif
+#ifdef QL_COMBINED_TEXTURE_HEAP_ONLY
+    check_combined_texture_heap_allocation();
+    check_native_shared_image_allocation();
+    CHECK(data_blocks==0);
+    ExitProcess(0);
+#endif
+#ifdef QL_NATIVE_IMAGE_MEMORY_ONLY
+    check_native_shared_image_allocation();
+    CHECK(data_blocks==0);
+    ExitProcess(0);
+#endif
+#ifdef QL_NATIVE_HEAP_ONLY
+    check_native_heap_placement();
+    CHECK(data_blocks==0);
+    ExitProcess(0);
+#endif
+#ifdef QL_NATIVE_CONTEXT_ONLY
+    check_native_context_binding();
+    printf("PASS native context residency:validated bound virtual queues advertise driver-managed residency and no patching;failed binds and legacy virtual contexts preserve ownership and caps\n");
+    ExitProcess(0);
+#endif
     check_geometry_and_queries();
     check_encoding();
     check_page_table_updates();
@@ -3767,6 +4137,11 @@ void main(void)
     check_dependent_requeue();
     check_other_operations();
     check_submit_translation();
+    check_native_context_binding();
+    check_native_shared_allocation();
+    check_native_shared_image_allocation();
+    check_native_heap_placement();
+    check_combined_texture_heap_allocation();
     check_processes();
     check_handle_references();
     check_adapter_queries();

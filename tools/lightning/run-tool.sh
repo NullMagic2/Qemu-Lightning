@@ -16,5 +16,6 @@ exec 9>"$binary_root/.lightning.lock"
 flock -n 9 || { echo 'Another build or cleanup is running.' >&2; exit 1; }
 bootstrap=$(mktemp -d "$binary_root/.bootstrap.XXXXXXXX")
 trap 'rm -rf -- "$bootstrap"' EXIT
-"${RUSTC:-rustc}" --edition=2021 "$source_root/tools/lightning/main.rs" -o "$bootstrap/lightning-build"
+"${RUSTC:-rustc}" --edition=2024 --crate-type=rlib "$source_root/lightning/contracts/src/lib.rs" -o "$bootstrap/liblightning_contracts.rlib"
+"${RUSTC:-rustc}" --edition=2021 "$source_root/tools/lightning/main.rs" --extern "lightning_contracts=$bootstrap/liblightning_contracts.rlib" -o "$bootstrap/lightning-build"
 "$bootstrap/lightning-build" "$source_root" "$@"

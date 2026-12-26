@@ -215,7 +215,7 @@
     "testing_credit": 0
   },
   "genuine_sampler_descriptor_objects": {
-    "scope": "Genuine R0 pfnCreateSampler constructs real selected Vulkan samplers in bounded CPU or shader-visible sampler descriptor heaps, with immutable owned metadata, protected CPU slots, opaque GPU intervals, atomic copies and exact cleanup. Private descriptor ABI1 sampler size/create/increment refusal stays frozen. Sampler shader binding/texture sampling remains unfinished.",
+    "scope": "Genuine R0 pfnCreateSampler constructs real selected Vulkan samplers in bounded CPU or shader-visible sampler descriptor heaps, with immutable owned metadata, protected CPU slots, opaque GPU intervals, atomic copies and exact cleanup. Private descriptor ABI1 sampler size/create/increment refusal stays frozen. Regular sampler binding and Texture2D sampling are implemented by native_sampled_draws; comparison sampling remains unfinished.",
     "abi": "A separate 52-byte normalized raw sampler shape and 52-byte semantic execution plan are generated from Rust with C layout assertions; prior normalized records and private bundle layouts remain unchanged. Distinct genuine public heap size/create/increment callbacks admit sampler heaps. Original R0 D3D12DDIARG_CREATE_SAMPLER/descriptor types remain in C. DWORD-aligned sampler inputs/outputs use the same global protected-range exclusions with the correct four-byte alignment; runtime-cookie and generation alignment stays eight.",
     "state": "All point/linear min/mag/mip combinations and comparison variants, standard float border colors, wrap/mirror/clamp/border/mirror-once and finite ordered LOD state are normalized. Ignored comparison/anisotropy/border fields preserve their raw metadata without enabling unused Vulkan state. Anisotropic filters require actual physical support, optional feature enablement and selected maximum. Reduction filtering, arbitrary custom/integer border variants and complete sampler/shader combinations remain unfinished.",
     "backend": "Exact selected maxSamplerLodBias, maxSamplerAnisotropy and maxSamplerAllocationCount are cached. Optional samplerAnisotropy is enabled only when physically observed; mirror clamp uses the existing required Vulkan1.2 feature. Both real create/destroy procedures must exist before constructing anything. A bounded atomic selected-device quota covers independent cleanup/create overlap. Actual VkSamplerCreateInfo drives vkCreateSampler; failed undefined Vulkan outputs are ignored, and late faults use the existing exact backend-object rollback helper. No CPU-generated sampling or fabricated GPU resource substitutes for the sampler object.",
@@ -292,6 +292,212 @@
     ],
     "scope_unchanged": true,
     "installed_runtime_changed": false,
+    "testing_credit": 0
+  },
+  "native_sampled_draws": {
+    "scope": "Native float Texture2D Sample/SampleBias in PS and SampleLevel/SampleGrad in VS/PS, signed coordinates/gradients and constant 2D texel offsets, one mip and one selected layer, finite root descriptor tables and regular samplers.",
+    "production_changes": [
+      "Genuine native shader creation loads sampled-texture compilation and retains texture/sampler usage through shader and pipeline lifetimes.",
+      "Graphics pipelines own typed Vulkan layouts that combine sampled images, samplers and CBVs, with explicit bindings and actual selected-device descriptor limits.",
+      "Draw submission resolves the current Texture2D SRV and regular sampler descriptors, writes real descriptor sets, and retains each consumed generation through GPU completion.",
+      "Whole-image render-target/shader-read transitions preserve the consuming vertex/pixel state. Actual Vulkan barriers enclose each texture read, and simultaneous source/attachment aliases reject.",
+      "Completed command lists support post-Close texture/sampler updates, repeated execution and robust null texture descriptors. Pending draws prevent replacement of consumed views and samplers.",
+      "Native Texture2D SampleBias executes in pixel shaders; SampleGrad executes in vertex and pixel shaders.",
+      "Native sampling accepts signed source coordinates and gradients, plus constant signed 2D texel offsets in the official four-bit instruction fields.",
+      "Known typed texture annotations and texel-offset annotations are validated before raw operand decoding; unknown annotations and offsets on the absent Z dimension reject."
+    ],
+    "limits": "Existing root DWORD, finite binding and selected Vulkan descriptor limits apply. Public native feature-level admission remains unchanged.",
+    "remaining": [
+      "Dynamic descriptor indexing, broader raw/structured buffer and image operations, texture mips and additional shader stages.",
+      "Remaining minimum native shader/binding capabilities and mandatory driver callbacks.",
+      "Windows-managed D3D12 device creation, execution and teardown qualification."
+    ],
+    "testing_credit": 0
+  },
+  "native_indexed_uniforms": {
+    "scope": "Dynamic vector indexing inside descriptor-backed constant buffers for native VS/PS SM5.0/5.1. Descriptor-array indexing and physical-address root indexing remain separate gaps.",
+    "production_changes": [
+      "An additive driver-resource compiler protocol supports dynamically indexed uniform-buffer vectors in native vertex and pixel shaders, including base offsets and signed reads.",
+      "The production loader selects that protocol when available and preserves the earlier compiler entry/frame contracts and physical-address root restrictions.",
+      "Dynamic CBV reads retain the declared buffer requirements while Vulkan robustBufferAccess2 governs the actual descriptor range, including legal shorter CBV descriptors.",
+      "Genuine native shader/pipeline creation and descriptor-set draw replay support a dynamic array selected by a second uniform buffer.",
+      "Indexed uniforms coexist with sampled textures and regular samplers in the same native shader."
+    ],
+    "protocol": "Feature4194304 and CompileDriverResources use table-frame flags2 for indexed uniforms and flags3 for indexed uniforms plus sampled textures. Earlier entries retain their original flags and scope.",
+    "verification": "Genuine modeled WDK shader/pipeline/draw callbacks plus real Vulkan pixels on RADV and llvmpipe. Dynamic numeric values are verified on Vulkan; modeled dynamic reads record bindings without inventing values.",
+    "remaining": [
+      "Dynamic descriptor indexing, broader raw/structured buffer and image operations, texture mips and additional shader stages.",
+      "Remaining minimum native shader/binding capabilities and mandatory driver callbacks.",
+      "Windows-managed D3D12 device creation, execution and teardown qualification."
+    ],
+    "testing_credit": 0
+  },
+  "native_root_uniforms": {
+    "scope": "Dynamic vector indexing inside root CBVs for native VS/PS SM5.0/5.1, alongside the existing descriptor-table uniform path.",
+    "production_changes": [
+      "Native vertex and pixel shaders support dynamically indexed root CBVs through bounded uniform descriptors, retaining the actual allocation tail rather than requiring the shader declaration to fit.",
+      "Compiler metadata identifies descriptor-backed root CBVs independently of images and samplers. Existing compiler entries and static physical-address paths retain their prior contracts.",
+      "Per-pipeline layouts combine root uniform descriptors with table CBVs, sampled textures and samplers using the selected Vulkan descriptor limits.",
+      "A shared root CBV can supply an address to one stage and a uniform descriptor to another stage. Submission retains both the original static prefix and the bounded descriptor range.",
+      "Native root-CBV recording, null binding, shader retirement and replay use the same retained buffer and receipt lifetimes as the existing implementation."
+    ],
+    "protocol": "Feature8388608 admits ROOT_UNIFORM kind10 only through CompileDriverResources; GetDescriptorBindings returns24 bytes: image, sampler and root-uniform usage masks. The original GetSampledBindings16-byte query is unchanged.",
+    "verification": "Genuine WDK creation/binding/draw callbacks in the modeled ICD and pixel verification on real RADV and llvmpipe. This is not public Windows runtime qualification.",
+    "remaining": [
+      "Dynamic descriptor-array indexing, broader raw/structured buffer and image operations, texture mips and additional shader stages.",
+      "Remaining minimum native shader/binding capabilities and mandatory driver callbacks.",
+      "Windows-managed D3D12 device creation, execution and teardown qualification."
+    ],
+    "testing_credit": 0
+  },
+  "native_typed_texel_loads": {
+    "scope": "Typed float Texture2D.Load in native VS/PS SM5.0/5.1",
+    "production_changes": [
+      "Native SM5.0/5.1 vertex and pixel shaders execute float Texture2D.Load without a sampler.",
+      "Typed texel loads support live integer coordinates, constant signed texel offsets and actual robustImageAccess2 bounds for out-of-range texels and absent mip levels.",
+      "Image-only compiler usage masks drive native shader creation, per-pipeline descriptor layouts and descriptor-set draw submission.",
+      "Native draw execution preserves source image state, null image semantics, replay and exact view/receipt ownership while leaving unused sampler generations independent."
+    ],
+    "remaining": [
+      "Texture dimensions and gather/comparison operations, additional image dimensions/mips and typed integer image formats.",
+      "Dynamic descriptor-array indexing, broader buffer operations, additional shader stages and remaining mandatory DDI contracts.",
+      "Windows-managed D3D12 device creation, execution and teardown qualification."
+    ],
+    "testing_credit": 0
+  },
+  "native_image_queries": {
+    "scope": "Float Texture2D.GetDimensions in native VS/PS SM5.0/5.1",
+    "production_changes": [
+      "Native SM5.0/5.1 vertex and pixel shaders query float Texture2D dimensions and mip counts using integer or floating results.",
+      "Resource queries use the same image-only binding metadata and native per-pipeline layouts as typed texture loads.",
+      "Runtime mip selection and null descriptors execute through the upstream ImageQuery instructions and the real Vulkan nullDescriptor contract.",
+      "The SPIR-V ImageQuery capability is admitted only by the existing proved native image-binding protocol; earlier shared compiler policies retain their scope."
+    ],
+    "remaining": [
+      "Dynamic raw and structured buffer indexing, descriptor arrays, gather/comparison operations, additional image dimensions/mips and typed integer formats.",
+      "Additional shader stages, complete minimum native shader/binding capabilities and mandatory DDI contracts.",
+      "Windows-managed D3D12 device creation, execution and teardown qualification."
+    ],
+    "testing_credit": 0
+  },
+  "native_storage_srvs": {
+    "scope": "Runtime indexed raw and structured SRVs in native VS/PS, direct roots and finite descriptor tables",
+    "production_changes": [
+      "Native SM5.0/5.1 vertex and pixel shaders read raw and structured buffer SRVs at runtime indices through bounded Vulkan storage descriptors.",
+      "Finite resource tables and direct root SRVs retain actual view ranges and allocation tails, including buffers larger than the old 64 KiB static footprint limit. Null views and root tails containing no complete DWORD return zero.",
+      "Generic driver SRV bindings resolve typed image versus raw/structured buffer declarations before upstream compilation, allowing sampled images, samplers and indexed buffers in one shader.",
+      "Per-pipeline layouts and submission pools include selected-device storage-buffer limits and descriptor types. Native UPLOAD buffers carry the required storage usage.",
+      "Vulkan-bindable offsets use their original backing. Other legal structured-view offsets use exact-range GPU staging copies before their draw, with transfer-to-shader visibility and receipt-owned buffers.",
+      "Native recording, replay, pre-attempt failure cleanup and detached pending reset preserve actual resource, descriptor, staging and pipeline owners. Static physical-address shader paths remain available."
+    ],
+    "protocol": "Feature67108864 and driver binding kind8 select real image or bounded storage-buffer translation from declarations. The additive GetStorageBindings8-byte query preserves GetDescriptorBindings24 and GetSampledBindings16. Earlier compiler frame/entry contracts remain supported.",
+    "remaining": [
+      "Dynamic UAV reads/writes and broader compute execution, typed buffer formats, descriptor-array indexing and additional shader stages.",
+      "Additional texture dimensions, mip chains, gather/comparison operations and remaining minimum native shader/binding contracts.",
+      "Remaining mandatory device/list/queue callbacks, compatible kernel scheduling and Windows-managed D3D12 device creation, execution and teardown qualification."
+    ],
+    "testing_credit": 0
+  },
+  "native_compute_buffers": {
+    "scope": "Bounded runtime-indexed native raw/structured compute buffers",
+    "production_changes": [
+      "Native CS5.0/5.1 compilation supports compute thread/group system values, upstream arithmetic and control flow, raw and structured SRV/UAV indexing, workgroup shared memory and synchronization, storage atomics and logical buffer-dimension queries.",
+      "An additive compute compiler entry, feature134217728, UAV binding kind9 and a 16-byte result-owned compute-usage query preserve the existing graphics and static compute compiler frames.",
+      "Compute pipelines own selected-device-checked storage layouts and a private read-only descriptor-bounds set. All raw and structured accesses check logical DWORD bounds before adding the Vulkan descriptor-alignment bias; null reads return zero and invalid writes are discarded.",
+      "Writable and aliased views retain their original Vulkan buffers. The queue uploads descriptor bounds only, binds both descriptor sets, applies read/write visibility and retains metadata buffers and descriptor pools until the actual native timeline receipt completes or drains.",
+      "Native direct roots and copied finite tables retain real allocation tails, view ranges, declared structure strides, resource states and shader/pipeline owners. Bounded compute UAVs admit multiple workgroups and GPU-indirect dispatch without the older static-address one-workgroup restriction.",
+      "Compute resource footprints stay separate from graphics stage I/O. Unused graphics sampler tables do not invalidate a compute root signature."
+    ],
+    "remaining": [
+      "Typed buffer and texture UAVs, compute sampled images, UAV counters and descriptor-register arrays; broader texture dimensions, mip chains and remaining graphics shader stages.",
+      "Full minimum native shader-model/resource-binding coverage and remaining mandatory device/list/queue callbacks.",
+      "Compatible Windows kernel/runtime integration and genuine Windows-managed D3D12 device creation, execution and teardown. No minimum shader model or feature level has been promoted."
+    ],
+    "testing_credit": 0
+  },
+  "native_r32_typed_buffers": {
+    "scope": "Native compute R32 typed buffer SRVs/UAVs",
+    "production_changes": [
+      "Native compute shaders implement typed R32_FLOAT, R32_UINT and R32_SINT buffer SRV/UAV loads, stores, integer atomics and logical element-count queries, using the existing bounded scalar storage-buffer path.",
+      "Typed buffer lowering preserves numeric classes and signed indices, expands in-range R32 reads to (x,0,0,1), returns all zero components out of range, and discards invalid writes. Its ordinary scalar access chains consume the existing logical bounds and descriptor-alignment metadata.",
+      "Globally coherent typed UAV declarations retain coherence, and image-memory semantics are translated to storage-buffer semantics for barriers and atomics. Original aliased GPU buffers remain shared; no CPU payload read or writable staging-copy path is introduced.",
+      "An additive compute flag5 and feature268435456 opt into typed buffers. The existing flag4 behavior stays intact. Result-owned GetBufferFormats128 publishes exact per-binding R32 scalar formats without changing older result getters.",
+      "Native shader creation, pipeline requirements and deferred table hydration retain and check shader numeric formats. R32 typed SRVs and UAVs support copied format-bearing table descriptors. Typed direct roots are rejected because they carry no view format. Existing raw and structured bindings preserve their contracts."
+    ],
+    "remaining": [
+      "Typed buffer use in graphics stages, additional typed buffer formats, texture UAVs, compute sampled images, UAV counters and register arrays.",
+      "Broader texture shapes/mips and remaining minimum graphics shader stages. Remove remaining fixed flat-binding limits before claiming the full minimum resource-binding contract.",
+      "Mandatory public callback and kernel/runtime integration closure, followed by genuine Windows-managed D3D12 device creation, execution and teardown. No shader model, option tier or feature level is promoted by this patch."
+    ],
+    "testing_credit": 0
+  },
+  "native_general_graphics_resources": {
+    "production_changes": [
+      "Native VS/PS general arithmetic and control flow use the upstream compiler while a shared declaration/operand pass collects real IO and resource usage. The driver no longer needs a separate proof grammar for each new graphics arithmetic instruction. A small structural temp-declaration check prevents a reproduced upstream assertion on malformed bytecode.",
+      "Graphics shaders implement bounded R32 float/uint/sint Buffer and RWBuffer operations, raw/structured storage access and integer atomics. SV_IsFrontFace and pixel shaders without color outputs are admitted. Output usage records actual written lanes rather than treating declarations as writes.",
+      "General graphics buffers coexist with sampled float Texture2D images, samplers, dynamically indexed CBVs, image dimensions and ordinary stage IO. Mixed buffer lowering retains image query capability and exact sampled resource metadata.",
+      "Graphics pipelines specialize descriptor layouts for both stages, count bounds metadata against actual limits and retain readonly metadata at set1 through the native draw receipt. Metadata barriers execute before dynamic rendering. Readonly typed storage buffers carry their NonWritable decoration.",
+      "Actual selected vertex/fragment storage-write features are enabled only when supported, and writable graphics stages require them. Original writable aliases, logical view ends, null descriptors, DWORD offsets and old physical-address SRV coexistence remain on the common queue/resource path.",
+      "Genuine WDK shader creation, pipeline linking, typed table views and native DrawInstanced recording retain and release those graphics resources. Earlier private shader entry frames remain available. Native buffer table fixture descriptors now carry the required identity component mapping and raw alignment, with explicit successful-creation checks."
+    ],
+    "remaining": [
+      "Broader typed formats and texture shapes/mips, texture UAVs, compute sampled images, comparison sampling, UAV counters and descriptor register arrays.",
+      "Geometry, hull and domain stages; complete minimum resource-binding scale beyond the flat64-binding limit.",
+      "Remaining mandatory public callbacks and kernel/runtime integration, then Windows-managed native D3D12 device creation, execution and teardown. No complete shader model, feature level or tier is promoted."
+    ],
+    "testing_credit": 0
+  },
+  "native_compute_sampled_images": {
+    "production_changes": [
+      "Compute shaders sample and load float Texture2D images and query image dimensions alongside typed/raw/structured buffer SRVs/UAVs and descriptor-backed CBVs. An additive ComputeResources flag6 and feature1073741824 enable sampled compute resources while flags4/5 retain their earlier contracts.",
+      "The shared upstream declaration/resource collector handles actual compute image and sampler usage with ALL visibility. Native shader and compute pipeline leases retain exact image/sampler masks instead of dropping them. Selected compute descriptor layouts include sampled images, samplers, uniforms, storage and readonly buffer bounds, with real device limit checks.",
+      "Native compute command recording retains sampled-image state transactions and table keys through non-pixel reads. Queue image transitions include the compute stage, and descriptor pools, metadata and writable buffer aliases share the established native dispatch receipt and cleanup path.",
+      "Genuine WDK compute shader, root, pipeline, mixed buffer/texture/CBV/sampler descriptor and dispatch recording callbacks own and retire the selected objects. The actual Vulkan compute path executes texture sampling, loads, dimensions and buffer results without CPU evaluation."
+    ],
+    "remaining": [
+      "Additional image shapes/mips/formats, comparison sampling, texture UAVs, counters and descriptor register arrays; current compute sampled support is float Texture2D.",
+      "Geometry/hull/domain stages and the full minimum resource-binding scale beyond flat64 bindings.",
+      "Ordered mixed graphics/compute DIRECT-list integration, remaining mandatory callbacks/kernel scheduling and Windows-managed device creation, execution and teardown. No shader model, feature level or option tier is promoted."
+    ],
+    "testing_credit": 0
+  },
+  "native_uav_counter_descriptor_ownership": {
+    "status": "implemented descriptor creation/copy/lifetime;counter shader execution incomplete",
+    "production_changes": [
+      "Original R0 structured buffer UAV creation now accepts an application counter resource and exact byte offset. Counter metadata is additive; the existing56-byte buffer-view ABI and private version1 descriptor bundle remain unchanged.",
+      "Rust validates structured nonnull data,UNKNOWN format,no RAW flag,4096-byte counter placement and a complete four-byte counter span. Exact buffer resource/cookie generations are retained independently; same-resource data and counter storage are supported. Failed counter retention releases the temporary data owner and preserves the old descriptor.",
+      "A counter-specific resource lease admits DEFAULT,UPLOAD and READBACK backing without widening ordinary CBV/SRV/UAV heap classes. Descriptor creation/copy does not initialize or reset the application counter and does not claim an execution range or prevent legal CPU mapping.",
+      "Simple and ranged descriptor copies preserve the counter resource generation and offset transactionally. Independent staging/shader-visible owners retain both data and counter backing; replacement,failed copy and final retirement release the correct references. Submission slot snapshots carry immutable counter identity and actual backing offset; CPU/GPU UAV clear descriptor matching also compares counter identity."
+    ],
+    "verification": {
+      "ABI_executables_passed": 34,
+      "ABI_executables_executed": 34,
+      "pure_Rust_cases_passed": 94,
+      "counter_descriptor_fixture_profiles": 3,
+      "heap_classes_per_profile": [
+        "DEFAULT",
+        "UPLOAD",
+        "READBACK"
+      ],
+      "distinct_and_same_resource_counter_ownership": true,
+      "invalid_creation_and_late_copy_rollback": true,
+      "counter_application_bytes_unchanged": true,
+      "metadata_output_exclusion": true,
+      "counter_GPU_execution_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "pipeline_build_id": "e1b7092d0ab2461b9e1d2f82ca9f42abf2f8fd8cc74e14e7e233b0c0dfe793d9",
+      "source_build_fingerprint_verified": true,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Connect append,consume,IncrementCounter and DecrementCounter translation to physical Vulkan counter descriptors and immutable pipeline/cache metadata,including dynamic UAV indexing.",
+      "Hydrate counter execution ranges and exact per-command states,include atomic ordering and selected-device limits,and retain counters through real GPU submission,completion,replay and teardown.",
+      "Implement the required missing-counter native device-removal behavior and remaining complete minimum shader,resource-binding,format and option contracts.",
+      "Complete mandatory native callbacks,kernel scheduling/presentation and Windows-managed device creation,execution,repeat use and teardown. D1 retains the full100% target."
+    ],
+    "alignment_authority": "D3D12_UAV_COUNTER_PLACEMENT_ALIGNMENT=4096 in the owned Microsoft WDK and DirectX-Specs CountersAndQueries",
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-uav-counter.json",
     "testing_credit": 0
   }
 }

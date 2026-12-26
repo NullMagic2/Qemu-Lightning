@@ -3,16 +3,19 @@
 //! Created: 2026-10-25
 //! Architecture: Host-only planning; the guest backend owns privileged installation.
 mod bundle;
+pub mod guest_ffi;
+pub mod guest_plan;
+pub mod guest_recovery;
+pub mod guest_setup;
 pub use bundle::prepare_executable;
 
 use anyhow::{bail, ensure, Context, Result};
+use lightning_protocol::{bundle as protocol_bundle, sha256, wire};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
-    path::{Component, Path},
+    path::Path,
     process::Command,
 };
 
@@ -20,8 +23,8 @@ pub const SCHEMA: u32 = 1;
 pub const MAX_PACKAGES: usize = 64;
 const MAX_FILES: usize = 256;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-const MAX_PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_TOTAL_PAYLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_PAYLOAD_BYTES: u64 = protocol_bundle::MAX_PAYLOAD_BYTES;
+const MAX_TOTAL_PAYLOAD_BYTES: u64 = protocol_bundle::MAX_TOTAL_PAYLOAD_BYTES;
 const MAX_TOTAL_FILES: usize = 512;
 const SETUP_NAME: &str = "GuestPackageSetup.exe";
 
@@ -88,39 +91,13 @@ fn identifier(text: &str) -> bool {
         && !text.ends_with('.')
 }
 pub fn valid_package_id(text: &str) -> bool {
-    identifier(text) && !reserved_name(text)
-}
-fn reserved_name(part: &str) -> bool {
-    let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+    identifier(text) && !wire::is_reserved_windows_name(text)
 }
 fn relative(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() < 180
-        && text.is_ascii()
-        && !text.bytes().any(|byte| byte < 32)
-        && !text.contains([
-            '\\', ':', '\n', '\r', '%', ';', '=', '"', '*', '?', '<', '>', '|',
-        ])
-        && Path::new(text)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
-        && text.split('/').all(|part| {
-            !part.is_empty()
-                && part != "."
-                && part != ".."
-                && !part.ends_with([' ', '.'])
-                && !reserved_name(part)
-        })
+    protocol_bundle::is_safe_package_relative_path(text)
 }
 fn hash(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    sha256::is_valid_hex(text)
 }
 
 impl Catalog {
@@ -147,7 +124,7 @@ impl Catalog {
         for package in &self.packages {
             ensure!(
                 identifier(&package.id)
-                    && !reserved_name(&package.id)
+                    && !wire::is_reserved_windows_name(&package.id)
                     && ids.insert(package.id.to_ascii_lowercase()),
                 "Invalid or duplicate package ID"
             );
@@ -240,6 +217,44 @@ impl Catalog {
             })
             .collect()
     }
+    pub fn default_package_id(&self, hint: &str) -> Option<&str> {
+        let lower = hint.to_ascii_lowercase();
+        if lower.contains("reactos") {
+            if let Some(pkg) = self
+                .packages
+                .iter()
+                .find(|p| p.os == "reactos" && p.id == "xhci")
+                .or_else(|| self.packages.iter().find(|p| p.os == "reactos"))
+            {
+                return Some(&pkg.id);
+            }
+        }
+        self.packages
+            .iter()
+            .find(|p| p.os == "windows" && p.id == "qemu-lightning-graphics")
+            .or_else(|| self.packages.iter().find(|p| p.os == "windows"))
+            .or_else(|| self.packages.first())
+            .map(|p| p.id.as_str())
+    }
+    pub fn verified_standalone_installer(
+        &self,
+        root: &Path,
+        os: &str,
+    ) -> Result<Option<(&Package, Vec<u8>)>> {
+        let Some(pkg) = self
+            .packages
+            .iter()
+            .find(|p| p.os == os && p.id == "qemu-lightning-graphics")
+            .or_else(|| self.packages.iter().find(|p| p.os == os))
+        else {
+            return Ok(None);
+        };
+        let Some(exe) = pkg.standalone_installer() else {
+            return Ok(None);
+        };
+        let bytes = verified_read(root, &exe.source, &exe.sha256)?;
+        Ok(Some((pkg, bytes)))
+    }
     pub fn resolve(&self, selected: &[String]) -> Result<Vec<&Package>> {
         self.validate()?;
         ensure!(
@@ -308,7 +323,22 @@ impl Catalog {
     }
 }
 
-fn verified_copy(root: &Path, source: &str, expected: &str, destination: &Path) -> Result<()> {
+impl Package {
+    pub fn standalone_installer(&self) -> Option<&Payload> {
+        if self.os != "windows" || !self.drivers.is_empty() {
+            return None;
+        }
+        let mut installers = self.files.iter().filter(|f| {
+            f.destination.is_empty() && f.source.to_ascii_lowercase().ends_with(".exe")
+        });
+        match (installers.next(), installers.next()) {
+            (Some(exe), None) => Some(exe),
+            _ => None,
+        }
+    }
+}
+
+fn verified_source_path(root: &Path, source: &str) -> Result<std::path::PathBuf> {
     ensure!(relative(source), "Unsafe package source path");
     let mut path = root.to_path_buf();
     for component in Path::new(source).components() {
@@ -323,20 +353,30 @@ fn verified_copy(root: &Path, source: &str, expected: &str, destination: &Path) 
         file.file_type().is_file() && file.len() <= MAX_PAYLOAD_BYTES,
         "Invalid or oversized package payload"
     );
+    Ok(path)
+}
+
+fn verified_read(root: &Path, source: &str, expected: &str) -> Result<Vec<u8>> {
+    let path = verified_source_path(root, source)?;
+    let bytes = fs::read(&path)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_PAYLOAD_BYTES,
+        "Invalid or oversized package payload"
+    );
+    ensure!(
+        sha256::digest_hex(&bytes) == expected,
+        "Package payload hash mismatch: {source}"
+    );
+    Ok(bytes)
+}
+
+fn verified_copy(root: &Path, source: &str, expected: &str, destination: &Path) -> Result<()> {
+    let path = verified_source_path(root, source)?;
     fs::create_dir_all(destination.parent().context("No payload parent")?)?;
     fs::copy(&path, destination)?;
     let mut input = fs::File::open(destination)?;
-    let mut sha = Sha256::new();
-    let mut buffer = [0u8; 65536];
-    loop {
-        let bytes = input.read(&mut buffer)?;
-        if bytes == 0 {
-            break;
-        }
-        sha.update(&buffer[..bytes]);
-    }
     ensure!(
-        format!("{:x}", sha.finalize()) == expected,
+        sha256::digest_reader_hex(&mut input)? == expected,
         "Package payload hash mismatch: {source}"
     );
     Ok(())
@@ -356,7 +396,14 @@ fn snapshot(
     );
     fs::create_dir_all(output.parent().context("No media parent")?)?;
     let staging = tempfile::tempdir_in(output.parent().unwrap())?;
-    fs::copy(setup, staging.path().join(SETUP_NAME))?;
+    let standalone_setup = (packages.len() == 1)
+        .then(|| packages[0].standalone_installer())
+        .flatten();
+    if let Some(exe) = standalone_setup {
+        verified_copy(root, &exe.source, &exe.sha256, &staging.path().join(SETUP_NAME))?;
+    } else {
+        fs::copy(setup, staging.path().join(SETUP_NAME))?;
+    }
     let mut plan = format!(
         "[setup]\nschema={SCHEMA}\nos={}\narch={}\npackages={}\n",
         packages[0].os,
@@ -388,6 +435,9 @@ fn snapshot(
             &staging.path().join(&p.id).join("LICENSE.txt"),
         )?;
         for (file_index, f) in p.files.iter().enumerate() {
+            if standalone_setup.is_some_and(|exe| exe.source == f.source) {
+                continue;
+            }
             verified_copy(
                 root,
                 &f.source,
@@ -574,7 +624,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let out = tempfile::tempdir().unwrap();
         fs::write(root.path().join("data"), b"checked payload").unwrap();
-        let expected = format!("{:x}", Sha256::digest(b"checked payload"));
+        let expected = sha256::digest_hex(b"checked payload");
         assert!(verified_copy(root.path(), "data", &expected, &out.path().join("copy")).is_ok());
         assert!(verified_copy(
             root.path(),
@@ -590,5 +640,48 @@ mod tests {
                 verified_copy(root.path(), "link", &expected, &out.path().join("link")).is_err()
             );
         }
+    }
+    #[test]
+    fn selects_default_package_and_verifies_standalone_installer() {
+        let root = tempfile::tempdir().unwrap();
+        let exe_bytes = b"MZ-fake-windows-installer";
+        let lic_bytes = b"GPLv2";
+        fs::write(root.path().join("setup.exe"), exe_bytes).unwrap();
+        fs::write(root.path().join("LICENSE.txt"), lic_bytes).unwrap();
+        let exe_sha = sha256::digest_hex(exe_bytes);
+        let lic_sha = sha256::digest_hex(lic_bytes);
+        let mut win = package("qemu-lightning-graphics", &[]);
+        win.os = "windows".into();
+        win.arch = "amd64".into();
+        win.version = "0.1.0.928".into();
+        win.license = Payload {
+            source: "LICENSE.txt".into(),
+            sha256: lic_sha,
+            destination: String::new(),
+            previous_sha256: vec![],
+            reboot: false,
+            boot_service: String::new(),
+        };
+        win.files = vec![Payload {
+            source: "setup.exe".into(),
+            sha256: exe_sha,
+            destination: String::new(),
+            previous_sha256: vec![],
+            reboot: false,
+            boot_service: String::new(),
+        }];
+        let ros = package("xhci", &[]);
+        let catalog = Catalog {
+            schema: SCHEMA,
+            packages: vec![ros, win],
+        };
+        assert_eq!(catalog.default_package_id("Windows 11"), Some("qemu-lightning-graphics"));
+        assert_eq!(catalog.default_package_id("ReactOS 0.4"), Some("xhci"));
+        let (pkg, bytes) = catalog
+            .verified_standalone_installer(root.path(), "windows")
+            .unwrap()
+            .unwrap();
+        assert_eq!(pkg.version, "0.1.0.928");
+        assert_eq!(bytes, exe_bytes);
     }
 }

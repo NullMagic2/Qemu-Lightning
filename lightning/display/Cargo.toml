@@ -1,0 +1,21 @@
+# Module: lightning.display.package
+# Purpose: Pure-Rust QEMU Lightning display presentation, cursor policy, receipts,
+#          GTK damage planner, and GDI GPU offload engine.
+# Created: 2026-12-25
+[package]
+name = "lightning-display"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+name = "lightning_display"
+crate-type = ["rlib", "staticlib"]
+
+[features]
+default = ["opengl"]
+opengl = []
+
+[dependencies]
+lightning-contracts = { path = "../contracts" }

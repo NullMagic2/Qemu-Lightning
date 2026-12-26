@@ -12,6 +12,7 @@
 #include "miniport.h"
 #include "internal.h"
 #include "gpuva.h"
+#include "../guest-vulkan/native_job.h"
 
 #if QLG_WDDM2
 
@@ -1631,14 +1632,30 @@ NTSTATUS QlgWddm2TranslateSubmit(const DXGKARG_SUBMITCOMMANDVIRTUAL *virtual_arg
         args->pDmaBufferPrivateData = virtual_args->pDmaBufferPrivateData;
         args->DmaBufferPrivateDataSize = virtual_args->DmaBufferPrivateDataSize;
         args->DmaBufferPrivateDataSubmissionEndOffset = virtual_args->DmaBufferSize;
+    } else if(virtual_args->DmaBufferSize && virtual_args->hContext &&
+              !virtual_args->Flags.ContextSwitch){
+        QLV_NATIVE_COMMAND command;
+        DXGK_SUBMITCOMMANDFLAGS allowed={0};allowed.Resubmission=1;
+        if(virtual_args->DmaBufferSize!=sizeof(command) || !virtual_args->DmaBufferVirtualAddress ||
+           virtual_args->DmaBufferVirtualAddress%sizeof(UINT64) ||
+           virtual_args->DmaBufferUmdPrivateDataSize!=sizeof(command) ||
+           virtual_args->DmaBufferPrivateDataSize<sizeof(command) ||
+           !virtual_args->pDmaBufferPrivateData || (virtual_args->Flags.Value&~allowed.Value))
+            return STATUS_NOT_SUPPORTED;
+        RtlCopyMemory(&command,virtual_args->pDmaBufferPrivateData,sizeof(command));
+        if(command.magic!=QLV_NATIVE_COMMAND_MAGIC || command.version!=QLV_NATIVE_JOB_VERSION ||
+           command.bytes!=sizeof(command) || !command.job || command.reserved)
+            return STATUS_INVALID_PARAMETER;
+        args->DmaBufferSize=sizeof(command);
+        args->DmaBufferSubmissionEndOffset=sizeof(command);
+        args->pDmaBufferPrivateData=virtual_args->pDmaBufferPrivateData;
+        args->DmaBufferPrivateDataSize=virtual_args->DmaBufferPrivateDataSize;
+        args->DmaBufferPrivateDataSubmissionEndOffset=sizeof(command);
     } else if (virtual_args->DmaBufferSize || !virtual_args->hContext ||
                virtual_args->Flags.ContextSwitch)
-        /* W5: an empty packet of a GPU-VA context (a present or flip marker,
-         * null rendering) completes in order as a fence-only packet; dxgkrnl
-         * programs flips itself through SetVidPnSourceAddress. Packets with
-         * commands have no format before a D3D12 user-mode driver exists
-         * (stage 4), and CPU copy commands are never taken from DMA that user
-         * mode wrote. */
+        /* Empty present/flip/null markers retain their ordered fence path.
+         * A nonempty native packet must match the immutable-job ticket above;
+         * arbitrary CPU-copy commands are never executed from user DMA. */
         return STATUS_NOT_SUPPORTED;
     args->hContext = virtual_args->hContext;
     args->SubmissionFenceId = virtual_args->SubmissionFenceId;

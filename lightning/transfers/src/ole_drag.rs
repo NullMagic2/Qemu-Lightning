@@ -1,583 +1,235 @@
 //! Module: lightning.transfers.ole_drag
 //! Purpose: Continue file drags between the Windows desktop and the emulator boundary.
 //! Created: 2026-10-09
-//! Architecture: OLE objects stay on the UI STA; worker threads carry owned paths only.
-use super::{wire, Client};
+//! Architecture: Edge targets and synthetic drags use separate STAs. Only paths cross threads.
+use super::{
+    win32::{
+        com::{
+            self, ComPtr, DataObjectRef, DragAction, DropSourceHandler, DropTargetHandler,
+            OleInitGuard, DROPEFFECT_COPY,
+        },
+        shell,
+        shell_drop::{self, ShellDropDataObject},
+        window::{self as w32, OwnedWindow, Point},
+        Hwnd,
+    },
+    wire, Client,
+};
 use std::{
-    ffi::c_void,
-    io,
+    fs::{self, OpenOptions},
+    io::{self, Write},
     path::PathBuf,
-    ptr,
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc, Arc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-type Handle = *mut c_void;
-type Hr = i32;
-const COPY: u32 = 1;
-const CF_HDROP: u16 = 15;
-const NO_INTERFACE: Hr = 0x80004002u32 as i32;
+
 const EDGE_PIXELS: i32 = 4;
-const STATIC_NOTIFY: u32 = 0x100; // STATIC controls otherwise return HTTRANSPARENT.
-const POPUP_WINDOW: u32 = 0x80000000;
-#[cfg(test)]
-const VISIBLE_WINDOW: u32 = 0x10000000;
-const LAYERED_NOACTIVATE_TOPMOST: u32 = 0x08080008;
-const DRAG_POLL_MS: u64 = 50;
-const EDGE_STALE_MS: u64 = 500;
-#[repr(C)]
-#[derive(PartialEq)]
-struct Guid {
-    a: u32,
-    b: u16,
-    c: u16,
-    d: [u8; 8],
-}
-const fn iid(a: u32) -> Guid {
-    Guid {
-        a,
-        b: 0,
-        c: 0,
-        d: [0xc0, 0, 0, 0, 0, 0, 0, 0x46],
-    }
-}
-const UNKNOWN: Guid = iid(0);
-const DATA: Guid = iid(0x10e);
-const SOURCE: Guid = iid(0x121);
-const TARGET: Guid = iid(0x122);
-#[repr(C)]
-struct Base {
-    table: *const c_void,
-    refs: AtomicU32,
-}
-trait Com {
-    fn interface() -> &'static Guid;
-}
-unsafe extern "system" fn query<T: Com>(this: Handle, id: *const Guid, out: *mut Handle) -> Hr {
-    if out.is_null() || id.is_null() {
-        return 0x80004003u32 as i32;
-    }
-    *out = ptr::null_mut();
-    if *id != UNKNOWN && *id != *T::interface() {
-        return NO_INTERFACE;
-    }
-    *out = this;
-    add_ref(this);
-    0
-}
-unsafe extern "system" fn add_ref(this: Handle) -> u32 {
-    (*(this as *mut Base)).refs.fetch_add(1, Ordering::Relaxed) + 1
-}
-unsafe extern "system" fn release<T>(this: Handle) -> u32 {
-    let count = (*(this as *mut Base)).refs.fetch_sub(1, Ordering::AcqRel) - 1;
+const LAYERED_NOACTIVATE_TOPMOST: u32 =
+    w32::WS_EX_NOACTIVATE | w32::WS_EX_LAYERED | w32::WS_EX_TOPMOST;
+const LAYERED_TOOL_TOPMOST: u32 =
+    w32::WS_EX_TOOLWINDOW | w32::WS_EX_LAYERED | w32::WS_EX_TOPMOST;
+const DRAG_POLL_ACTIVE_MS: u64 = 50;
+const DRAG_POLL_IDLE_MS: u64 = 200;
+const EDGE_STALE_MS: u64 = 1000;
+const MAX_DRAG_LOG_BYTES: u64 = 32 * 1024;
 
-    if count == 0 {
-        drop(Box::from_raw(this as *mut T));
-    }
-    count
-}
-#[repr(C)]
-struct Format {
-    format: u16,
-    target: Handle,
-    aspect: u32,
-    index: i32,
-    medium: u32,
-}
-#[repr(C)]
-struct Medium {
-    kind: u32,
-    handle: Handle,
-    owner: Handle,
-}
-#[repr(C)]
-struct DataTable {
-    query: unsafe extern "system" fn(Handle, *const Guid, *mut Handle) -> Hr,
-    add: unsafe extern "system" fn(Handle) -> u32,
-    release: unsafe extern "system" fn(Handle) -> u32,
-    get: unsafe extern "system" fn(Handle, *const Format, *mut Medium) -> Hr,
-}
-#[repr(C)]
-struct FilesData {
-    base: Base,
-    files: Vec<PathBuf>,
-}
-impl Com for FilesData {
-    fn interface() -> &'static Guid {
-        &DATA
-    }
-}
-#[repr(C)]
-struct FilesTable {
-    base: DataTable,
-    here: unsafe extern "system" fn(Handle, *const Format, *mut Medium) -> Hr,
-    check: unsafe extern "system" fn(Handle, *const Format) -> Hr,
-    canonical: unsafe extern "system" fn(Handle, *const Format, *mut Format) -> Hr,
-    set: unsafe extern "system" fn(Handle, *const Format, *const Medium, i32) -> Hr,
-    formats: unsafe extern "system" fn(Handle, u32, *mut Handle) -> Hr,
-    advise: unsafe extern "system" fn(Handle, *const Format, u32, Handle, *mut u32) -> Hr,
-    unadvise: unsafe extern "system" fn(Handle, u32) -> Hr,
-    enum_advise: unsafe extern "system" fn(Handle, *mut Handle) -> Hr,
-}
-unsafe extern "system" fn check(_this: Handle, format: *const Format) -> Hr {
-    if format.is_null() {
-        return 0x80004003u32 as i32;
-    }
-    if (*format).format == CF_HDROP && (*format).medium & 1 != 0 && (*format).aspect == 1 {
-        0
-    } else {
-        0x80040064u32 as i32
-    }
-}
-unsafe extern "system" fn get(this: Handle, format: *const Format, medium: *mut Medium) -> Hr {
-    let status = check(this, format);
-
-    if status < 0 {
-        return status;
-    }
-    if medium.is_null() {
-        return 0x80004003u32 as i32;
-    }
-    use std::os::windows::ffi::OsStrExt;
-    let mut names = Vec::<u16>::new();
-
-    for path in &(*(this as *const FilesData)).files {
-        names.extend(path.as_os_str().encode_wide());
-        names.push(0);
-    }
-    names.push(0);
-    // DROPFILES is 20 bytes on both Windows ABIs; pFiles=20 and fWide=TRUE.
-    let mut bytes = vec![0u8; 20];
-    bytes[0..4].copy_from_slice(&20u32.to_le_bytes());
-    bytes[16..20].copy_from_slice(&1u32.to_le_bytes());
-    for unit in names {
-        bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    let memory = GlobalAlloc(0x42, bytes.len());
-
-    if memory.is_null() {
-        return 0x8007000eu32 as i32;
-    }
-    let buffer = GlobalLock(memory);
-
-    if buffer.is_null() {
-        GlobalFree(memory);
-        return 0x8007000eu32 as i32;
-    }
-    ptr::copy_nonoverlapping(bytes.as_ptr(), buffer as *mut u8, bytes.len());
-    GlobalUnlock(memory);
-    *medium = Medium {
-        kind: 1,
-        handle: memory,
-        owner: ptr::null_mut(),
+pub(super) fn log_drag(message: &str) {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return;
     };
-    0
-}
-unsafe extern "system" fn here(_this: Handle, _format: *const Format, _medium: *mut Medium) -> Hr {
-    0x80004001u32 as i32
-}
-unsafe extern "system" fn canonical(_this: Handle, _in: *const Format, out: *mut Format) -> Hr {
-    if !out.is_null() {
-        (*out).target = ptr::null_mut();
+    let dir = PathBuf::from(base).join("Qemu");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
     }
-    0x40130
-}
-unsafe extern "system" fn set(
-    _this: Handle,
-    _format: *const Format,
-    _medium: *const Medium,
-    _release: i32,
-) -> Hr {
-    0x80004001u32 as i32
-}
-unsafe extern "system" fn formats(_this: Handle, direction: u32, out: *mut Handle) -> Hr {
-    if direction != 1 {
-        return 0x80004001u32 as i32;
-    }
-    let format = Format {
-        format: CF_HDROP,
-        target: ptr::null_mut(),
-        aspect: 1,
-        index: -1,
-        medium: 1,
+    let path = dir.join("drag.log");
+    let truncate = fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_DRAG_LOG_BYTES);
+    let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(truncate)
+        .append(!truncate)
+        .open(&path)
+    else {
+        return;
     };
-    SHCreateStdEnumFmtEtc(1, &format, out)
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let _ = writeln!(file, "[{stamp}] {message}");
 }
-unsafe extern "system" fn advise(
-    _this: Handle,
-    _format: *const Format,
-    _flags: u32,
-    _sink: Handle,
-    _connection: *mut u32,
-) -> Hr {
-    0x80040003u32 as i32
+
+fn extract_paths(data: &DataObjectRef<'_>) -> io::Result<Vec<PathBuf>> {
+    let medium = data.get_hdrop()?;
+    let Some(hdrop) = medium.hdrop() else {
+        return Err(wire::fail("Unsupported drag medium"));
+    };
+    let files = shell_drop::paths_from_drop(hdrop, wire::MAX_QUEUE_FILES as usize);
+    if files.is_empty() {
+        return Err(wire::fail("Unsupported dragged item"));
+    }
+    Ok(files)
 }
-unsafe extern "system" fn unadvise(_this: Handle, _connection: u32) -> Hr {
-    0x80040003u32 as i32
-}
-unsafe extern "system" fn enum_advise(_this: Handle, _out: *mut Handle) -> Hr {
-    0x80040003u32 as i32
-}
-static FILES_TABLE: FilesTable = FilesTable {
-    base: DataTable {
-        query: query::<FilesData>,
-        add: add_ref,
-        release: release::<FilesData>,
-        get,
-    },
-    here,
-    check,
-    canonical,
-    set,
-    formats,
-    advise,
-    unadvise,
-    enum_advise,
-};
-#[link(name = "kernel32")]
-extern "system" {
-    fn GlobalAlloc(flags: u32, size: usize) -> Handle;
-    fn GlobalLock(memory: Handle) -> Handle;
-    fn GlobalUnlock(memory: Handle) -> i32;
-    fn GlobalFree(memory: Handle) -> Handle;
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Point {
-    x: i32,
-    y: i32,
-}
-#[repr(C)]
-struct TargetTable {
-    query: unsafe extern "system" fn(Handle, *const Guid, *mut Handle) -> Hr,
-    add: unsafe extern "system" fn(Handle) -> u32,
-    release: unsafe extern "system" fn(Handle) -> u32,
-    enter: unsafe extern "system" fn(Handle, Handle, u32, Point, *mut u32) -> Hr,
-    over: unsafe extern "system" fn(Handle, u32, Point, *mut u32) -> Hr,
-    leave: unsafe extern "system" fn(Handle) -> Hr,
-    drop: unsafe extern "system" fn(Handle, Handle, u32, Point, *mut u32) -> Hr,
-}
-#[repr(C)]
+
 struct Target {
-    base: Base,
     files: mpsc::Sender<Vec<PathBuf>>,
     offered: Arc<AtomicBool>,
     accepted: AtomicBool,
 }
-impl Com for Target {
-    fn interface() -> &'static Guid {
-        &TARGET
-    }
-}
-unsafe fn paths(object: Handle) -> io::Result<Vec<PathBuf>> {
-    let table = &**(object as *const *const DataTable);
-    let format = Format {
-        format: CF_HDROP,
-        target: ptr::null_mut(),
-        aspect: 1,
-        index: -1,
-        medium: 1,
-    };
-    let mut medium = Medium {
-        kind: 0,
-        handle: ptr::null_mut(),
-        owner: ptr::null_mut(),
-    };
 
-    if (table.get)(object, &format, &mut medium) < 0 {
-        return Err(wire::fail("Not a file drag"));
-    }
-    let result = (|| {
-        if medium.kind != 1 {
-            return Err(wire::fail("Unsupported drag medium"));
-        }
-        let count = DragQueryFileW(medium.handle, u32::MAX, ptr::null_mut(), 0);
-
-        if count == 0 || count as u64 > wire::MAX_QUEUE_FILES {
-            return Err(wire::fail("Too many dragged files"));
-        }
-        let mut files = Vec::new();
-
-        for i in 0..count {
-            let length = DragQueryFileW(medium.handle, i, ptr::null_mut(), 0);
-
-            if length == 0 || length > 32767 {
-                return Err(wire::fail("Invalid drag path"));
+impl DropTargetHandler for Target {
+    fn on_enter(&self, data: &DataObjectRef<'_>) -> bool {
+        #[cfg(test)]
+        println!("OLE entered target");
+        self.accepted.store(false, Ordering::Release);
+        match extract_paths(data) {
+            Ok(files) => {
+                self.accepted.store(true, Ordering::Release);
+                if !self.offered.swap(true, Ordering::AcqRel) && self.files.send(files).is_err() {
+                    return false;
+                }
+                true
             }
-            let mut value = vec![0u16; length as usize + 1];
-            DragQueryFileW(medium.handle, i, value.as_mut_ptr(), length + 1);
-            let path = PathBuf::from(
-                String::from_utf16(&value[..length as usize]).map_err(io::Error::other)?,
-            );
-
-            if !path.is_file() {
-                return Err(wire::fail("Archive folders before dragging them"));
-            }
-            files.push(path);
-        }
-        Ok(files)
-    })();
-    ReleaseStgMedium(&mut medium);
-    result
-}
-unsafe extern "system" fn enter(
-    this: Handle,
-    object: Handle,
-    _keys: u32,
-    _point: Point,
-    effect: *mut u32,
-) -> Hr {
-    let target = &*(this as *const Target);
-
-    if *effect & COPY == 0 {
-        return 0;
-    }
-    *effect &= COPY;
-    #[cfg(test)]
-    println!("OLE entered target");
-    target.accepted.store(false, Ordering::Release);
-    match paths(object) {
-        Ok(files) => {
-            target.accepted.store(true, Ordering::Release);
-            if !target.offered.swap(true, Ordering::AcqRel) && target.files.send(files).is_err() {
-                *effect = 0;
-            }
-        }
-        Err(_) => {
-            *effect = 0;
+            Err(_) => false,
         }
     }
-    0
+
+    fn is_accepted(&self) -> bool {
+        self.accepted.load(Ordering::Acquire)
+    }
 }
-unsafe extern "system" fn over(this: Handle, _keys: u32, _point: Point, effect: *mut u32) -> Hr {
-    *effect &= if (*(this as *const Target)).accepted.load(Ordering::Acquire) {
-        COPY
-    } else {
-        0
-    };
-    0
-}
-unsafe extern "system" fn leave(_this: Handle) -> Hr {
-    0
-}
-unsafe extern "system" fn dropped(
-    this: Handle,
-    _object: Handle,
-    _keys: u32,
-    _point: Point,
-    effect: *mut u32,
-) -> Hr {
-    *effect &= if (*(this as *const Target)).accepted.load(Ordering::Acquire) {
-        COPY
-    } else {
-        0
-    };
-    0
-}
-static TARGET_TABLE: TargetTable = TargetTable {
-    query: query::<Target>,
-    add: add_ref,
-    release: release::<Target>,
-    enter,
-    over,
-    leave,
-    drop: dropped,
-};
-#[repr(C)]
-struct SourceTable {
-    query: unsafe extern "system" fn(Handle, *const Guid, *mut Handle) -> Hr,
-    add: unsafe extern "system" fn(Handle) -> u32,
-    release: unsafe extern "system" fn(Handle) -> u32,
-    continue_drag: unsafe extern "system" fn(Handle, i32, u32) -> Hr,
-    feedback: unsafe extern "system" fn(Handle, u32) -> Hr,
-}
-#[repr(C)]
+
 struct Source {
-    base: Base,
     started: Instant,
     first_poll: AtomicBool,
 }
-impl Com for Source {
-    fn interface() -> &'static Guid {
-        &SOURCE
+
+impl DropSourceHandler for Source {
+    fn query_continue(&self, escape_pressed: bool, key_state: u32) -> DragAction {
+        if escape_pressed {
+            return DragAction::Cancel;
+        }
+        if !self.first_poll.swap(true, Ordering::AcqRel) {
+            return DragAction::Continue;
+        }
+        // Let OLE enter the target window and process DragEnter/DragOver before dropping.
+        if self.started.elapsed() < Duration::from_millis(120) {
+            return DragAction::Continue;
+        }
+        if key_state & 1 == 0 || self.started.elapsed() > Duration::from_millis(1200) {
+            DragAction::Drop
+        } else {
+            DragAction::Continue
+        }
     }
 }
-unsafe extern "system" fn continue_drag(this: Handle, escape: i32, keys: u32) -> Hr {
-    if escape != 0 {
-        return 0x40101;
-    }
-    if !(*(this as *const Source))
-        .first_poll
-        .swap(true, Ordering::AcqRel)
-    {
-        return 0;
-    }
-    // Let OLE consume the injected mouse-down before accepting a release.
-    if (*(this as *const Source)).started.elapsed() < Duration::from_millis(50) {
-        return 0;
-    }
-    if keys & 1 == 0 || (*(this as *const Source)).started.elapsed() > Duration::from_millis(500) {
-        0x40100
-    } else {
-        0
-    }
-}
-unsafe extern "system" fn feedback(_this: Handle, _effect: u32) -> Hr {
-    0x40102
-}
-static SOURCE_TABLE: SourceTable = SourceTable {
-    query: query::<Source>,
-    add: add_ref,
-    release: release::<Source>,
-    continue_drag,
-    feedback,
-};
-unsafe fn mouse(x: u64, y: u64, buttons: u32) {
+
+fn mouse(x: u64, y: u64, buttons: u32) {
     super::apps_guest::drag_pointer(x, y, buttons);
 }
-#[link(name = "ole32")]
-extern "system" {
-    fn OleInitialize(reserved: Handle) -> Hr;
-    fn OleUninitialize();
-    fn RegisterDragDrop(window: Handle, target: Handle) -> Hr;
-    fn RevokeDragDrop(window: Handle) -> Hr;
-    fn ReleaseStgMedium(medium: *mut Medium);
-    fn DoDragDrop(data: Handle, source: Handle, allowed: u32, effect: *mut u32) -> Hr;
-}
-#[link(name = "shell32")]
-extern "system" {
-    fn DragQueryFileW(drop: Handle, index: u32, path: *mut u16, length: u32) -> u32;
-    fn SHCreateStdEnumFmtEtc(count: u32, formats: *const Format, out: *mut Handle) -> Hr;
-}
-#[link(name = "user32")]
-extern "system" {
-    fn CreateWindowExW(
-        ex: u32,
-        class: *const u16,
-        title: *const u16,
-        style: u32,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        parent: Handle,
-        menu: Handle,
-        instance: Handle,
-        param: Handle,
-    ) -> Handle;
-    fn DestroyWindow(window: Handle) -> i32;
-    fn ShowWindow(window: Handle, command: i32) -> i32;
-    fn SetLayeredWindowAttributes(window: Handle, color: u32, alpha: u8, flags: u32) -> i32;
-    fn SetWindowPos(
-        window: Handle,
-        after: Handle,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        flags: u32,
-    ) -> i32;
-    fn GetSystemMetrics(index: i32) -> i32;
-    fn GetAsyncKeyState(key: i32) -> i16;
-    fn SetCursorPos(x: i32, y: i32) -> i32;
-    fn GetCursorPos(point: *mut Point) -> i32;
-    #[cfg(test)]
-    fn WindowFromPoint(point: Point) -> Handle;
-    #[cfg(test)]
-    fn PeekMessageW(
-        message: *mut crate::window::Message,
-        window: Handle,
-        min: u32,
-        max: u32,
-        remove: u32,
-    ) -> i32;
-    #[cfg(test)]
-    fn TranslateMessage(message: *const crate::window::Message) -> i32;
-    #[cfg(test)]
-    fn DispatchMessageW(message: *const crate::window::Message) -> isize;
-    #[cfg(test)]
-    fn SetForegroundWindow(window: Handle) -> i32;
 
-}
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
-}
 struct DropFiles {
+    ids: Vec<String>,
     files: Vec<PathBuf>,
     x: u64,
     y: u64,
 }
+
 enum Update {
     Failure(String),
     Armed(bool),
     Drop(DropFiles),
 }
+
 /// Owned by the helper's UI thread, which pumps OLE while the network thread copies files.
+/// Field order ensures edge windows and COM target drop before `OleUninitialize`.
 pub struct Desktop {
-    windows: Vec<Handle>,
-    target: Handle,
+    windows: Vec<OwnedWindow>,
+    _target: ComPtr,
     offered: Arc<AtomicBool>,
     updates: mpsc::Receiver<Update>,
     last_update: Instant,
     edge_state: Option<(bool, i32, i32)>,
+    press: PressWake,
+    imports: mpsc::SyncSender<DropFiles>,
+    _ole: OleInitGuard,
 }
-impl Desktop {
-    pub fn open(client: Client) -> io::Result<Self> {
-        unsafe {
-            if OleInitialize(ptr::null_mut()) < 0 {
-                return Err(wire::fail("Could not initialize Windows OLE"));
-            }
+
+// The idle network interval can exceed a complete drag. Wake the poller
+// once per local button press without polling the host more often at rest.
+struct PressWake {
+    down: bool,
+    signal: mpsc::SyncSender<()>,
+}
+
+impl PressWake {
+    fn observe(&mut self, down: bool) {
+        if down && !self.down {
+            let _ = self.signal.try_send(());
         }
+        self.down = down;
+    }
+}
+
+impl Desktop {
+    pub fn open(client: Client, notify: Hwnd) -> io::Result<Self> {
+        let ole = OleInitGuard::init().map_err(|_| wire::fail("Could not initialize Windows OLE"))?;
         let (files, receiver) = mpsc::channel();
         let (send, updates) = mpsc::channel();
+        let (signal, wake) = mpsc::sync_channel(1);
+        let (imports, pending) = mpsc::sync_channel(16);
         let offered = Arc::new(AtomicBool::new(false));
-        let target = Box::into_raw(Box::new(Target {
-            base: Base {
-                table: &TARGET_TABLE as *const _ as *const c_void,
-                refs: AtomicU32::new(1),
-            },
+        let target = com::create_drop_target(Target {
             files,
             offered: offered.clone(),
             accepted: AtomicBool::new(false),
-        })) as Handle;
+        });
         let mut desktop = Self {
             windows: Vec::new(),
-            target,
+            _target: target,
             offered,
             updates,
             last_update: Instant::now(),
             edge_state: None,
+            press: PressWake { down: false, signal },
+            imports,
+            _ole: ole,
         };
-        unsafe {
-            for _ in 0..4 {
-                let window = CreateWindowExW(
-                    LAYERED_NOACTIVATE_TOPMOST,
-                    wide("STATIC").as_ptr(),
-                    wide("").as_ptr(),
-                    POPUP_WINDOW | STATIC_NOTIFY,
-                    0,
-                    0,
-                    EDGE_PIXELS,
-                    EDGE_PIXELS,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                );
-
-                if window.is_null() {
-                    return Err(io::Error::last_os_error());
-                }
-                desktop.windows.push(window);
-                SetLayeredWindowAttributes(window, 0, 1, 2);
-                if RegisterDragDrop(window, target) < 0 {
-                    return Err(wire::fail("Could not register Windows drag boundary"));
+        for _ in 0..4 {
+            let window = OwnedWindow::create_popup(
+                LAYERED_NOACTIVATE_TOPMOST,
+                "STATIC",
+                "",
+                w32::WS_POPUP | w32::SS_NOTIFY,
+                0,
+                0,
+                EDGE_PIXELS,
+                EDGE_PIXELS,
+            )?;
+            let hwnd = window.hwnd();
+            desktop.windows.push(window);
+            w32::set_layered_alpha(hwnd, 1);
+            com::register_drag_drop(hwnd, &desktop._target)
+                .map_err(|_| wire::fail("Could not register Windows drag boundary"))?;
+        }
+        // DoDragDrop runs a nested message loop. It must not reenter the
+        // main window's timer, clipboard handler, or destruction callback.
+        let errors = send.clone();
+        thread::spawn(move || {
+            while let Ok(drop) = pending.recv() {
+                w32::set_thread_dpi_aware_per_monitor_v2();
+                let result = OleInitGuard::init().and_then(|_ole| import(drop));
+                if let Err(error) = result {
+                    if errors.send(Update::Failure(format!("import: {error}"))).is_err() {
+                        break;
+                    }
                 }
             }
-        }
+        });
         let exporter = client.clone();
         let failures = send.clone();
         // File copying must not suspend gesture polling: otherwise a large
@@ -591,60 +243,95 @@ impl Desktop {
                 }
             }
         });
-        thread::spawn(move || {
-            loop {
-                match poll(&client) {
-                    Ok((armed, drops)) => {
-                        if send.send(Update::Armed(armed)).is_err() {
-                            return;
-                        }
-                        for drop in drops {
-                            // LIST/GET runs here too, so an incoming drop never exposes partial files.
-                            if client.receive().is_ok()
-                                && drop.files.iter().all(|path| path.is_file())
-                                && send.send(Update::Drop(drop)).is_err()
-                            {
-                                return;
-                            }
-                        }
+        let mut previous = false;
+        thread::spawn(move || loop {
+            let mut active = w32::is_key_down(w32::VK_LBUTTON);
+            match poll(&client) {
+                Ok((armed, drops)) => {
+                    active |= armed || !drops.is_empty();
+                    if send.send(Update::Armed(armed)).is_err() {
+                        return;
                     }
-                    Err(_) => {
-                        if send.send(Update::Armed(false)).is_err() {
+                    if armed != previous {
+                        previous = armed;
+                        // The normal timer remains a fallback if posting fails.
+                        let _ = w32::post_message(notify, super::window::WM_DRAG_STATE, 0, 0);
+                    }
+                    for drop in drops {
+                        // Resolve a desktop hit before the download. A window opening during a
+                        // long transfer must not turn a desktop copy into a synthetic OLE drag.
+                        let desktop = desktop_at(drop.point()).is_some();
+                        let received = client.receive_drop(&drop.ids).and_then(|()| {
+                            if !drop.files.iter().all(|p| p.is_file() || p.is_dir()) {
+                                return Err(wire::fail("Incomplete Windows drop download"));
+                            }
+                            if desktop {
+                                let _com = com::CoInitGuard::init_multithreaded()?;
+                                copy_to_desktop(&drop.files)?;
+                            }
+                            Ok(())
+                        });
+                        let update = match received {
+                            Err(err) => Update::Failure(format!("Host drop failed: {err}")),
+                            Ok(()) if desktop => continue,
+                            Ok(()) => Update::Drop(drop),
+                        };
+                        if send.send(update).is_err() {
                             return;
                         }
                     }
                 }
-                thread::sleep(Duration::from_millis(DRAG_POLL_MS));
+                Err(_) => {
+                    previous = false;
+                    if send.send(Update::Armed(false)).is_err() {
+                        return;
+                    }
+                }
+            }
+            let delay = if active {
+                DRAG_POLL_ACTIVE_MS
+            } else {
+                DRAG_POLL_IDLE_MS
+            };
+            if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                wake.recv_timeout(Duration::from_millis(delay))
+            {
+                return;
             }
         });
         Ok(desktop)
     }
+
     pub fn tick(&mut self) {
-        unsafe {
-            if GetAsyncKeyState(1) >= 0 {
-                self.offered.store(false, Ordering::Release);
-            }
-            if self.last_update.elapsed() > Duration::from_millis(EDGE_STALE_MS) {
-                self.edges(false);
-            }
-            while let Ok(update) = self.updates.try_recv() {
-                self.last_update = Instant::now();
-                match update {
-                    Update::Failure(error) => crate::window::error(&error),
-                    Update::Armed(armed) => self.edges(armed),
-                    Update::Drop(drop) => {
-                        self.edges(false);
-                        if let Err(error) = import(drop) {
-                            crate::window::error(&error.to_string());
-                        }
+        let down = w32::is_key_down(w32::VK_LBUTTON);
+        self.press.observe(down);
+        if !down {
+            self.offered.store(false, Ordering::Release);
+        }
+        if self.last_update.elapsed() > Duration::from_millis(EDGE_STALE_MS) {
+            self.edges(false);
+        }
+        while let Ok(update) = self.updates.try_recv() {
+            self.last_update = Instant::now();
+            match update {
+                Update::Failure(error) => {
+                    log_drag(&format!("transfer error: {error}"));
+                }
+                Update::Armed(armed) => self.edges(armed),
+                Update::Drop(drop) => {
+                    self.edges(false);
+                    if let Err(error) = self.imports.try_send(drop) {
+                        let text = format!("Windows drag queue: {error}. Files are in Downloads\\Qemu");
+                        log_drag(&format!("import error: {text}"));
                     }
                 }
             }
         }
     }
-    unsafe fn edges(&mut self, armed: bool) {
-        let w = GetSystemMetrics(0);
-        let h = GetSystemMetrics(1);
+
+    fn edges(&mut self, armed: bool) {
+        let w = w32::system_metrics(w32::SM_CXSCREEN);
+        let h = w32::system_metrics(w32::SM_CYSCREEN);
 
         if self.edge_state == Some((armed, w, h)) {
             return;
@@ -657,54 +344,53 @@ impl Desktop {
             (0, h - EDGE_PIXELS, w, EDGE_PIXELS),
         ];
 
-        for (&window, (x, y, w, h)) in self.windows.iter().zip(positions) {
-            SetWindowPos(window, -1isize as Handle, x, y, w, h, 0x10);
-            ShowWindow(window, if armed { 4 } else { 0 });
+        for (window, (x, y, w, h)) in self.windows.iter().zip(positions) {
+            let hwnd = window.hwnd();
+            w32::set_window_pos(hwnd, true, x, y, w, h, w32::SWP_NOACTIVATE);
+            w32::show_window(
+                hwnd,
+                if armed {
+                    w32::SW_SHOWNOACTIVATE
+                } else {
+                    w32::SW_HIDE
+                },
+            );
         }
-        if armed && GetAsyncKeyState(1) < 0 {
+        if armed && w32::is_key_down(w32::VK_LBUTTON) {
             // A fast drag may reach the edge before the next network poll.
             // Re-evaluate the newly visible OLE target without changing buttons.
-            let mut point = Point { x: 0, y: 0 };
-
-            if GetCursorPos(&mut point) != 0 && w > 1 && h > 1 {
-                mouse(
-                    point.x.max(0) as u64 * wire::COORDINATE_MAX / (w - 1) as u64,
-                    point.y.max(0) as u64 * wire::COORDINATE_MAX / (h - 1) as u64,
-                    0,
-                );
+            if let Some(point) = w32::cursor_pos() {
+                if w > 1 && h > 1 {
+                    mouse(
+                        point.x.max(0) as u64 * wire::COORDINATE_MAX / (w - 1) as u64,
+                        point.y.max(0) as u64 * wire::COORDINATE_MAX / (h - 1) as u64,
+                        0,
+                    );
+                }
             }
         }
     }
 }
+
 impl Drop for Desktop {
     fn drop(&mut self) {
-        unsafe {
-            for window in &self.windows {
-                RevokeDragDrop(*window);
-                DestroyWindow(*window);
-            }
-            release::<Target>(self.target);
-            OleUninitialize();
+        for window in &self.windows {
+            com::revoke_drag_drop(window.hwnd());
         }
     }
 }
+
 fn export(client: &Client, files: Vec<PathBuf>) -> io::Result<()> {
-    let mut stream = client.connect(wire::DRAG_EXPORT)?;
-    wire::u64_write(&mut stream, files.len() as u64)?;
-    for path in files {
-        let mut file = std::fs::File::open(&path)?;
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| wire::fail("Invalid filename"))?;
-        wire::filename(name)?;
-        wire::text_write(&mut stream, name)?;
-        wire::u64_write(&mut stream, file.metadata()?.len())?;
-        let size = file.metadata()?.len();
-        wire::receive_file(&mut file, &mut stream, size)?;
-    }
+    let (entries, _) = wire::collect_local_tree(
+        &files,
+        wire::MAX_CLIPBOARD_FILES,
+        wire::MAX_FILE_BYTES,
+    )?;
+    let mut stream = client.connect(wire::DRAG_EXPORT_TREE)?;
+    wire::write_collected_tree(&mut stream, &entries, wire::MAX_FILE_BYTES)?;
     wire::check_status(&mut stream)
 }
+
 fn poll(client: &Client) -> io::Result<(bool, Vec<DropFiles>)> {
     let mut stream = client.connect(wire::DRAG_POLL)?;
     wire::check_status(&mut stream)?;
@@ -728,68 +414,151 @@ fn poll(client: &Client) -> io::Result<(bool, Vec<DropFiles>)> {
         if count == 0 || count > wire::MAX_QUEUE_FILES {
             return Err(wire::fail("Invalid drop files"));
         }
+        let mut ids = Vec::new();
         let mut files = Vec::new();
 
         for _ in 0..count {
             let id = wire::text_read(&mut stream)?;
             let name = wire::text_read(&mut stream)?;
 
-            if id.len() != wire::TOKEN_BYTES || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            if !wire::valid_token_id(&id) {
                 return Err(wire::fail("Invalid drop identity"));
             }
             wire::filename(&name)?;
-            files.push(client.downloads.join(id).join(name));
+            files.push(client.downloads.join(&id).join(name));
+            ids.push(id);
         }
-        drops.push(DropFiles { files, x, y });
+        drops.push(DropFiles { ids, files, x, y });
     }
     Ok((armed, drops))
 }
-unsafe fn import(drop: DropFiles) -> io::Result<()> {
-    let data = Box::into_raw(Box::new(FilesData {
-        base: Base {
-            table: &FILES_TABLE as *const _ as *const c_void,
-            refs: AtomicU32::new(1),
-        },
-        files: drop.files,
-    })) as Handle;
-    let source = Box::into_raw(Box::new(Source {
-        base: Base {
-            table: &SOURCE_TABLE as *const _ as *const c_void,
-            refs: AtomicU32::new(1),
-        },
-        started: Instant::now(),
-        first_poll: AtomicBool::new(false),
-    })) as Handle;
-    SetCursorPos(
-        (drop.x * (GetSystemMetrics(0) - 1) as u64 / wire::COORDINATE_MAX) as i32,
-        (drop.y * (GetSystemMetrics(1) - 1) as u64 / wire::COORDINATE_MAX) as i32,
-    );
-    mouse(drop.x, drop.y, 2);
-    #[cfg(test)]
-    {
-        let mut point = Point { x: 0, y: 0 };
-        GetCursorPos(&mut point);
-        println!(
-            "Cursor {},{}; window {:?}",
+
+impl DropFiles {
+    fn point(&self) -> Point {
+        let along = |value: u64, metric| {
+            let last = (w32::system_metrics(metric) - 1).max(1) as u64;
+            ((value * last + wire::COORDINATE_MAX / 2) / wire::COORDINATE_MAX) as i32
+        };
+        Point {
+            x: along(self.x, w32::SM_CXSCREEN),
+            y: along(self.y, w32::SM_CYSCREEN),
+        }
+    }
+}
+
+fn copy_to_desktop(files: &[PathBuf]) -> io::Result<()> {
+    let desktop = shell::desktop_folder()?;
+    for source in files {
+        let published = super::desktop_drop::publish(&desktop, source, shell::rename_new)?;
+        shell::notify_creation(&published);
+    }
+    log_drag(&format!("desktop published {} item(s)", files.len()));
+    Ok(())
+}
+
+fn import(drop: DropFiles) -> io::Result<()> {
+    let point = drop.point();
+    let screen_w = w32::system_metrics(w32::SM_CXSCREEN);
+    let screen_h = w32::system_metrics(w32::SM_CYSCREEN);
+    let hit_class = w32::window_from_point(point)
+        .and_then(w32::window_class_name)
+        .unwrap_or_else(|| "<none>".to_owned());
+    let root_class = w32::window_from_point(point)
+        .map(|w| w32::ancestor(w, w32::GA_ROOT))
+        .and_then(w32::window_class_name)
+        .unwrap_or_else(|| "<none>".to_owned());
+
+    if desktop_at(point).is_some() {
+        log_drag(&format!(
+            "desktop copy {} item(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class}",
+            drop.files.len(),
             point.x,
             point.y,
-            WindowFromPoint(point)
+            screen_w,
+            screen_h
+        ));
+        return copy_to_desktop(&drop.files);
+    }
+
+    let file_count = drop.files.len();
+    let data = com::create_data_object(ShellDropDataObject::new(drop.files));
+    let source = com::create_drop_source(Source {
+        started: Instant::now(),
+        first_poll: AtomicBool::new(false),
+    });
+
+    // Place a tiny nearly-transparent topmost popup under the drop point so the synthetic
+    // LEFTDOWN lands on our STA thread (granting foreground + thread-local VK_LBUTTON state)
+    // instead of starting a marquee selection inside Explorer or another target window.
+    let launcher = OwnedWindow::create_popup(
+        LAYERED_TOOL_TOPMOST,
+        "STATIC",
+        "",
+        w32::WS_POPUP | w32::WS_VISIBLE | w32::SS_NOTIFY,
+        (point.x - 8).max(0),
+        (point.y - 8).max(0),
+        16,
+        16,
+    )
+    .ok();
+    if let Some(popup) = &launcher {
+        let hwnd = popup.hwnd();
+        w32::set_layered_alpha(hwnd, 1);
+        w32::set_window_pos(hwnd, true, (point.x - 8).max(0), (point.y - 8).max(0), 16, 16, 0);
+        w32::show_window(hwnd, w32::SW_SHOW);
+        w32::set_foreground_window(hwnd);
+        w32::pump_pending_messages();
+    }
+
+    w32::set_cursor_pos(point.x, point.y);
+    mouse(drop.x, drop.y, 2);
+    for _ in 0..12 {
+        w32::pump_pending_messages();
+        if w32::is_key_down(w32::VK_LBUTTON) {
+            thread::sleep(Duration::from_millis(5));
+            w32::pump_pending_messages();
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    if let Some(popup) = &launcher {
+        w32::show_window(popup.hwnd(), w32::SW_HIDE);
+        w32::pump_pending_messages();
+    }
+
+    #[cfg(test)]
+    if let Some(cursor) = w32::cursor_pos() {
+        println!(
+            "Cursor {},{}; window {:?}",
+            cursor.x,
+            cursor.y,
+            w32::window_from_point(cursor)
         );
     }
     let (x, y) = (drop.x, drop.y);
     let release_mouse = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(120));
+        // Nudge cursor by ~1px and back so DoDragDrop reliably dispatches DragEnter/DragOver.
+        thread::sleep(Duration::from_millis(60));
+        mouse(x.saturating_add(64).min(wire::COORDINATE_MAX), y, 0);
+        thread::sleep(Duration::from_millis(40));
+        mouse(x, y, 0);
+        thread::sleep(Duration::from_millis(80));
         mouse(x, y, 4);
     });
-    let mut effect = 0;
-    let status = DoDragDrop(data, source, COPY, &mut effect);
+    let (status, effect) = com::do_drag_drop(&data, &source, DROPEFFECT_COPY);
     let _ = release_mouse.join();
     mouse(x, y, 4);
-    release::<Source>(source);
-    release::<FilesData>(data);
+    std::mem::drop(launcher);
+    log_drag(&format!(
+        "ole drop {file_count} item(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class} status={status:#x} effect={effect}",
+        point.x,
+        point.y,
+        screen_w,
+        screen_h
+    ));
     #[cfg(test)]
     println!("OLE result: {status:#x}; effect: {effect}");
-    if status != 0x40100 || effect & COPY == 0 {
+    if !com::is_drop_succeeded(status, effect) {
         return Err(wire::fail(
             "Windows drop target rejected the files; they remain in Downloads\\Qemu",
         ));
@@ -797,75 +566,183 @@ unsafe fn import(drop: DropFiles) -> io::Result<()> {
     Ok(())
 }
 
+fn desktop_at(point: Point) -> Option<Hwnd> {
+    let hit = w32::window_from_point(point)?;
+    if hit == w32::desktop_window() {
+        return Some(hit);
+    }
+    let shell = w32::shell_window()?;
+    // Explorer can host the desktop view inside Progman or a separate WorkerW (including
+    // Windows 11 24H2/25H2 RaisedDesktop where WorkerW sits alongside Progman).
+    let root = w32::ancestor(hit, w32::GA_ROOT);
+    let desktop_pid = w32::window_thread_process_id(shell)?;
+    let hit_pid = w32::window_thread_process_id(root)?;
+    if desktop_pid == 0 || desktop_pid != hit_pid {
+        return None;
+    }
+    if root == shell {
+        return Some(root);
+    }
+    if w32::window_class_name(root).as_deref() != Some("WorkerW") {
+        return None;
+    }
+    if let Some(view) = w32::find_window_ex(root, "SHELLDLL_DefView") {
+        if view == hit || w32::is_child(view, hit) {
+            return Some(root);
+        }
+    }
+    match w32::window_class_name(hit).as_deref() {
+        Some("WorkerW" | "SHELLDLL_DefView" | "SysListView32") => Some(root),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_wakes_the_poller_once_and_never_blocks_the_ui() {
+        let (signal, wake) = mpsc::sync_channel(1);
+        let mut press = PressWake { down: false, signal };
+        press.observe(false);
+        assert!(wake.try_recv().is_err());
+        press.observe(true);
+        assert!(wake.try_recv().is_ok());
+        press.observe(true);
+        assert!(wake.try_recv().is_err());
+        for _ in 0..3 {
+            press.observe(false);
+            press.observe(true);
+        }
+        assert!(wake.try_recv().is_ok());
+        assert!(wake.try_recv().is_err());
+    }
+
+    #[test]
+    fn shell_id_list_resolves_files_from_different_folders() {
+        let _ole = OleInitGuard::init().unwrap();
+        let root = std::env::temp_dir().join(format!("qemu-shell-items-{}", std::process::id()));
+        let files = [
+            root.join("first").join("a café.txt"),
+            root.join("second").join("b.txt"),
+        ];
+        for path in &files {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"drop payload").unwrap();
+        }
+
+        let bytes = shell_drop::shell_item_bytes(&files).unwrap();
+        let read = |index: usize| {
+            u32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap()) as usize
+        };
+        assert_eq!(read(0), files.len());
+        assert_eq!(&bytes[read(1)..read(1) + 2], &[0, 0]);
+        for (index, file) in files.iter().enumerate() {
+            let offset = read(index + 2);
+            let resolved = shell::pidl_bytes_to_path(&bytes[offset..]).unwrap();
+            assert_eq!(
+                std::fs::canonicalize(resolved).unwrap(),
+                std::fs::canonicalize(file).unwrap()
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires the signed-in Windows desktop with an empty center"]
+    fn explorer_desktop_accepts_shell_file_drop() {
+        let desktop = shell::desktop_folder().unwrap();
+        let root = std::env::temp_dir().join(format!("qemu-explorer-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let name = format!("Qemu Explorer drop {}.txt", std::process::id());
+        let source = root.join(&name);
+        let destination = desktop.join(name);
+        let payload = b"Qemu Explorer desktop drop";
+        std::fs::write(&source, payload).unwrap();
+        {
+            let _ole = OleInitGuard::init().unwrap();
+            let center = Point {
+                x: w32::system_metrics(w32::SM_CXSCREEN) / 2,
+                y: w32::system_metrics(w32::SM_CYSCREEN) / 2,
+            };
+            assert!(
+                desktop_at(center).is_some(),
+                "Another window covers the desktop"
+            );
+            import(DropFiles {
+                ids: Vec::new(),
+                files: vec![source.clone()],
+                x: wire::COORDINATE_MAX / 2,
+                y: wire::COORDINATE_MAX / 2,
+            })
+            .unwrap();
+        }
+        for _ in 0..30 {
+            if destination.is_file() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(std::fs::read(&destination).unwrap(), payload);
+        assert_eq!(std::fs::read(source).unwrap(), payload);
+        std::fs::remove_file(destination).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn native_ole_file_drop_preserves_sources() {
         let root = std::env::temp_dir().join(format!("qemu-ole-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("Unicode café.txt");
         std::fs::write(&file, b"OLE copy payload").unwrap();
-        unsafe {
-            assert!(OleInitialize(ptr::null_mut()) >= 0);
+        {
+            let _ole = OleInitGuard::init().unwrap();
             let (send, receive) = mpsc::channel();
-            let target = Box::into_raw(Box::new(Target {
-                base: Base {
-                    table: &TARGET_TABLE as *const _ as *const c_void,
-                    refs: AtomicU32::new(1),
-                },
+            let target = com::create_drop_target(Target {
                 files: send,
                 offered: Arc::new(AtomicBool::new(false)),
                 accepted: AtomicBool::new(false),
-            })) as Handle;
-            let window = CreateWindowExW(
-                0x8,
-                wide("STATIC").as_ptr(),
-                wide("Qemu OLE fixture").as_ptr(),
-                POPUP_WINDOW | VISIBLE_WINDOW | STATIC_NOTIFY,
+            });
+            let window = OwnedWindow::create_popup(
+                w32::WS_EX_TOPMOST,
+                "STATIC",
+                "Qemu OLE fixture",
+                w32::WS_POPUP | w32::WS_VISIBLE | w32::SS_NOTIFY,
                 100,
                 100,
                 300,
                 200,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            );
-            assert!(!window.is_null());
-            assert!(RegisterDragDrop(window, target) >= 0);
-            SetWindowPos(window, -1isize as Handle, 100, 100, 300, 200, 0);
-            ShowWindow(window, 5);
-            SetForegroundWindow(window);
+            )
+            .unwrap();
+            let hwnd = window.hwnd();
+            com::register_drag_drop(hwnd, &target).unwrap();
+            w32::set_window_pos(hwnd, true, 100, 100, 300, 200, 0);
+            w32::show_window(hwnd, w32::SW_SHOW);
+            w32::set_foreground_window(hwnd);
             for _ in 0..20 {
-                let mut message: crate::window::Message = std::mem::zeroed();
-
-                while PeekMessageW(&mut message, ptr::null_mut(), 0, 0, 1) != 0 {
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                }
+                w32::pump_pending_messages();
                 thread::sleep(Duration::from_millis(10));
             }
-            println!("Fixture window {window:?}");
-            let data = Box::into_raw(Box::new(FilesData {
-                base: Base {
-                    table: &FILES_TABLE as *const _ as *const c_void,
-                    refs: AtomicU32::new(1),
-                },
-                files: vec![file.clone()],
-            })) as Handle;
-            assert_eq!(paths(data).unwrap(), vec![file.clone()]);
-            release::<FilesData>(data);
+            println!("Fixture window {hwnd:?}");
+            let data = com::create_data_object(ShellDropDataObject::new(vec![file.clone()]));
+            assert_eq!(
+                extract_paths(&DataObjectRef::from_com_ptr(&data)).unwrap(),
+                vec![file.clone()]
+            );
+            drop(data);
             let result = import(DropFiles {
+                ids: Vec::new(),
                 files: vec![file.clone()],
-                x: 150 * wire::COORDINATE_MAX / (GetSystemMetrics(0) - 1) as u64,
-                y: 150 * wire::COORDINATE_MAX / (GetSystemMetrics(1) - 1) as u64,
+                x: 150 * wire::COORDINATE_MAX
+                    / (w32::system_metrics(w32::SM_CXSCREEN) - 1) as u64,
+                y: 150 * wire::COORDINATE_MAX
+                    / (w32::system_metrics(w32::SM_CYSCREEN) - 1) as u64,
             });
             let copied = receive.recv_timeout(Duration::from_secs(3));
-            RevokeDragDrop(window);
-            DestroyWindow(window);
-            release::<Target>(target);
-            OleUninitialize();
+            com::revoke_drag_drop(hwnd);
+            drop(window);
+            drop(target);
             result.unwrap();
             assert_eq!(copied.unwrap(), vec![file.clone()]);
         }

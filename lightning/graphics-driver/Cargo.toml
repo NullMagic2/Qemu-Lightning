@@ -1,0 +1,42 @@
+# Module: lightning.graphics_driver.package
+# Purpose: Build the pure-Rust WDDM miniport policy, fence proxy, header emitter,
+#          single-display helper, and native 64-bit Windows driver installer.
+# Created: 2026-12-25
+# Architecture: Workspace crate unifying all graphics-driver Rust policy modules,
+#               tests, and binaries; supports `#![no_std]` via `--no-default-features`
+#               for freestanding Windows KMD staticlib compilation.
+[package]
+name = "lightning-graphics-driver"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+
+[features]
+default = ["std"]
+std = []
+
+[lib]
+name = "lightning_graphics_driver"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "emit-graphics-headers"
+path = "src/bin/emit_headers.rs"
+required-features = ["std"]
+
+[[bin]]
+name = "QemuLightningSingleDisplay"
+path = "src/bin/single_display.rs"
+required-features = ["std"]
+
+[[bin]]
+name = "QemuLightningDriverInstall"
+path = "src/bin/driver_installer.rs"
+required-features = ["std"]
+
+[dependencies]
+lightning-contracts = { path = "../contracts" }
+
+[dev-dependencies]
+tempfile = "3"

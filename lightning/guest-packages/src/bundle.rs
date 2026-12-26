@@ -2,19 +2,18 @@
 //! Purpose: Produce a standalone executable from the same verified package snapshot.
 //! Created: 2026-10-25
 //! Architecture: The unchanged native backend reads a bounded, hashed executable overlay.
-use crate::{relative, snapshot, MAX_TOTAL_PAYLOAD_BYTES, SETUP_NAME};
+use crate::{relative, snapshot, SETUP_NAME};
 use anyhow::{ensure, Context, Result};
-use sha2::{Digest, Sha256};
+use lightning_protocol::{
+    bundle::{BundleTrailer, MAX_BUNDLE_BYTES, MAX_ENTRIES},
+    sha256,
+};
 use std::{
     collections::BTreeSet,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-
-const MAGIC: &[u8; 8] = b"QLPKG001";
-const MAX_ENTRIES: usize = 1024;
-const MAX_BUNDLE_BYTES: u64 = MAX_TOTAL_PAYLOAD_BYTES + 1024 * 1024;
 
 fn entries(root: &Path, current: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(current)? {
@@ -37,16 +36,7 @@ fn entries(root: &Path, current: &Path, paths: &mut Vec<PathBuf>) -> Result<()> 
 
 fn file_hash(path: &Path) -> Result<[u8; 32]> {
     let mut file = fs::File::open(path)?;
-    let mut sha = Sha256::new();
-    let mut buffer = [0u8; 65536];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        sha.update(&buffer[..n]);
-    }
-    Ok(sha.finalize().into())
+    Ok(sha256::digest_reader(&mut file)?)
 }
 
 /// Build one offline installer, without a manager, CD or companion payload files.
@@ -94,10 +84,12 @@ pub fn prepare_executable(
     );
     let offset = std::io::copy(&mut fs::File::open(stub)?, &mut result)?;
     std::io::copy(&mut fs::File::open(body.path())?, &mut result)?;
-    result.write_all(MAGIC)?;
-    result.write_all(&offset.to_le_bytes())?;
-    result.write_all(&body.as_file().metadata()?.len().to_le_bytes())?;
-    result.write_all(&file_hash(body.path())?)?;
+    let trailer = BundleTrailer {
+        offset,
+        size: body.as_file().metadata()?.len(),
+        sha256: file_hash(body.path())?,
+    };
+    result.write_all(&trailer.encode())?;
     result.flush()?;
     result.as_file().sync_all()?;
     result.persist(output).map_err(|error| error.error)?;
@@ -115,7 +107,7 @@ mod tests {
         fs::write(root.path().join("component.bin"), bytes).unwrap();
         let payload = Payload {
             source: "component.bin".into(),
-            sha256: format!("{:x}", Sha256::digest(bytes)),
+            sha256: sha256::digest_hex(bytes),
             destination: String::new(),
             previous_sha256: vec![],
             reboot: false,
@@ -146,36 +138,8 @@ mod tests {
         let output = root.path().join("standalone.exe");
         prepare_executable(root.path(), &["generic-component".into()], &stub, &output).unwrap();
         let data = fs::read(output).unwrap();
-        let trailer = &data[data.len() - 56..];
-        assert_eq!(&trailer[..8], MAGIC);
-        let offset = u64::from_le_bytes(trailer[8..16].try_into().unwrap()) as usize;
-        let size = u64::from_le_bytes(trailer[16..24].try_into().unwrap()) as usize;
-        assert_eq!(offset, b"MZgeneric-backend".len());
-        assert_eq!(offset + size, data.len() - 56);
-        assert_eq!(
-            &Sha256::digest(&data[offset..offset + size])[..],
-            &trailer[24..]
-        );
-        let mut cursor = offset;
-        let count = u32::from_le_bytes(data[cursor..cursor + 4].try_into().unwrap());
-        cursor += 4;
-        let mut names = Vec::new();
-        for _ in 0..count {
-            let n = u32::from_le_bytes(data[cursor..cursor + 4].try_into().unwrap()) as usize;
-            let length =
-                u64::from_le_bytes(data[cursor + 4..cursor + 12].try_into().unwrap()) as usize;
-            let hash = &data[cursor + 12..cursor + 44];
-            cursor += 44;
-            names.push(
-                std::str::from_utf8(&data[cursor..cursor + n])
-                    .unwrap()
-                    .to_owned(),
-            );
-            cursor += n;
-            assert_eq!(&Sha256::digest(&data[cursor..cursor + length])[..], hash);
-            cursor += length;
-        }
-        assert_eq!(cursor, offset + size);
+        let verified = lightning_protocol::bundle::verify_bundle_bytes(&data).unwrap();
+        let names: Vec<String> = verified.iter().map(|e| e.path.clone()).collect();
         assert!(names.contains(&"setup.ini".into()));
         assert!(names.contains(&"generic-component/component.bin".into()));
         assert!(names.contains(&"generic-component/LICENSE.txt".into()));

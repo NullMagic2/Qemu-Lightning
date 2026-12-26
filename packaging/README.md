@@ -4,7 +4,7 @@ The Linux packages target x86-64. Build on the oldest target userspace you inten
 
 ## Linux host
 
-Install the QEMU build dependencies plus GTK 3, GTK-VNC 2, libepoxy, libgbm, PulseAudio, libslirp, libusb, Vulkan headers, Rust with the 2024 edition, Cargo, Meson, Ninja and Python Mako. On Ubuntu, install `libwayland-dev`, `libwayland-bin` and `wayland-protocols` to build native Wayland pointer capture. From a clean checkout:
+Install the QEMU build dependencies plus GTK 3 (for QEMU’s own display window), libepoxy, libgbm, PulseAudio, libslirp, libusb, Vulkan headers, Rust with the 2024 edition, Cargo, Meson, Ninja and Python Mako. On Ubuntu, install `libwayland-dev`, `libwayland-bin` and `wayland-protocols` to build native Wayland pointer capture. From a clean checkout:
 
 ```sh
 mkdir build-host
@@ -16,10 +16,11 @@ cd ..
 for project in networking guest-packages; do
   cargo build --locked --release --manifest-path "lightning/$project/Cargo.toml"
 done
-cargo rustc --locked --release --manifest-path lightning/manager/Cargo.toml \
-  --bin qemu-lightning-manager -- -C 'link-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib/lightning'
+cargo build --locked --release --manifest-path lightning/manager/Cargo.toml
 ./build.sh --venus-host
 ```
+
+The manager uses HexTk instead of GTK. `lightning/manager/Cargo.toml` names the HexTk source folder by absolute path; change it when building on another computer.
 
 The final command builds the matching Venus renderer and its worker. The optional private RADV backend uses Mesa `60e95b787857afbc9a00b693b91c0d9c8923a430` and `lightning/guest-vulkan/radv-tir16.patch`.
 
@@ -27,9 +28,9 @@ The final command builds the matching Venus renderer and its worker. The optiona
 
 ## Windows
 
-The native x64 host is built under MSYS2 UCRT64. See [the Windows build workflow](../.github/workflows/windows-host.yml) for packages and the clean-PATH runtime check. It uses the Windows QEMU system emulator with SDL and standard emulated video. The Linux GTK manager and the Linux Vulkan worker are separate programs.
+The native x64 host is built under MSYS2 UCRT64. See [the Windows build workflow](../.github/workflows/windows-host.yml) for packages and the clean-PATH runtime check. It uses the Windows QEMU system emulator with SDL and standard emulated video. The Linux HexTk manager and the Linux Vulkan worker are separate programs.
 
-The independent x64 guest graphics installer is built from `lightning/graphics-driver/setup.nsi`. The WDDM 2.2 preview is version 0.1.0.928. To recover the desktop 0.1.0.927 driver source from this release, apply `git apply -R packaging/wddm22-928.patch` in a separate checkout and select the desktop driver profile. Guest installation needs Inf2Cat and SignTool from the Windows Driver Kit, Secure Boot disabled, and test signing enabled in the guest.
+The independent x64 guest graphics installer is built as the pure-Rust `QemuLightningDriverInstall.exe` self-extracting binary in `lightning/graphics-driver/` (packed by `tools/lightning/driver_package.rs`). The WDDM 2.2 preview is version 0.1.0.928. To recover the desktop 0.1.0.927 driver source from this release, apply `git apply -R packaging/wddm22-928.patch` in a separate checkout and select the desktop driver profile. Guest installation needs Inf2Cat and SignTool from the Windows Driver Kit, Secure Boot disabled, and test signing enabled in the guest.
 
 ## Source components
 

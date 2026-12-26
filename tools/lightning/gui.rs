@@ -1,5 +1,5 @@
 //! Module: lightning.tools.gui
-//! Purpose: Build and publish the GTK manager and optional Windows transfer helper.
+//! Purpose: Build and publish the HexTk manager and optional Windows transfer helper.
 //! Created: 2026-10-08
 //! Architecture: Uses the common build lock and publishes only successful builds.
 use crate::{
@@ -27,16 +27,9 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
 
 pub fn run(layout: &Layout, jobs: usize) -> io::Result<()> {
     layout.prepare()?;
-    let library = layout.binaries.join("lib/lightning");
-    let flags = format!(
-        "-L\x1fnative={}\x1f-C\x1flink-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib/lightning",
-        library.display()
-    );
     let mut cargo = Command::new("cargo");
     cargo
         .env("CARGO_TARGET_DIR", layout.scratch.join("manager"))
-        .env("CARGO_ENCODED_RUSTFLAGS", flags)
-        .env("LD_LIBRARY_PATH", &library)
         .args(["build", "--locked", "--release", "--manifest-path"])
         .arg(layout.source.join("lightning/manager/Cargo.toml"))
         .args(["-j", &jobs.to_string()]);
@@ -50,19 +43,6 @@ pub fn run(layout: &Layout, jobs: usize) -> io::Result<()> {
     )?;
     let assets = layout.source.join("lightning/manager/assets");
     copy_tree(&assets.join("icons"), &layout.binaries.join("share/icons"))?;
-    for name in [
-        "YARU-COPYRIGHT",
-        "YARU-PROVENANCE.txt",
-        "GTK-VNC-COPYRIGHT",
-        "FLUENT-LICENSE",
-        "FLUENT-PROVENANCE.txt",
-    ] {
-        publish(
-            &assets.join(name),
-            &layout.binaries.join("share/licenses/qemu-lightning"),
-            name,
-        )?;
-    }
     let launcher = layout.scratch.join("org.qemulightning.Manager.desktop");
     let binary = layout.binaries.join("bin/qemu-lightning-manager");
     let escaped = binary
@@ -72,7 +52,7 @@ pub fn run(layout: &Layout, jobs: usize) -> io::Result<()> {
         .replace('`', "\\`")
         .replace('$', "\\$")
         .replace('%', "%%");
-    fs::write(&launcher, format!("[Desktop Entry]\nType=Application\nName=Qemu-Lightning\nComment=Manage virtual machines\nExec=\"{escaped}\"\nIcon=org.qemulightning.Manager\nStartupWMClass=Qemu-lightning-manager\nTerminal=false\nCategories=System;Emulator;\nKeywords=qemu-lightning;Qemu Lightning;Virtual Machine;VM;\n"))?;
+    fs::write(&launcher, format!("[Desktop Entry]\nType=Application\nName=Qemu-Lightning\nComment=Manage virtual machines\nExec=\"{escaped}\"\nIcon=qemu-lightning\nStartupWMClass=org.qemulightning.Manager\nTerminal=false\nCategories=System;Emulator;\nKeywords=qemu-lightning;Qemu Lightning;Virtual Machine;VM;\n"))?;
     publish(
         &launcher,
         &layout.binaries.join("share/applications"),
@@ -118,8 +98,22 @@ fn compile_resource(layout: &Layout, rc_name: &str, object_name: &str) -> io::Re
     Ok(output)
 }
 
+fn build_protocol_rlib(layout: &Layout) -> io::Result<PathBuf> {
+    let output = layout.scratch.join("liblightning_protocol.rlib");
+    let mut command = windows_rustc();
+    checked(
+        command
+            .args(["--crate-type=rlib", "--crate-name=lightning_protocol"])
+            .arg(layout.source.join("lightning/protocol/src/lib.rs"))
+            .arg("-o")
+            .arg(&output),
+    )?;
+    Ok(output)
+}
+
 fn build_windows_exe(
     layout: &Layout,
+    protocol: &Path,
     source: &str,
     rc_name: &str,
     object_name: &str,
@@ -130,6 +124,8 @@ fn build_windows_exe(
     let mut command = windows_rustc();
     checked(
         command
+            .arg("--extern")
+            .arg(format!("lightning_protocol={}", protocol.display()))
             .arg("-C")
             .arg(format!("link-arg={}", resource.display()))
             .arg("-C")
@@ -138,17 +134,15 @@ fn build_windows_exe(
             .arg("-o")
             .arg(&output),
     )?;
-    publish(
-        &output,
-        &layout.binaries.join("share/qemu-lightning"),
-        exe_name,
-    )
+    Ok(())
 }
 
 pub fn guest(layout: &Layout) -> io::Result<()> {
     layout.prepare()?;
+    let protocol = build_protocol_rlib(layout)?;
     build_windows_exe(
         layout,
+        &protocol,
         "lightning/transfers/src/guest.rs",
         "transfers.rc",
         "qemu_transfers_res.o",
@@ -156,11 +150,16 @@ pub fn guest(layout: &Layout) -> io::Result<()> {
     )?;
     build_windows_exe(
         layout,
+        &protocol,
         "lightning/transfers/src/setup_main.rs",
         "setup.rc",
         "qemu_guest_setup_res.o",
         "QemuGuestSetup.exe",
     )?;
+    // A setup compiler failure must leave the previous helper and installer together.
+    for exe in ["QemuTransfers.exe", "QemuGuestSetup.exe"] {
+        publish(&layout.scratch.join(exe), &layout.binaries.join("share/qemu-lightning"), exe)?;
+    }
     println!(
         "Windows helpers built. Execution in a real Windows guest must be verified separately."
     );

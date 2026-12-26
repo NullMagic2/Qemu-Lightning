@@ -46,11 +46,11 @@
 #include <X11/extensions/XInput2.h>
 #endif
 #if defined(CONFIG_LIGHTNING)
-#include "hw/misc/lightning-display-host.h"
-#include "hw/misc/lightning-gtk-damage.h"
+#include "hw/lightning/lightning-display-host.h"
+#include "hw/lightning/lightning-gtk-damage.h"
 #if defined(CONFIG_OPENGL)
-#include "hw/misc/lightning-cursor-gpu.h"
-#include "hw/misc/lightning-gl-area-bridge.h"
+#include "hw/lightning/lightning-cursor-gpu.h"
+#include "hw/lightning/lightning-gl-area-bridge.h"
 #endif
 #endif
 #ifdef G_OS_WIN32
@@ -270,7 +270,7 @@ static void gd_update_cursor(VirtualConsole *vc)
         return;
     }
 
-    window = gtk_widget_get_window(GTK_WIDGET(vc->gfx.drawing_area));
+    window = gtk_widget_get_window(vc->tab_item);
 #if defined(CONFIG_LIGHTNING)
     if (qemu_console_cursor_retry(vc->gfx.dcl.con)) {
         return;
@@ -629,7 +629,7 @@ static void gd_cursor_define(DisplayChangeListener *dcl,
     cursor = gdk_cursor_new_from_pixbuf
         (gtk_widget_get_display(vc->gfx.drawing_area),
          pixbuf, c->hot_x, c->hot_y);
-    gdk_window_set_cursor(gtk_widget_get_window(vc->gfx.drawing_area), cursor);
+    gdk_window_set_cursor(gtk_widget_get_window(vc->tab_item), cursor);
     g_object_unref(pixbuf);
     g_object_unref(cursor);
 }
@@ -852,7 +852,7 @@ static QemuCursorResult gd_cursor_define_checked(DisplayChangeListener *dcl,
                                                 QEMUCursor *c, bool visible, uint64_t receipt)
 {
     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
-    GdkWindow *win = gtk_widget_get_window(vc->gfx.drawing_area);
+    GdkWindow *win = gtk_widget_get_window(vc->tab_item);
     GdkDisplay *dpy = gtk_widget_get_display(vc->gfx.drawing_area);
     GdkCursor *cursor;
     int factor = gtk_widget_get_scale_factor(vc->gfx.drawing_area);
@@ -968,7 +968,7 @@ static void gd_cursor_size_changed(GtkWidget *widget, GtkAllocation *allocation,
 {
     VirtualConsole *vc = opaque;
 
-    if (vc->gfx.cursor_window != gtk_widget_get_window(widget) ||
+    if (vc->gfx.cursor_window != gtk_widget_get_window(vc->tab_item) ||
         vc->gfx.cursor_scale_x != vc->gfx.scale_x ||
         vc->gfx.cursor_scale_y != vc->gfx.scale_y ||
         vc->gfx.cursor_device_scale != gtk_widget_get_scale_factor(widget)) {
@@ -1520,6 +1520,22 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
     bool absolute = qemu_input_is_absolute(vc->gfx.dcl.con);
     bool wayland = gd_display_is_wayland(gtk_widget_get_display(widget));
 
+    ww_widget = gtk_widget_get_allocated_width(widget);
+    wh_widget = gtk_widget_get_allocated_height(widget);
+
+#ifdef CONFIG_X11
+    /* An X11 grab still delivers mouse events over the window frame. A
+     * tablet has no movement to accumulate once the pointer leaves the view.
+     */
+    if (absolute && s->ptr_owner == vc &&
+        GDK_IS_X11_DISPLAY(gtk_widget_get_display(widget)) &&
+        (motion->x < 0 || motion->y < 0 ||
+         motion->x >= ww_widget || motion->y >= wh_widget)) {
+        gd_release_pointer(s);
+        return TRUE;
+    }
+#endif
+
     /* Captured relative motion arrives directly from the Wayland seat. */
     if ((!absolute && wayland) || canvas_width <= 0 || canvas_height <= 0) {
         return TRUE;
@@ -1527,8 +1543,6 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
 
     ww_surface = canvas_width * vc->gfx.scale_x;
     wh_surface = canvas_height * vc->gfx.scale_y;
-    ww_widget = gtk_widget_get_allocated_width(widget);
-    wh_widget = gtk_widget_get_allocated_height(widget);
 
     /*
      * `widget` may not have the same size with the frame buffer.
@@ -1566,7 +1580,6 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
 
     if (absolute) {
         if (wayland && s->ptr_owner == vc) {
-            /* The captured pointer can reach the letterbox around the guest. */
             fbx = CLAMP(fbx, 0, canvas_width - 1);
             fby = CLAMP(fby, 0, canvas_height - 1);
         } else if (fbx < 0 || fby < 0 ||
@@ -1622,166 +1635,12 @@ static gboolean gd_motion_event(GtkWidget *widget, GdkEventMotion *motion,
 
 static GtkDisplayState *gtk_display_state;
 
-/* The guest helper polls this state over the manager's local QMP connection.
- * Paths originate only from a GTK file drop or from the manager's received files. */
-typedef struct GtkFileDrag {
-    VirtualConsole *vc;
-    GdkEvent *press;
-    char **export_uris;
-    GQueue drops;
-    gint64 last_poll;
-} GtkFileDrag;
-
-static const GtkTargetEntry file_target = { (gchar *)"text/uri-list", 0, 0 };
-
-static void gd_file_drag_free(gpointer data)
-{
-    GtkFileDrag *d = data;
-    g_clear_pointer(&d->press, gdk_event_free);
-    g_strfreev(d->export_uris);
-    g_queue_clear_full(&d->drops, (GDestroyNotify)qapi_free_LightningFileDrag);
-    g_free(d);
-}
-
-static gboolean gd_file_drop(GtkWidget *w, GdkDragContext *ctx, gint x, gint y,
-                             guint time, gpointer opaque)
-{
-    GtkFileDrag *d = opaque;
-    GdkAtom type = gtk_drag_dest_find_target(w, ctx, NULL);
-    if (type == GDK_NONE || g_get_monotonic_time() - d->last_poll > 5 * G_USEC_PER_SEC) {
-        gtk_drag_finish(ctx, FALSE, FALSE, time);
-    } else {
-        gtk_drag_get_data(w, ctx, type, time);
-    }
-    return TRUE;
-}
-
-static void gd_file_received(GtkWidget *w, GdkDragContext *ctx, gint x, gint y,
-                             GtkSelectionData *sel, guint info, guint time, gpointer opaque)
-{
-    GtkFileDrag *d = opaque;
-    VirtualConsole *vc = d->vc;
-    int width = gd_guest_width(vc), height = gd_guest_height(vc);
-    double sx = vc->gfx.scale_x, sy = vc->gfx.scale_y;
-    double px = x - MAX(0.0, (gtk_widget_get_allocated_width(w) - width * sx) / 2);
-    double py = y - MAX(0.0, (gtk_widget_get_allocated_height(w) - height * sy) / 2);
-    g_auto(GStrv) uris = gtk_selection_data_get_uris(sel);
-    g_autoptr(LightningFileDrag) drop = g_new0(LightningFileDrag, 1);
-    strList **tail = &drop->paths;
-    bool ok = uris && uris[0] && g_strv_length(uris) <= 128 && d->drops.length < 128 &&
-              g_get_monotonic_time() - d->last_poll <= 5 * G_USEC_PER_SEC &&
-              px >= 0 && py >= 0 && px < width * sx && py < height * sy;
-    for (int i = 0; ok && uris[i]; i++) {
-        g_autoptr(GFile) file = g_file_new_for_uri(uris[i]);
-        g_autofree char *path = g_file_get_path(file);
-        ok = path && g_utf8_validate(path, -1, NULL) && g_file_test(path, G_FILE_TEST_IS_REGULAR);
-        if (ok) {
-            QAPI_LIST_APPEND(tail, g_steal_pointer(&path));
-        }
-    }
-    if (ok) {
-        drop->x = MIN(65535.0, px / sx * 65535 / MAX(1, width - 1));
-        drop->y = MIN(65535.0, py / sy * 65535 / MAX(1, height - 1));
-        g_queue_push_tail(&d->drops, g_steal_pointer(&drop));
-    }
-    gtk_drag_finish(ctx, ok, FALSE, time);
-}
-
-static void gd_file_export(GtkWidget *w, GdkDragContext *ctx, GtkSelectionData *sel,
-                           guint info, guint time, gpointer opaque)
-{
-    GtkFileDrag *d = opaque;
-    if (d->export_uris) {
-        gtk_selection_data_set_uris(sel, d->export_uris);
-    }
-}
-
-static void gd_file_export_end(GtkWidget *w, GdkDragContext *ctx, gpointer opaque)
-{
-    GtkFileDrag *d = opaque;
-    g_clear_pointer(&d->export_uris, g_strfreev);
-}
-
-static LightningFileDrag *gd_file_drag_poll(strList *offer)
-{
-    VirtualConsole *vc = gd_vc_find_current(gtk_display_state);
-    if (!vc || vc->type != GD_VC_GFX) {
-        return g_new0(LightningFileDrag, 1);
-    }
-    GtkWidget *w = vc->gfx.drawing_area;
-    GtkFileDrag *d = g_object_get_data(G_OBJECT(w), "lightning-file-drag");
-    if (!d) {
-        d = g_new0(GtkFileDrag, 1);
-        d->vc = vc;
-        g_object_set_data_full(G_OBJECT(w), "lightning-file-drag", d, gd_file_drag_free);
-        gtk_drag_dest_set(w, GTK_DEST_DEFAULT_MOTION | GTK_DEST_DEFAULT_HIGHLIGHT,
-                          &file_target, 1, GDK_ACTION_COPY);
-        g_signal_connect(w, "drag-drop", G_CALLBACK(gd_file_drop), d);
-        g_signal_connect(w, "drag-data-received", G_CALLBACK(gd_file_received), d);
-        g_signal_connect(w, "drag-data-get", G_CALLBACK(gd_file_export), d);
-        g_signal_connect(w, "drag-end", G_CALLBACK(gd_file_export_end), d);
-    }
-    d->last_poll = g_get_monotonic_time();
-    LightningFileDrag *reply = g_queue_pop_head(&d->drops);
-    if (!reply) {
-        reply = g_new0(LightningFileDrag, 1);
-    }
-    if (d->press && gtk_widget_get_window(w)) {
-        GdkModifierType buttons = 0;
-        GdkDevice *pointer = gdk_event_get_device(d->press);
-        if (pointer) {
-            gdk_window_get_device_position(gtk_widget_get_window(w), pointer, NULL, NULL, &buttons);
-        }
-        if (!(buttons & GDK_BUTTON1_MASK)) {
-            g_clear_pointer(&d->press, gdk_event_free);
-        }
-    }
-    reply->armed = d->press != NULL;
-    if (reply->armed && offer && !d->export_uris) {
-        g_autoptr(GPtrArray) uris = g_ptr_array_new_with_free_func(g_free);
-        for (; offer; offer = offer->next) {
-            char *uri = g_filename_to_uri(offer->value, NULL, NULL);
-            if (!uri || uris->len == 128) {
-                g_free(uri);
-                return reply;
-            }
-            g_ptr_array_add(uris, uri);
-        }
-        g_ptr_array_add(uris, NULL);
-        d->export_uris = (char **)g_ptr_array_free(g_steal_pointer(&uris), FALSE);
-        GtkTargetList *targets = gtk_target_list_new(&file_target, 1);
-        qemu_input_queue_btn(vc->gfx.dcl.con, INPUT_BUTTON_LEFT, false);
-        qemu_input_event_sync();
-        if (vc->s->ptr_owner == vc) {
-            gd_ungrab_pointer(vc->s);
-        }
-        if (vc->s->kbd_owner == vc) {
-            gd_ungrab_keyboard(vc->s);
-        }
-        if (!gtk_drag_begin_with_coordinates(w, targets, GDK_ACTION_COPY, 1, d->press, -1, -1)) {
-            g_clear_pointer(&d->export_uris, g_strfreev);
-        }
-        gtk_target_list_unref(targets);
-        g_clear_pointer(&d->press, gdk_event_free);
-        reply->armed = false;
-    }
-    return reply;
-}
-
 static gboolean gd_button_event(GtkWidget *widget, GdkEventButton *button,
                                 void *opaque)
 {
     VirtualConsole *vc = opaque;
     GtkDisplayState *s = vc->s;
     InputButton btn;
-
-    GtkFileDrag *drag = g_object_get_data(G_OBJECT(widget), "lightning-file-drag");
-    if (drag && button->button == 1) {
-        g_clear_pointer(&drag->press, gdk_event_free);
-        if (button->type == GDK_BUTTON_PRESS) {
-            drag->press = gdk_event_copy((GdkEvent *)button);
-        }
-    }
 
     if (button->button == 1 && button->type == GDK_BUTTON_PRESS &&
         gd_grab_on_focus(s)) {
@@ -2595,7 +2454,7 @@ static void gd_ungrab_pointer(GtkDisplayState *s)
         gd_wayland_pointer_ungrab(s->wayland_pointer);
 #endif
         gd_update_cursor(vc);
-    } else {
+    } else if (!qemu_input_is_absolute(vc->gfx.dcl.con)) {
         gdk_device_warp(gd_get_pointer(display),
                         gtk_widget_get_screen(vc->gfx.drawing_area),
                         s->grab_x_root, s->grab_y_root);
@@ -3388,6 +3247,14 @@ add_gfx_console(GtkDisplayState *s, QemuConsole *con)
 
     vc->type = GD_VC_GFX;
     vc->tab_item = vc->gfx.drawing_area;
+    if (!gtk_widget_get_has_window(vc->gfx.drawing_area)) {
+        /*
+         * GtkGLArea shares its parent's window. Give it a child window
+         * so the guest cursor cannot replace the cursor on the chrome.
+         */
+        vc->tab_item = gtk_event_box_new();
+        gtk_container_add(GTK_CONTAINER(vc->tab_item), vc->gfx.drawing_area);
+    }
     vc->focus = vc->gfx.drawing_area;
     gtk_notebook_append_page(GTK_NOTEBOOK(s->notebook),
                              vc->tab_item, gtk_label_new(vc->label));
@@ -3728,7 +3595,6 @@ static void gtk_display_init(DisplayState *ds, DisplayOptions *opts)
     assert(opts->type == DISPLAY_TYPE_GTK);
     s = g_malloc0(sizeof(*s));
     gtk_display_state = s;
-    qemu_set_file_drag_poll(gd_file_drag_poll);
     s->vcs = g_ptr_array_new_with_free_func(gd_vc_free);
     s->opts = opts;
 #ifdef CONFIG_X11
@@ -3742,7 +3608,16 @@ static void gtk_display_init(DisplayState *ds, DisplayOptions *opts)
     dir = get_relocated_path(CONFIG_QEMU_ICONDIR);
     gtk_icon_theme_prepend_search_path(theme, dir);
     g_free(dir);
-    g_set_prgname("qemu");
+#ifdef CONFIG_LIGHTNING
+    const char *app_id = g_getenv("QEMU_LIGHTNING_APP_ID");
+    if (app_id && g_application_id_is_valid(app_id)) {
+        g_set_prgname(app_id);
+        gdk_set_program_class(app_id);
+    } else
+#endif
+    {
+        g_set_prgname("qemu");
+    }
 
     s->window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     s->vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -3831,11 +3706,6 @@ static void gtk_display_init(DisplayState *ds, DisplayOptions *opts)
         gtk_menu_item_activate(GTK_MENU_ITEM(s->show_tabs_item));
     }
 
-    if (opts->u.gtk.has_clipboard &&
-        opts->u.gtk.clipboard) {
-        gd_clipboard_init(s);
-    }
-
     /* GTK's event polling must happen on the main thread. */
     qemu_main = NULL;
 }
@@ -3912,8 +3782,6 @@ static void gtk_display_cleanup(void)
     qemu_del_vm_change_state_handler(s->vmse);
     qemu_console_remove_notifier(&s->console_notifier);
     qemu_remove_mouse_mode_change_notifier(&s->mouse_mode_notifier);
-    qemu_set_file_drag_poll(NULL);
-    gd_clipboard_cleanup(s);
 #ifdef CONFIG_GTK_WAYLAND_POINTER
     g_clear_pointer(&s->wayland_pointer, gd_wayland_pointer_free);
     s->ptr_owner = NULL;

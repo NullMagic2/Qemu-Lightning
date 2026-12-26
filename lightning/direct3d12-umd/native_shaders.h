@@ -55,3 +55,14 @@ HRESULT ql_dx12_native_shader_info(uintptr_t device, uint64_t device_cookie,
  * live device-generation and pinned compiler handshake. This separate export
  * leaves all existing shader bundle layouts unchanged. */
 typedef HRESULT (APIENTRY *QLDX12_NATIVE_LAYER_SUPPORT_FUNCTION)(D3D12DDI_HDEVICE, UINT *);
+
+void ql_dx12_native_geometry_shader_callbacks(D3D12DDI_DEVICE_FUNCS_CORE_0003*);
+
+/* Internal numeric logical-root cache component;not a complete native PSO blob. */
+HRESULT ql_dx12_native_root_cache_write(uintptr_t,uint64_t,uintptr_t,uint64_t,void*,SIZE_T*);
+HRESULT ql_dx12_native_root_cache_restore(uintptr_t,uint64_t,uintptr_t,const void*,SIZE_T,uint64_t*);
+/* Full native shader component;public PSO serialization is a separate contract. */
+HRESULT ql_dx12_native_shader_cache_write(uintptr_t,uint64_t,uintptr_t,uint64_t,void*,SIZE_T*);
+HRESULT ql_dx12_native_shader_cache_restore(uintptr_t,uint64_t,uintptr_t,uint64_t,uintptr_t,const void*,SIZE_T,uint64_t*);
+
+SIZE_T APIENTRY ql_dx12_native_public_shader_size(D3D12DDI_HDEVICE,const UINT *,D3D12DDI_HROOTSIGNATURE,const D3D12DDIARG_STAGE_IO_SIGNATURES *);

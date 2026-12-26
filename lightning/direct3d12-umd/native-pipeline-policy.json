@@ -1614,5 +1614,657 @@
     "native_gpu_qualification": false,
     "public_native_d3d12_ready": false,
     "installed_runtime_changed": false
+  },
+  "native_pipeline_cache_ownership": {
+    "production_changes": [
+      "All production native compute and graphics pipeline constructors now create and retain an actual Vulkan pipeline cache. Cache handles reach vkCreateComputePipelines/vkCreateGraphicsPipelines;failed constructors destroy prepared cache ownership,while successful owners keep it until actual pipeline retirement.",
+      "Additive internal compute and full-stage graphics constructors accept previously exported Vulkan cache data. The graphics entry covers the existing vertex,pixel,geometry,hull/domain,fixed-state,MRT and divisor parameters without changing the older constructor signatures or public native dispatch.",
+      "Actual vkGetPipelineCacheData exports the immutable per-pipeline driver cache,including size queries and short-buffer required-size reporting without partial publication. Import consumes the supplied bytes during construction and retains no caller blob pointer. Shader comments,root layouts and existing pending-work lifetimes remain independent.",
+      "The model now validates selected-device cache identities,actual pipeline-constructor consumption and complete cache teardown before device destruction. Real Vulkan cache bytes and warm output are qualified separately;synthetic model bytes are not treated as hardware cache evidence."
+    ],
+    "verification": {
+      "x64_native_ABI": {
+        "passed": 33,
+        "failed": 0
+      },
+      "real_Vulkan": {
+        "passed": true,
+        "x64_native_ABI": {
+          "passed": 33,
+          "failed": 0
+        },
+        "compute_cache_roundtrips": 4,
+        "compute_actual_dispatch_receipts": 8,
+        "graphics_warm_draws": 308,
+        "graphics_profiles": 22,
+        "independently_checked_pixels": 78848,
+        "independently_checked_graphics_storage_DWORDs": 315392,
+        "devices": [
+          "Radeon/RADV",
+          "lavapipe"
+        ],
+        "cache_headers": [
+          {
+            "path": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/pipeline-cache/radeon-compute-0.cache",
+            "bytes": 7864,
+            "vendor": 4098,
+            "device": 29772,
+            "pipeline_cache_uuid": "9503a19b9f59af70b73ad24fba8d4622",
+            "has_driver_payload_beyond_header": true,
+            "sha256": "f526ab960f6555dc1bf634800d53687f0ddc52045b9488993c2ecdcc8c12d81c"
+          },
+          {
+            "path": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/pipeline-cache/radeon-compute-1.cache",
+            "bytes": 7864,
+            "vendor": 4098,
+            "device": 29772,
+            "pipeline_cache_uuid": "9503a19b9f59af70b73ad24fba8d4622",
+            "has_driver_payload_beyond_header": true,
+            "sha256": "f526ab960f6555dc1bf634800d53687f0ddc52045b9488993c2ecdcc8c12d81c"
+          },
+          {
+            "path": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/pipeline-cache/lvp-compute-0.cache",
+            "bytes": 32,
+            "vendor": 65541,
+            "device": 0,
+            "pipeline_cache_uuid": "32362e302e382d317562756e7475302e",
+            "has_driver_payload_beyond_header": false,
+            "sha256": "7133b83c6ccaef89138ce52190081a3d1e917fbee8f8ae0261f97545ad90f586"
+          },
+          {
+            "path": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/pipeline-cache/lvp-compute-1.cache",
+            "bytes": 32,
+            "vendor": 65541,
+            "device": 0,
+            "pipeline_cache_uuid": "32362e302e382d317562756e7475302e",
+            "has_driver_payload_beyond_header": false,
+            "sha256": "7133b83c6ccaef89138ce52190081a3d1e917fbee8f8ae0261f97545ad90f586"
+          }
+        ],
+        "public_native_object_serialization_implemented": false,
+        "cache_hit_and_speedup_qualified": false,
+        "qualification": "Actual Vulkan cache export/import,destruction of cold pipelines,source cache memory overwritten/freed after warm construction,and exact warm GPU output. Vulkan cache data alone is not a complete native PSO blob. Software Vulkan returned header-only cache data.",
+        "testing_credit": 0
+      },
+      "native_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pipeline-cache-abi.log",
+      "compute_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pipeline-cache-compute-gpu.log",
+      "graphics_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pipeline-cache-graphics-gpu.log",
+      "UMD_build": {
+        "passed": true,
+        "architecture": "x86_64",
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pipeline-cache-build.log"
+      },
+      "public_native_serialization_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "testing_credit": 0,
+      "installed_runtime_changed": false
+    },
+    "remaining": [
+      "Finish the self-contained native PSO blob:logical root definitions,compiled shader metadata,fixed/pipeline state,adapter/driver compatibility and native object reconstruction. Connect SerializeObject,DestroyObjectSerialization,CalcPrivateDeserializedObjectSize and CreateDeserializedObject;all four public slots remain unfinished.",
+      "Complete remaining native core/resource/heap and shader/binding contracts,Windows-managed creation,execution,reuse,teardown and recovery. Preserve every existing D1 requirement,including the explicit resource-copy gaps and separate32-bit native qualification."
+    ],
+    "public_native_serialization_callbacks_implemented": false,
+    "header_only_software_cache_is_not_compiled_code_reuse": true,
+    "cache_hit_or_speedup_claimed": false,
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pipeline-cache.json",
+    "public_native_d3d12_ready": false,
+    "testing_credit": 0
+  },
+  "native_logical_root_cache": {
+    "production_changes": [
+      "Add a versioned little-endian numeric codec for complete implemented logical root definitions. It persists register spaces,visibility,table origins/range counts,root constants,flags and exact static-sampler bits;it contains no native object key,process pointer,GPU address or Vulkan handle.",
+      "Both ordinary compact plans and full wide definitions are preserved,including65/257 gapped ranges,80 static samplers and unbounded range metadata. Root cost,parameter classes,range shape and sampler construction still use the existing native policy. Metadata restoration does not promote unfinished unbounded shader execution.",
+      "Export pins the actual root generation through sizing and copying,with exact-size queries and short-buffer required-size reporting. The wire format checks version,total length and accidental-corruption checksum before reconstruction;decoded legacy plans receive full ordinary plan validation.",
+      "Restoration invokes the same genuine native root/layout/static-sampler constructors as original R0 creation. Recreated roots own fresh native generations and copied definitions after original roots and source blobs retire. Shader and compute/graphics PSO construction consume these restored objects through the existing ownership path."
+    ],
+    "wire_format": "QRC1/version1,little-endian numeric words,checked lengths and FNV-1a accidental-corruption checksum;logical root component only.",
+    "restores_actual_native_root_ownership": true,
+    "verification": {
+      "qualification": {
+        "passed": true,
+        "x64_native_ABI": {
+          "passed": 33,
+          "failed": 0,
+          "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-root-cache-abi.log"
+        },
+        "pure_policy": {
+          "passed": 69,
+          "failed": 0,
+          "new_root_cache_tests": 4,
+          "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-root-cache-unit.log"
+        },
+        "actual_native_root_roundtrips": {
+          "native_shaders_fixture": {
+            "roundtrips": 10,
+            "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-root-cache-native_shaders_fixture.log"
+          },
+          "native_pipelines_fixture": {
+            "roundtrips": 3,
+            "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-root-cache-native_pipelines_fixture.log"
+          },
+          "native_graphics_pipelines_fixture": {
+            "roundtrips": 8,
+            "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-root-cache-native_graphics_pipelines_fixture.log"
+          }
+        },
+        "coverage": [
+          "Empty and compact original native roots",
+          "128 SRVs across64 tables and other compact range families",
+          "65/257 gapped ranges,constants and root CBV",
+          "80 independently constructed static samplers",
+          "Unbounded logical metadata without truncation",
+          "Source-root retirement before restore,new native generation and exact re-export",
+          "Original shader creation and compute/graphics PSO construction on restored roots",
+          "Malformed/truncated blobs and short-buffer output preservation"
+        ],
+        "full_PSO_serialization_implemented": false,
+        "Windows_managed_runtime_qualified": false,
+        "physical_GPU_qualification_added": false,
+        "testing_credit": 0
+      },
+      "UMD_build": {
+        "passed": true,
+        "architecture": "x86_64",
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-root-cache-build.log"
+      },
+      "physical_GPU_qualification_added": false,
+      "Windows_managed_runtime_qualified": false,
+      "public_PSO_serialization_implemented": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Finish per-shader execution/binding metadata,compiled stages,fixed and pipeline state,compatibility identity and full self-contained native PSO reconstruction. Connect the four genuine serialization/deserialization callbacks and serialized-blob ownership;they remain unfinished.",
+      "Retain the full D1 target:complete minimum shader/binding capabilities,remaining native core/resource/heap and command contracts,kernel integration,and Windows-managed creation,execution,reuse,teardown and recovery. Existing multisample/resource-copy gaps and32-bit native qualification remain explicit."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-root-cache.json",
+    "public_native_d3d12_ready": false,
+    "testing_credit": 0
+  },
+  "native_compiled_shader_cache": {
+    "production_changes": [
+      "Retain compiled shader code and its six binding/bounds masks,descriptor-window membership and rasterizer-discard choice in the existing reference-counted CPU payload. Native compute/graphics PSOs keep this metadata after caller shader and Vulkan module retirement;no extra per-PSO shader-module retention is added.",
+      "Add the QSC1/version1 little-endian shader component with numeric lengths,stage,flags,masks,sparse128-element windows and exact compiled SPIR-V. No process pointer,Vulkan handle or dispatch address is stored. NULL size queries and short-buffer required-size reporting preserve output;the checksum detects accidental corruption.",
+      "Reconstruct real selected-device modules through the existing Vulkan shader constructor and ordinary binding,window and discard setters. Derived image shapes,storage image formats,sampler modes,array sizes,stream-output declarations,stage limits and resource budgets are recomputed from the copied code. Normal PSO layout specialization and source/module retirement then apply.",
+      "Expose retained shader components from compute and every graphics execution stage for full PSO serialization. Actual restored VS/HS/DS/GS/PS/CS modules execute through the shared pipelines and queue receipts. The full native blob still needs Rust logical IO/resource/projection metadata,fixed state,compatibility identity and genuine public serialization callbacks."
+    ],
+    "wire_format": "QSC1/version1,little-endian numeric fields and exact compiled SPIR-V;backend shader component only;FNV-1a detects accidental corruption.",
+    "verification": {
+      "passed": true,
+      "architecture": "x86_64",
+      "x64_native_ABI": {
+        "passed": 33,
+        "failed": 0,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-shader-cache-abi.log"
+      },
+      "GPU_compute_histories": 4,
+      "GPU_compute_dispatch_receipts": 8,
+      "graphics_restoration_draws": 308,
+      "tessellation_restoration_draws": 48,
+      "graphics_pixels_checked": 91136,
+      "graphics_storage_DWORDs_checked": 364544,
+      "actual_shader_stages_restored": [
+        "vertex",
+        "hull",
+        "domain",
+        "geometry",
+        "pixel",
+        "compute"
+      ],
+      "drivers": [
+        "RADV/Radeon",
+        "llvmpipe/CPU Vulkan"
+      ],
+      "lifetime": "Original shader and pipeline owners are destroyed before restoration. Exact binary re-export matches; input data is overwritten and freed before GPU execution.",
+      "malformed_cases": [
+        "magic corruption",
+        "truncation",
+        "execution-stage disagreement",
+        "invalid discard flag",
+        "invalid descriptor-window first",
+        "window membership without count",
+        "invalid SPIR-V magic with a valid envelope checksum"
+      ],
+      "complete_native_PSO_blob": false,
+      "Windows_managed_device_qualified": false,
+      "native_32bit_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Serialize and reconstruct the Rust-side logical shader IO,resource/interface and root-projection metadata needed to recreate native Shader and Pipeline owners. Backend compiled-code and binding metadata now survive source retirement and restore actual modules.",
+      "Persist normalized fixed and complete graphics/compute pipeline state. Combine roots,logical stage metadata,compiled shader components and Vulkan cache data into a complete compatible native PSO blob with version/adapter/driver identity and ownership. Connect SerializeObject,DestroyObjectSerialization,CalcPrivateDeserializedObjectSize and CreateDeserializedObject;these public callbacks remain unfinished.",
+      "Retain full D1 scope:complete minimum shader/resource-binding capabilities,remaining required resource/heap/command/callback/kernel contracts and Windows-managed creation,execution,repeat use,teardown and recovery. Full native feature-level and32-bit runtime qualification remain open."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-shader-cache.json",
+    "complete_public_PSO_serialization": false,
+    "public_native_d3d12_ready": false,
+    "testing_credit": 0
+  },
+  "native_shader_logical_cache": {
+    "production_changes": [
+      "Serialize the complete implemented native logical shader record:stage and vertex requirements,ordinary and patch IO,tessellation shape,resource byte/stride/format metadata,per-element SRV layouts,mixed namespaces,sampler elements,usage masks and stream-output/discard flags. The QLM1 numeric frame embeds the exact physical root plan;no registry key,process pointer or projection allocation is stored.",
+      "Finalize that logical frame before the ordinary native shader publication. The existing refcounted CPU shader payload owns a copied frame alongside compiled code and backend bindings;compute and graphics PSO comment leases retain it after caller shader and module retirement. Shared payload retirement releases its logical memory exactly once.",
+      "QSC version2 carries the logical frame after the exact compiled stage;version1 compiled-only components remain readable. Native shader restoration decodes its logical record,rebuilds the stage projection from the supplied owned full root and checks exact physical-plan agreement. It reuses the ordinary native creation,resource/IO/sampler validation,claim publication and failure cleanup paths.",
+      "Restored modules go through the actual native selected-adapter shader factory,including enabled-feature,group-size,geometry,tessellation and stream-output admission. Execution stage,usage masks and stream-output/discard facts must agree with the restored backend. Original native PSO and command constructors consume the new owned shader generations without recompiling caller bytecode or borrowing source buffers."
+    ],
+    "wire_formats": [
+      "QLM1/version1:pointer-free complete implemented native logical shader metadata and physical root plan",
+      "QSC1/version2:compiled stage,backend bindings and owned logical metadata;version1 compiled-only reader retained"
+    ],
+    "verification": {
+      "passed": true,
+      "x64_native_ABI": {
+        "passed": 33,
+        "failed": 0,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-shader-cache-abi.log"
+      },
+      "pure_policy": {
+        "passed": 72,
+        "failed": 0,
+        "new_tests": 3,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-shader-cache-unit.log"
+      },
+      "native_shader_roundtrips": {
+        "native_shaders_fixture": 6,
+        "native_pipelines_fixture": 3,
+        "native_graphics_pipelines_fixture": 13,
+        "native_draw_commands_fixture": 120
+      },
+      "native_shader_roundtrip_total": 142,
+      "native_roundtrip_stage_coverage": [
+        "vertex",
+        "pixel",
+        "compute",
+        "geometry",
+        "hull",
+        "domain"
+      ],
+      "coverage": [
+        "Original native shader retirement before reconstruction",
+        "Fresh native shader generation and external claim",
+        "Rebuilt wide-root projection and exact physical-plan match",
+        "Preserved native IO,patch signatures,resource layouts and sampler elements",
+        "Stream-output geometry with rasterization and discard",
+        "Real native shader factory with adapter capability checks",
+        "Exact complete shader component re-export after source-buffer overwrite",
+        "Original PSO construction,command recording and lifetime fixtures consume restored shaders"
+      ],
+      "new_GPU_compute_histories": 4,
+      "new_GPU_compute_receipts": 8,
+      "GPU_drivers": [
+        "RADV/Radeon",
+        "llvmpipe/CPU Vulkan"
+      ],
+      "v1_compiled_component_compatibility_verified": true,
+      "public_native_PSO_serialization_implemented": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0,
+      "verification_inputs": {
+        "checks/native-shader-cache/compute-gpu.c": "0029df4310f809859c273b159c8fb5b176ca4e2bcf2b1c062005a6a10cd58d18",
+        "checks/native-shader-cache/build-compute.py": "de34ccde81c98b2f347c061d16fd03d8b1e78e8ad96b32190f4242e6c7be53d9",
+        "evidence/native-shader-cache/compiled-component-v1.qsc": "5bd310cade364132cc9069036cc28dbf6f95ae4b336a1d30ea49ac6d17c1a072",
+        "evidence/native-shader-cache/compute-gpu": "8662d59eba0fd8469a78dbd7fc072313ebede93ee9aea7f1644c93fbab46bc56"
+      }
+    },
+    "remaining": [
+      "Persist normalized fixed and complete graphics/compute pipeline state. Combine logical roots,complete shader components and Vulkan cache data into a compatible,self-contained native PSO blob;reconstruct native PSO/root/binding ownership,then connect the four genuine public serialization/deserialization callbacks. Version/adapter/driver compatibility and serialized-object ownership remain unfinished.",
+      "Retain full D1 scope:complete minimum shader/resource-binding capabilities,remaining native resource/heap/command/callback/kernel contracts and Windows-managed creation,execution,repeat use,teardown and recovery. Full native feature-level and32-bit runtime qualification remain open."
+    ],
+    "supersedes_remaining_shader_metadata_work_in": "native_compiled_shader_cache",
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-native-shader-cache.json",
+    "public_native_PSO_serialization_implemented": false,
+    "public_native_d3d12_ready": false,
+    "testing_credit": 0
+  },
+  "native_pipeline_recipe_cache": {
+    "production_changes": [
+      "Capture the normalized compute/graphics PSO recipe while exact construction inputs are retained. Every baked native pipeline owns its node and consumed-stage mask,topology,RT/depth formats,sample count/mask,coverage,packed blend/raster/depth-stencil state and complete input layout. No live state-object key or caller descriptor pointer is retained.",
+      "Encode that recipe as QPR1/version1 little-endian numeric words with checked shape and accidental-corruption checksum. The state component preserves64-bit depth/stencil flags,MRT blend values and input instance divisors. Pure validation reuses existing native fixed-state,format and layout policies. Size and short-output queries preserve caller buffers.",
+      "Restore compute and graphics PSOs through their ordinary native constructors using the supplied typed root and shader components. Graphics reconstruction creates four temporary owned fixed-state records from the copied recipe,bakes the real selected Vulkan pipeline,and retires every temporary claim on success or failure. Existing root,shader,descriptor and pending-command ownership remains in force.",
+      "Keep pre-discard normalized source state so stream-output-only PSOs reproduce the same admission and effective raster-discard behavior. Original fixed-state objects and the previous PSO may retire before reconstruction;the new native PSO has a fresh generation and retains an exact recipe after its source buffer is overwritten."
+    ],
+    "wire_format": "QPR1/version1:908-byte pointer-free normalized state recipe. Root/shader/cache components and public blob compatibility/ownership remain separate requirements.",
+    "verification": {
+      "passed": true,
+      "x64_native_ABI": {
+        "passed": 33,
+        "failed": 0,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pipeline-recipe-abi.log"
+      },
+      "pure_policy": {
+        "passed": 75,
+        "failed": 0,
+        "new_tests": 3,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pipeline-recipe-unit.log"
+      },
+      "native_PSO_reconstructions": {
+        "native_pipelines_fixture": 1,
+        "native_graphics_pipelines_fixture": 5,
+        "native_draw_commands_fixture": 57
+      },
+      "native_PSO_reconstruction_total": 63,
+      "histories_after_source_fixed_state_retirement": 5,
+      "coverage": [
+        "Compute node mask and stage shape",
+        "MRT formats and replicated/independent blend values",
+        "Multisample count,sample mask and alpha-to-coverage",
+        "Wireframe,culling and winding state",
+        "Graphics stage masks,geometry and tessellation",
+        "Stream-output rasterization and discard modes",
+        "Source PSO retirement before actual reconstruction",
+        "Exact normalized re-export after caller buffer overwrite",
+        "Corrupt/truncated recipe refusal and short-buffer output preservation",
+        "Native draw recording and reference teardown on rebuilt pipelines"
+      ],
+      "unit_additional_coverage": [
+        "Depth/stencil64-bit state",
+        "Vertex input layout,instance divisor and slot31",
+        "Compute,tessellation and discard recipe classes"
+      ],
+      "public_native_PSO_blob_implemented": false,
+      "self_contained_root_shader_blob_import": false,
+      "physical_GPU_qualification_added": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Assemble roots,complete compiled/logical shader components,normalized PSO recipes and actual Vulkan cache data into the self-contained native PSO blob. Reconstruct and own hidden root storage through final PSO retirement;preserve existing complete-root compatibility for command binding. Complete version/adapter/driver identity and serialized-blob ownership,then connect the four genuine public serialization/deserialization callbacks.",
+      "Retain full D1 scope:complete minimum shader/resource-binding capabilities,remaining native resource/heap/command/callback/kernel contracts and Windows-managed creation,execution,repeat use,teardown and recovery. Full native feature-level and32-bit runtime qualification remain open."
+    ],
+    "supersedes_normalized_fixed_state_work_in": "native_shader_logical_cache",
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pipeline-recipe.json",
+    "public_native_PSO_serialization_implemented": false,
+    "public_native_d3d12_ready": false,
+    "testing_credit": 0
+  },
+  "native_self_contained_PSO_cache": {
+    "production_changes": [
+      "Implement all four genuine R0 native PSO serialization callbacks: SerializeObject,DestroyObjectSerialization,CalcPrivateDeserializedObjectSize and CreateDeserializedObject. Serialized memory is driver owned and device-generation scoped; runtime copies remain independent of original PSOs and source memory.",
+      "Compose complete implemented logical roots,compiled/logical shader components,normalized PSO state and actual Vulkan pipeline cache bytes into QPB1/version1 self-contained blobs. Reconstruct actual selected Vulkan pipelines through the normal native validators and cached constructors; imported pipelines own private restored root storage through final retirement.",
+      "Check GPU identity,host Vulkan driver/cache UUID,component versions and a SHA256 fingerprint of functional guest-driver sources plus the paired shader compiler. Return standard adapter/driver mismatch errors and reject malformed payloads without publishing output. Build outputs retain the exact fingerprint manifest.",
+      "Retire temporary shaders/fixed-state records on successful reconstruction and all completed claims on failure. Serialized CPU buffers are reclaimed on matching explicit destruction or final device teardown. Increase the existing shared native child pool from32 to128 to accommodate mixed live/imported objects and temporary construction claims."
+    ],
+    "wire_format": "QPB1/version1:160-byte numeric header,908-byte QPR1 recipe,QRC1 root,QSC2 shader components and real Vulkan pipeline cache bytes. No process/native object keys are serialized.",
+    "verification": {
+      "passed": true,
+      "x64_native_ABI": {
+        "passed": 33,
+        "failed": 0,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pso-blob-abi-final.log"
+      },
+      "pure_policy": {
+        "passed": 78,
+        "failed": 0,
+        "new_tests": 3,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pso-blob-unit.log"
+      },
+      "genuine_R0_callbacks": [
+        "SerializeObject",
+        "DestroyObjectSerialization",
+        "CalcPrivateDeserializedObjectSize",
+        "CreateDeserializedObject"
+      ],
+      "public_callback_native_roundtrips": 57,
+      "all_source_objects_retired_before_import": {
+        "graphics": 3,
+        "compute": 3
+      },
+      "actual_backend_cache_import_receipts": 63,
+      "qualification": "Genuine native callback and Vulkan ABI paths under the modeled Windows/Wine ICD;not Windows system-runtime or new physical-GPU qualification.",
+      "coverage": [
+        "Driver-owned serialized memory,runtime copying and matching destruction",
+        "Self-contained normalized state,logical roots and full compiled/native shader components",
+        "Private reconstructed root ownership through final PSO retirement",
+        "Equivalent application-root binding during subsequent real native draw recording",
+        "Host-driver version mismatch,guest source/compiler fingerprint mismatch,other GPU identity and corrupt payload errors",
+        "Root/shader failure rollback preserves output and balances native/Vulkan owners",
+        "Temporary fixed-state/shader owner cleanup and existing pending-work retirement",
+        "Import actual Vulkan pipeline cache bytes through selected native factories",
+        "Shared child pool raised from32 to128 for mixed-object reconstruction peaks"
+      ],
+      "guest_driver_cache_build_id_sha256": "7b2d80a98f0654b18de9ae15731b6c5f6c33689ee349451f1f0a6ca633ede547",
+      "build_manifest": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/Binaries/umd/native-pipeline-build-inputs.sha256",
+      "public_PSO_serialization_implemented_for_implemented_native_paths": true,
+      "Windows_managed_runtime_qualified": false,
+      "physical_GPU_qualification_added": false,
+      "native_32bit_qualified": false,
+      "installed_runtime_changed": false,
+      "D1_complete": false,
+      "testing_credit": 0,
+      "observed_core_table_inventory": {
+        "populated": 79,
+        "total": 89,
+        "profile": "source-retirement fixture profile without mapped-resource callbacks",
+        "existing_profile_gated_callbacks": [
+          "CheckResourceAllocationHandle",
+          "CheckResourceVirtualAddress",
+          "MakeResident",
+          "Evict",
+          "OfferResources",
+          "ReclaimResources"
+        ],
+        "remaining_unimplemented_slots": [
+          "GetMipPacking",
+          "CalcPrivateOpenedHeapAndResourceSizes",
+          "OpenHeapAndResource",
+          "GetPresentPrivateDriverDataSize"
+        ],
+        "source": "native_dispatch_abi.c:profile-gated core table population",
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pso-blob-draw-final.log"
+      }
+    },
+    "remaining": [
+      "Implement the four remaining unimplemented R0 core slots:GetMipPacking,CalcPrivateOpenedHeapAndResourceSizes,OpenHeapAndResource and GetPresentPrivateDriverDataSize. Six additional callbacks already exist behind shared-image/mapped-resource profiles;the79/89 fixture table is not the complete mapped profile.",
+      "Complete minimum native shader/resource-binding capabilities,remaining resource/heap/command/kernel and ownership contracts,and Windows-managed creation,execution,repeat use,teardown and recovery. Public serialization system-runtime acceptance and native32-bit qualification remain pending."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-pso-blob.json",
+    "public_PSO_serialization_source_implemented": true,
+    "Windows_managed_runtime_qualified": false,
+    "public_native_d3d12_ready": false,
+    "testing_credit": 0
+  },
+  "native_declared_root_projection": {
+    "status": "partial implementation",
+    "production_changes": [
+      "Add numeric resource-declaration discovery to the paired native compiler using the existing pinned upstream parser. It snapshots token input,collects exact CBV/SRV/UAV/sampler register-space intervals under the compiler lock,and preserves caller output on errors or short capacity. Existing raw compile input ABI stays unchanged.",
+      "When ordinary full/stage root projection cannot fit,construct a finite physical interface from actual shader declarations. Preserve every original logical root entry,table offset,register space,stage visibility and captured origin;merge overlapping declaration intervals,clip finite declarations within unbounded logical tables,and retain actual hardware/private physical limits.",
+      "Reconstruct reduced mappings from the saved native shader metadata during cache import. Native compute PSOs own frozen mappings independently of source shaders;existing descriptor hydration,recording,completion,replay and cleanup consume the exact original offsets.",
+      "Allow graphics stages with an empty physical interface to share a participating nonempty stage layout unchanged. The pipeline retains the actual common projection owner rather than unconditionally selecting the vertex projection. Different nonempty projections continue to decline until full union/rebinding is implemented."
+    ],
+    "verification": {
+      "implementation_qualification": "partial;general nonempty graphics stage union remains unfinished",
+      "ABI_executables_passed": 33,
+      "ABI_executables_executed": 34,
+      "known_failing_case": "modeled/native_draw_commands_fixture 16",
+      "known_failure": "New oversized graphics root requires different nonempty stage projections. Current R0 PSO sizing declines;general union/rebinding must be implemented.",
+      "pure_Rust_cases_passed": 90,
+      "native_oversized_compute_lifetimes": 4,
+      "native_oversized_compute_accepted_and_replayed_receipts": 8,
+      "native_oversized_compute_full_PSO_cache_reconstructions": 4,
+      "additional_native_common_or_empty_stage_graphics_histories": 3,
+      "real_Vulkan_drivers": [
+        "RADV RX7900XTX",
+        "Lavapipe"
+      ],
+      "real_Vulkan_variants_per_driver": 2,
+      "real_Vulkan_dispatch_receipts_per_driver": 4,
+      "shader_declared_SRVs": 126,
+      "shader_declared_UAVs": 1,
+      "logical_root_entries": 257,
+      "real_data_qualification": "Ascending/descending original heap slots,independent126-source sums,1023 output guards and8192 unchanged input DWORDs per dispatch",
+      "pipeline_build_id": "6fbd3103fcfbc452d85f9bbbba176d491127abcbdb413afc1701afbebaecb50f",
+      "paired_compiler_sha256": "42d36ff8bb3dcdeeb98d35204b0986959ad9e1958f113e87ad7d91847d22d74c",
+      "source_build_fingerprint_verified": true,
+      "native_32bit_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Implement general graphics union/rebinding for different nonempty stage plans,including descriptor namespaces,bounds metadata,push-constant locations,serialization and retained command ownership. The strengthened native graphics fixture currently fails at this unfinished requirement.",
+      "Complete irreducible active interfaces,unbounded shader mappings and remaining minimum shader/resource-binding/option contracts. Large logical-root subset checks do not qualify a complete minimum binding tier.",
+      "Complete native resource/heap/import/presentation metadata and mandatory callbacks,kernel execution and Windows-managed device creation,execution,repeat use,teardown and recovery. Full D1 remains the100% target."
+    ],
+    "public_native_d3d12_ready": false,
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-active-projection.json",
+    "testing_credit": 0
+  },
+  "native_graphics_stage_binding_union": {
+    "status": "implemented finite common-interface union within selected/private limits",
+    "production_changes": [
+      "Build a common finite physical interface for different nonempty graphics-stage projections. Merge only exact original binding origins,keep distinct stages/ranges separate,and deduplicate the same logical root arguments. Per-stage maps preserve descriptor namespaces and root-word locations within the existing selected/private limits.",
+      "Freeze the common original-root origins into the pipeline-owned mapping. Remap numeric per-stage masks,typed resource layouts,sampler element modes,buffer bounds and descriptor arrays before normal command hydration. Vulkan allocation-free sizing and constructor rollback preserve source object lifetimes.",
+      "Create construction-only SPIR-V views that remap set0 descriptors,the read-only bounds-directory coordinates and push-constant member offsets. Common layout ownership pins the maps;source modules and their immutable native metadata remain unchanged. Temporary views retire on every failed or successful constructor path.",
+      "Retain original source shader cache components in baked pipelines. Serialization after source module retirement restores the original stage projections and reconstructs the same common union,so full native PSO imports do not mistake transient views for source objects."
+    ],
+    "verification": {
+      "qualified_changed_subset": true,
+      "ABI_executables_passed": 34,
+      "ABI_executables_executed": 34,
+      "pure_Rust_cases_passed": 92,
+      "native_nonempty_stage_PSO_cache_imports_after_source_shader_retirement": 3,
+      "native_failed_shader_view_and_partial_pipeline_constructor_cleanup": true,
+      "native_sparse_table_hydration_pending_completion_and_replay": true,
+      "actual_compiler_stage_modules": 12,
+      "physical_Vulkan_data_cases": 72,
+      "physical_Vulkan_drivers": [
+        "RADV RX7900XTX",
+        "Lavapipe"
+      ],
+      "actual_draw_receipts": 144,
+      "exact_pixel_DWORD_comparisons": 73728,
+      "output_guard_DWORD_comparisons": 73728,
+      "unchanged_input_DWORD_comparisons": 1179648,
+      "physical_cases": "VS-buffer/PS-image and VS-image/PS-buffer,raw/structured/typed buffers,three independent selected elements,and source/destination push-word offsets0/4;invalid selected per-stage limits and source retirement included",
+      "pipeline_build_id": "f3aa354005b4aeae9c51f935efa0991a5e511ce3cbe52fd2c16e99642077c82d",
+      "source_build_fingerprint_verified": true,
+      "native_32bit_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Complete irreducible active interfaces beyond the private physical limits,unbounded shader mappings and the remaining complete minimum shader/resource-binding/option contracts. UAV counter descriptors are currently rejected;append/consume and counter operations remain a concrete baseline gap.",
+      "Complete required format/backing/heap/GPUVA/import and presentation contracts,mandatory native callbacks,kernel scheduling/recovery and actual Windows-managed creation,execution,repeat use,teardown and recovery. Full D1 remains the100% target."
+    ],
+    "resolves_previous_qualification_failure": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-active-projection.json",
+    "public_native_d3d12_ready": false,
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-stage-union.json",
+    "testing_credit": 0
+  },
+  "native_structured_uav_counter_pipelines": {
+    "status": "implemented native counter shader/pipeline interfaces;native command hydration incomplete",
+    "production_changes": [
+      "Native Vulkan shader reflection now classifies scalar counter SSBOs in binding128+slot without conflating them with main resources,sampled images or mixed SRV shadow arrays. It checks counter descriptor set,plain uint storage,member offset and buffer layout. Rust retains the reflected mask independently and rederives it from immutable compiled data on cache restore.",
+      "Compute and graphics layout specialization adds independent counter storage descriptors with precise stage visibility. Per-stage storage/resource counts and global descriptor limits include counters. A physical slot cannot carry both a counter and an SRV shadow,so the constructor retains its original128-entry binding scratch limit.",
+      "Native compute and graphics pipeline constructors preserve counter layout ownership,source-shader lifetime,selected-device checks and ordinary constructor cleanup. Resource descriptor counts include the auxiliary SSBO independently of primary resource arrays and bounds metadata.",
+      "Root projection and numeric stage-union remapping retain counter masks. The owned SPIR-V remapper moves the counter namespace with its primary data binding while preserving independent descriptor bounds and original shader/cache ownership.",
+      "Original R0 counter shader and compute pipeline creation now accepts the eight static append,consume,increment and decrement SM5.0/5.1 profiles. Existing logical shader-cache records reconstruct counter usage from compiled SPIR-V after source retirement;their stored ABI remains unchanged. Native command snapshots still return unsupported for counter pipelines until exact counter hydration is connected."
+    ],
+    "verification": {
+      "native_Vulkan_counter_pipeline_cases_passed": 32,
+      "actual_Vulkan_dispatches": 64,
+      "exact_DWORD_comparisons": 655176,
+      "selected_limit_rejections": 96,
+      "counter_module_namespace_set_offset_rejections": 96,
+      "source_shader_retired_before_dispatch": true,
+      "counter_and_data_binding_remapping_qualified": true,
+      "separate_and_shared_backing": true,
+      "persistent_counter_across_two_dispatches": true,
+      "driver": "Lavapipe LLVM21.1.8",
+      "physical_GPU_qualified": false,
+      "native_counter_command_execution_qualified": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "testing_credit": 0,
+      "ABI_executables_passed": 34,
+      "ABI_executables_executed": 34,
+      "pure_Rust_cases_passed": 94,
+      "original_R0_counter_profiles_per_fixture": 8,
+      "modeled_fixture_profiles": 3,
+      "original_R0_counter_shader_cache_pipeline_histories": 24,
+      "pipeline_build_id": "83076450650fc1b7a8970037b33be48f17e63ca5700a7ef5fe74c11a0e75f64d",
+      "source_build_fingerprint_verified": true,
+      "native_counter_pipeline_creation_qualified": true,
+      "installed_runtime_changed": false
+    },
+    "remaining": [
+      "Connect counter descriptor hydration,exact execution ranges and states,atomic dependencies and retained backing to native command submission,completion,replay and teardown. Counter command snapshots currently return unsupported before execution.",
+      "Implement missing-counter device removal,general dynamic UAV counter descriptor indexing and complete counter shader/stage acceptance. Broader graphics counter execution,physical GPU qualification and actual Windows-managed counter use remain unqualified.",
+      "Complete all other minimum shader,resource-binding,format and option contracts,mandatory native callbacks,kernel scheduling/presentation and Windows-managed creation,execution,repeat use and teardown. Full D1 remains the100% target."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-counter-pipeline.json",
+    "testing_credit": 0
+  },
+  "native_dual_source_blending": {
+    "status": "native dual-source graphics output and blending implemented;full D1 shader/binding and Windows-runtime requirements remain incomplete",
+    "production_changes": [
+      "Native blend states now admit all four D3D12 SRC1 color/alpha factors in source and destination color/alpha slots. The Vulkan backend maps them to actual secondary-source factors and selects/enables physical dualSrcBlend only when available. Actual logical-device feature and attachment-limit checks preserve ordinary blending on devices without dual-source support.",
+      "Dual-source graphics pipelines require one floating-point render target and both original float pixel outputs. A pipeline-owned SPIR-V variant maps only secondary fragment outputs from location1 to location0/index1. Original inputs,shader instructions,resource bindings,bounds metadata and descriptor windows remain unchanged. Shader/root rebinding occurs first;temporary shader owners are released on both success and failure.",
+      "Original native shader signatures and serialized pipeline recipes remain unmodified. Pipeline reconstruction uses the same selected feature and output-variant path. Both sample1 and sample4 native pipeline construction preserve source-state/module ownership;the actual Vulkan draw fixture retires source modules before drawing the baked pipeline."
+    ],
+    "verification": {
+      "UMD_build_exit": 0,
+      "build_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-dual-source-build2.log",
+      "Rust_policy_cases_passed": 103,
+      "Rust_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-dual-source-rust.log",
+      "ABI_executables_passed": 34,
+      "ABI_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-dual-source-abi.log",
+      "native_dual_source_factor_state_cases": 48,
+      "native_pipeline_recipe_reconstructions": 16,
+      "native_sample_counts_checked": [
+        1,
+        4
+      ],
+      "selected_feature_absence_checked": true,
+      "zero_dual_attachment_limit_checked": true,
+      "missing_secondary_and_MRT_refusal_checked": true,
+      "native_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-dual-source-native-final.log",
+      "real_Vulkan_draws_passed": 192,
+      "real_Vulkan_float_components_checked": 196608,
+      "real_Vulkan_guard_DWORDs_checked": 196608,
+      "real_Vulkan_backend": "Lavapipe;production shader/root/graphics pipeline construction and real dynamic rendering/readback;fixture records draw commands directly",
+      "shader_models_checked": [
+        "5.0",
+        "5.1"
+      ],
+      "factors_checked": [
+        "SRC1_COLOR",
+        "INV_SRC1_COLOR",
+        "SRC1_ALPHA",
+        "INV_SRC1_ALPHA"
+      ],
+      "blend_operations_checked": [
+        "ADD",
+        "SUBTRACT",
+        "REV_SUBTRACT"
+      ],
+      "write_masks_checked": [
+        15,
+        5
+      ],
+      "SPIRV_validation_passed": true,
+      "original_input_location1_preserved": true,
+      "source_shader_bytes_preserved": true,
+      "GPU_log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-dual-source-gpu3.log",
+      "GPU_fixture": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/checks/dual-source/gpu.c",
+      "pipeline_build_id": "d34043348280598d80a53113f8cad3a9e2155565599d8cdee1c665ff8f7d4220",
+      "functional_build_input_count": 145,
+      "public_feature_level_promoted": false,
+      "Windows_managed_runtime_qualified": false,
+      "native_32bit_qualified": false,
+      "physical_GPU_qualified": false,
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "remaining": [
+      "Complete the remaining minimum shader instruction/stage and resource-binding contracts,required formats,public callbacks and native kernel scheduling before advertising a complete shader model,mandatory tier or native feature level.",
+      "Complete and verify Windows system-runtime device creation,execution,repeat use and teardown. Native32,physical GPU,Windows WSI and full Windows-managed runtime acceptance remain unqualified;Lavapipe component execution and modeled ABI checks do not establish those outcomes."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-dual-source.json",
+    "testing_credit": 0
   }
 }

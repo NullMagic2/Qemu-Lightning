@@ -6,6 +6,7 @@
  */
 #include "miniport.h"
 #include "internal.h"
+#include "../guest-vulkan/native_present_packet.h"
 
 /* Allocation lists carry the per-device handle returned by OpenAllocation. */
 static BOOLEAN describe(QLG_PRESENT_SURFACE *surface, const DXGK_ALLOCATIONLIST *entry)
@@ -15,7 +16,7 @@ static BOOLEAN describe(QLG_PRESENT_SURFACE *surface, const DXGK_ALLOCATIONLIST 
                                        ? opened->resource : NULL;
     RtlZeroMemory(surface, sizeof(*surface));
 
-    if (!allocation || allocation->kind != QLG_KIND_ALLOCATION)
+    if (!allocation || allocation->kind != QLG_KIND_ALLOCATION || allocation->has_native_image_allocation)
         return FALSE;
     surface->segment = entry->SegmentId;
     surface->offset = (UINT64)entry->PhysicalAddress.QuadPart;
@@ -24,6 +25,40 @@ static BOOLEAN describe(QLG_PRESENT_SURFACE *surface, const DXGK_ALLOCATIONLIST 
     surface->height = allocation->height;
     return TRUE;
 }
+
+
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+/* The runtime submits the UMD's AddedGpuWork before this marker on the same
+ * context. Emit no duplicate CPU DMA; the ordinary empty submission keeps the
+ * present fence ordered. Modern Present uses PRESENTALLOCATIONINFO, not the
+ * legacy allocation-list stride and reserved source/destination indices. */
+static NTSTATUS native_composed_present(const QLG_OBJECT *context,DXGKARG_PRESENT *args)
+{
+    QLV_NATIVE_PRESENT_PACKET packet;
+    if(!context || context->kind!=QLG_KIND_CONTEXT || !context->parent || !args->Flags.Blt ||
+        args->Flags.Flip || args->Flags.ColorFill || args->NumSrcAllocations!=1 || args->NumDstAllocations!=1 ||
+        !args->pAllocationInfo || args->PrivateDriverDataSize!=sizeof(packet) || !args->pPrivateDriverData)
+        return STATUS_INVALID_PARAMETER;
+    RtlCopyMemory(&packet,args->pPrivateDriverData,sizeof(packet));
+    if(packet.magic!=QLV_NATIVE_PRESENT_MAGIC || packet.version!=QLV_NATIVE_PRESENT_VERSION || packet.bytes!=sizeof(packet))
+        return STATUS_INVALID_PARAMETER;
+    for(UINT i=0;i<2;++i){
+        const QLG_OBJECT *opened=args->pAllocationInfo[i].hDeviceSpecificAllocation;
+        const QLG_OBJECT *image=opened && opened->kind==QLG_KIND_OPEN && opened->parent==context->parent?opened->resource:NULL;
+        if(!image || image->kind!=QLG_KIND_ALLOCATION || !image->has_native_image_allocation ||
+            image->adapter!=context->adapter || !image->shared_image_lease)return STATUS_INVALID_PARAMETER;
+        const QLG_NATIVE_IMAGE_ALLOCATION_DESC *desc=&image->native_image_allocation;
+        UINT subresource=i?packet.destination_subresource:packet.source_subresource;
+        UINT blob=i?packet.destination_blob:packet.source_blob;
+        UINT64 layers=desc->native.resource_type==4?1:desc->native.depth_or_array;
+        if(blob!=desc->allocation.shared_id || subresource>=layers*desc->native.mip_levels)
+            return STATUS_INVALID_PARAMETER;
+    }
+    args->MultipassOffset=args->SubRectCnt;
+    InterlockedIncrement(&((QLG_MINIPORT*)context->adapter->services.context)->display.counters[QLG_DISPLAY_PRESENT]);
+    return STATUS_SUCCESS;
+}
+#endif
 
 /* Writes one CPU present packet. A flip needs no work: Dxgkrnl programs the
  * address through SetVidPnSourceAddress once the packet retires. */
@@ -36,6 +71,10 @@ NTSTATUS APIENTRY QlgMiniportPresent(const HANDLE context, DXGKARG_PRESENT *args
 
     if (!context || !args || !args->pAllocationList)
         return STATUS_INVALID_PARAMETER;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_0)
+    if(args->PrivateDriverDataSize)
+        return native_composed_present((const QLG_OBJECT*)context,args);
+#endif
 
     /* MMIO flips have no DMA packet. The scheduler orders the flip and calls
      * SetVidPnSourceAddress to latch it at the requested vertical blank. */

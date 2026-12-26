@@ -18,7 +18,7 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let builder = output.join("build-native-umd");
     checked(Command::new(&rustc).args(["--edition=2024", "-Dwarnings"])
-        .arg(source.join("build.rs")).arg("-o").arg(&builder))?;
+        .arg(source.join("src/bin/build_umd.rs")).arg("-o").arg(&builder))?;
     let mut command = Command::new(&builder);
     command.arg(&source).arg(&output).arg("--production-only").env("GRAPHICS_SOURCE_ROOT", &layout.source)
         .env("DX12_SHADER_DEPENDENCY", &dependency).env("RUSTC", &rustc);

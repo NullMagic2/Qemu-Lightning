@@ -394,7 +394,7 @@ static void image_barriers(struct present_owner *owner, VkImage source, VkImage 
     owner->barrier(owner->command, &info);
 }
 
-static VkResult submit_copy(struct present_owner *owner, VkImage source, uint32_t width, uint32_t height)
+static VkResult submit_copy(struct present_owner *owner, VkImage source, uint32_t width, uint32_t height,QLDX12_IMAGE_ACCESS_BATCH *access)
 {
     const VkImage target = owner->images[owner->index];
     const VkImageSubresourceLayers color = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -427,10 +427,12 @@ static VkResult submit_copy(struct present_owner *owner, VkImage source, uint32_
     if (result != VK_SUCCESS)
         return result;
 
+    ql_dx12_image_access_barrier(access,owner->family,owner->command,owner->barrier,FALSE);
     image_barriers(owner, source, target, TRUE);
     owner->blit(owner->command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
     image_barriers(owner, source, target, FALSE);
+    ql_dx12_image_access_barrier(access,owner->family,owner->command,owner->barrier,TRUE);
     result = owner->end(owner->command);
 
     if (result != VK_SUCCESS)
@@ -438,6 +440,7 @@ static VkResult submit_copy(struct present_owner *owner, VkImage source, uint32_
 
     owner->frame = FRAME_UNCERTAIN;
     result = owner->submit(owner->queue, 1, &submit, owner->copy);
+    ql_dx12_image_access_submitted(access,result);
 
     if (result == VK_SUCCESS)
         owner->frame = FRAME_SUBMITTED;
@@ -447,7 +450,7 @@ static VkResult submit_copy(struct present_owner *owner, VkImage source, uint32_
 HRESULT ql_dx12_present_frame(uintptr_t *state, VkInstance instance, VkPhysicalDevice physical,
     VkDevice device, VkQueue queue, uint32_t family, PFN_vkGetInstanceProcAddr get_instance,
     PFN_vkGetDeviceProcAddr get, VkImage image, VkFormat source_format, HWND window, uint32_t interval,
-    uint32_t width, uint32_t height, uint32_t *source_pending)
+    uint32_t width, uint32_t height, uint32_t *source_pending,QLDX12_IMAGE_ACCESS_BATCH *access)
 {
     struct present_owner *owner = (void *)*state;
     VkPresentModeKHR mode = interval ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_IMMEDIATE_KHR;
@@ -456,6 +459,7 @@ HRESULT ql_dx12_present_frame(uintptr_t *state, VkInstance instance, VkPhysicalD
     DWORD process = 0;
 
     *source_pending = owner && owner->frame != FRAME_IDLE;
+    if(access && FAILED(access->status))return access->status;
     if (!GetWindowThreadProcessId(window, &process) || process != GetCurrentProcessId())
         return E_INVALIDARG;
     if (!owner) {
@@ -515,7 +519,7 @@ HRESULT ql_dx12_present_frame(uintptr_t *state, VkInstance instance, VkPhysicalD
         if (owner->index >= owner->image_count)
             return E_FAIL;
 
-        result = submit_copy(owner, image, width, height);
+        result = submit_copy(owner, image, width, height,access);
 
         if (result != VK_SUCCESS)
             return status(result);

@@ -33,16 +33,10 @@ extern const VMStateDescription vmstate_cbinfo;
  * enum QemuClipboardType
  *
  * @QEMU_CLIPBOARD_TYPE_TEXT: text/plain; charset=utf-8
- * @QEMU_CLIPBOARD_TYPE_HTML: text/html; charset=utf-8
- * @QEMU_CLIPBOARD_TYPE_PNG: image/png
- * @QEMU_CLIPBOARD_TYPE_FILES: NUL-separated local host file/directory paths
  * @QEMU_CLIPBOARD_TYPE__COUNT: type count.
  */
 enum QemuClipboardType {
     QEMU_CLIPBOARD_TYPE_TEXT,
-    QEMU_CLIPBOARD_TYPE_HTML,
-    QEMU_CLIPBOARD_TYPE_PNG,
-    QEMU_CLIPBOARD_TYPE_FILES,
     QEMU_CLIPBOARD_TYPE__COUNT,
 };
 
@@ -294,21 +288,9 @@ void qemu_clipboard_set_data(QemuClipboardPeer *peer,
                              const void *data,
                              bool update);
 
-/* Publish UTF-8 text. NULL marks unavailable data, "" is valid empty text. */
-#define QL_CLIPBOARD_PNG_LIMIT (128u * 1024 * 1024)
-#define QL_CLIPBOARD_HTML_LIMIT (1024u * 1024)
-#define QL_CLIPBOARD_MAX_DIMENSION 32768u
-#define QL_CLIPBOARD_MAX_PIXELS (128u * 1024 * 1024)
-#define QL_CLIPBOARD_MAX_FILES 256u
-bool qemu_clipboard_png_size_ok(const void *data, size_t size);
 void qemu_clipboard_set_text(QemuClipboardPeer *peer, QemuClipboardInfo *info,
                              const char *text);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(QemuClipboardInfo, qemu_clipboard_info_unref)
-
-/* The local GTK display enables Lightning exchange for its actual peer. */
-void qemu_clipboard_lightning_host(QemuClipboardPeer *peer);
-void qemu_clipboard_lightning_pending(QemuClipboardPeer *peer, bool pending);
-void qemu_clipboard_lightning_published(QemuClipboardPeer *peer, bool success);
 
 #endif /* QEMU_CLIPBOARD_H */

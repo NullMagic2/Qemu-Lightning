@@ -39,6 +39,9 @@ typedef struct QLDX12_NATIVE_IMAGE_FUNCTIONS {
 
 HRESULT ql_dx12_native_image_functions(UINT version, UINT bytes,
     QLDX12_NATIVE_IMAGE_FUNCTIONS *output);
+SIZE_T ql_dx12_native_images_reserved_size(uintptr_t,uint64_t,const QLDX12_NI_SHAPE*);
+HRESULT ql_dx12_native_images_reserve(uintptr_t,uint64_t,uintptr_t,const QLDX12_NI_SHAPE*,QLDX12_NI_CREATED*);
+
 HRESULT ql_dx12_native_image_requirements(uintptr_t device, uint64_t device_cookie,
     const QLDX12_NI_SHAPE *shape, uint64_t alignment_restriction, UINT visible_node,
     QLDX12_NI_REQUIREMENTS *output);
@@ -55,3 +58,10 @@ HRESULT ql_dx12_native_images_query_extent(uintptr_t device, uint64_t device_coo
 
 D3DKMT_HANDLE ql_dx12_native_images_allocation(uintptr_t device, uint64_t cookie,
     uintptr_t resource, uint64_t resource_cookie);
+
+BOOL ql_dx12_native_linear_image_shape(uintptr_t,uint64_t,UINT,UINT,UINT,UINT,UINT64,UINT,UINT);
+
+HRESULT ql_dx12_native_images_create_public(uintptr_t,uint64_t,uintptr_t,uintptr_t,uintptr_t,
+    const QLDX12_NI_HEAP *,const QLDX12_NI_SHAPE *,QLDX12_NI_CREATED *);
+
+UINT ql_dx12_native_primary_image_shape(const QLDX12_NI_SHAPE*);

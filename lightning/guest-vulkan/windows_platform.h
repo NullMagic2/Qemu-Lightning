@@ -36,8 +36,16 @@ int qlv_dependency_sync_binding(struct vn_renderer *renderer, struct vn_renderer
                                 uint64_t *resource);
 int32_t qlv_native_open(QLV_NATIVE_SESSION **session, uint8_t luid[QLV_LUID_BYTES],
                         uint64_t *aperture_bytes);
+/* The renderer lifetime pins this read-only connection identity. */
+uint64_t qlv_native_session_context(const QLV_NATIVE_SESSION *session);
 int32_t qlv_native_call(QLV_NATIVE_SESSION *session, QLV_HEADER *header, const void *input,
                         void *output, size_t output_bytes);
+/* Native-only staging is local to the KMD. Success owns an immutable copy;
+ * it implies neither scheduler admission nor GPU execution/completion. */
+int32_t qlv_native_job_stage(QLV_NATIVE_SESSION *session,uint64_t queue_key,uint32_t ring,
+    uint32_t command_bytes,const void *commands,uint32_t sync_count,
+    const QLV_SYNC_POINT *syncs,uint64_t *job);
+int32_t qlv_native_job_cancel(QLV_NATIVE_SESSION *session,uint64_t queue_key,uint64_t job);
 void qlv_native_close(QLV_NATIVE_SESSION *session);
 /* Stage-3 W4: an auto-reset event the kernel signals when a sync watch fires.
  * The handle value travels in WATCH_SYNCS; the kernel keeps its own reference,

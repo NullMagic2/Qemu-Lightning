@@ -1,0 +1,14 @@
+#version 450
+#extension GL_EXT_buffer_reference2 : require
+layout(local_size_x=1) in;
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Source {uint words[];};
+layout(buffer_reference,std430,buffer_reference_align=4) buffer Destination {uint words[];};
+layout(push_constant) uniform Sum {Source source;Destination destination;uint segments;uint stride;uint fields;uint binary;} args;
+void main(){
+ uint field=gl_GlobalInvocationID.x;
+ if(field>=args.fields)return;
+ uint low=0,high=0,nonzero=0;
+ for(uint segment=0;segment<args.segments;++segment){uint at=segment*args.stride+field*2;uint carry;uint a=args.source.words[at],b=args.source.words[at+1];nonzero|=a|b;low=uaddCarry(low,a,carry);high+=b+carry;}
+ args.destination.words[field*2]=args.binary!=0?(nonzero!=0?1:0):low;
+ args.destination.words[field*2+1]=args.binary!=0?0:high;
+}

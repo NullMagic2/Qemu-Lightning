@@ -1,0 +1,96 @@
+# Module: lightning.guest_vulkan
+# Purpose: Unified pure-Rust Venus host service, Windows ICD/UMD transport & policy staticlib,
+# header emitter, Mesa staging tools, and guest Vulkan/D3D11/Zink acceptance probes.
+# Created: 2026-12-25
+# Architecture: Replaces 27 loose .rs files, windows_platform.cpp, and 10 standalone C/C++
+# acceptance probes while keeping Mesa-internal C shims and WDK kernel C transport intact.
+
+[package]
+name = "lightning-guest-vulkan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["std"]
+std = []
+# Enable direct link-time libvirglrenderer.so.1 extern bindings in venus_host_abi.
+virgl-abi = []
+
+[dependencies]
+lightning-contracts = { path = "../contracts" }
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "lightning-venus-host"
+path = "src/bin/lightning_venus_host.rs"
+
+[[bin]]
+name = "host-retirement-abi"
+path = "src/bin/host_retirement_abi.rs"
+
+[[bin]]
+name = "build-windows-icd"
+path = "src/bin/build_windows_icd.rs"
+
+[[bin]]
+name = "build-host-radv"
+path = "src/bin/build_host_radv.rs"
+
+[[bin]]
+name = "emit-headers"
+path = "src/bin/emit_headers.rs"
+
+[[bin]]
+name = "stage-mesa-port"
+path = "src/bin/stage_mesa_port.rs"
+
+[[bin]]
+name = "stage-native-loader"
+path = "src/bin/stage_native_loader.rs"
+
+[[bin]]
+name = "venus-irq-fixture"
+path = "src/bin/irq_fixture.rs"
+
+[[bin]]
+name = "QemuGuestVulkanAcceptance"
+path = "src/bin/guest_vulkan_acceptance.rs"
+
+[[bin]]
+name = "QemuVulkanPresentAcceptance"
+path = "src/bin/win32_present_acceptance.rs"
+
+[[bin]]
+name = "QemuD3d11IndexLifetimeAcceptance"
+path = "src/bin/d3d11_index_lifetime_acceptance.rs"
+
+[[bin]]
+name = "QemuMapCacheAcceptance"
+path = "src/bin/map_cache_acceptance.rs"
+
+[[bin]]
+name = "QemuMapPressureAcceptance"
+path = "src/bin/map_pressure_acceptance.rs"
+
+[[bin]]
+name = "QemuMapPressureRegistryAcceptance"
+path = "src/bin/map_pressure_registry_acceptance.rs"
+
+[[bin]]
+name = "QemuMemoryReportAcceptance"
+path = "src/bin/memory_report_acceptance.rs"
+
+[[bin]]
+name = "QemuQueueLifetimeAcceptance"
+path = "src/bin/queue_lifetime_acceptance.rs"
+
+[[bin]]
+name = "QemuZinkCrossContextMapAcceptance"
+path = "src/bin/zink_cross_context_map_acceptance.rs"
+
+[[bin]]
+name = "QemuZinkSubmitWakeupAcceptance"
+path = "src/bin/zink_submit_wakeup_acceptance.rs"

@@ -71,8 +71,6 @@
     "schemas": [
       "3DPIPELINESUPPORT: D3D12DDI_3DPIPELINELEVEL",
       "D3D12_OPTIONS: D3D12DDI_D3D12_OPTIONS_DATA_0003",
-      "GPUVA_CAPS: node0 and D3D12DDI_GPUVA_CAPS_0004",
-      "TEXTURE_LAYOUT1: six D3D12DDI_SWIZZLE_PATTERN values",
       "SWIZZLE_PATTERN: D3D12DDI_SWIZZLE_PATTERN_DESC_0003",
       "TEXTURE_LAYOUT_SETS: D3D12DDI_ROW_MAJOR_LAYOUT_CAPS"
     ],
@@ -1527,6 +1525,7 @@
     "public_native_d3d12_ready": false,
     "installed_runtime_changed": false
   },
+  "public_gpuva_limit": "Node zero reports the per-resource address width from the mapped driver ceiling, Vulkan maxBufferSize and maxMemoryAllocationSize. The selected device must support bufferDeviceAddress.",
   "public_adapter_entry": {
     "entry": "OpenAdapter12",
     "profile": "Existing mapped native R0 device/resource callbacks",
@@ -1535,7 +1534,7 @@
     "backend_only_diagnostics": "QemuLightningInternalOpenBackendAdapter preserves the earlier no-DDI backend workflow separately."
   },
   "public_linear_texture_layout": {
-    "scope": "Mapped R0 only; original R0 two-pattern query protocol",
+    "scope": "Mapped R0 original and extended layout headers, two or six indexed patterns",
     "layout_count": 1,
     "device_dependent_swizzle_count": 0,
     "patterns": [
@@ -1544,8 +1543,90 @@
     ],
     "supports_64k_standard_swizzle": false,
     "backing": "Actual VK_IMAGE_TILING_LINEAR; selected color attachment/transfer features and image-format limits required",
-    "reflection": "Retained real offset/row/depth strides; single subresource only",
-    "unsupported": "Six-pattern layout1, custom swizzles, generic ROW_MAJOR layout sets, public depth/arrays/MSAA remain unavailable",
+    "reflection": "Vulkan offset, row, array and depth pitch for single-mip color and D16/D32 textures on supporting devices",
+    "unsupported": "Custom swizzles, generic ROW_MAJOR layout sets, optimal public depth, packed depth/stencil and MSAA remain unavailable",
     "feature_level_promoted": false
+  },
+  "genuine_pipeline_shader_comments": {
+    "production_changes": [
+      "The public R0 core table now installs the genuine typed RetrieveShaderComment callback. It validates native device/pipeline generations,retains the actual pipeline for the call and returns UTF16 XML containing its compiled SPIR-V stage inputs,opcode names and exact instruction operands.",
+      "Compiled CPU shader data is independently reference-counted and shared by source modules and baked compute/graphics pipelines. Pipelines can expose their diagnostic input after original runtime shader and Vulkan module retirement;they do not retain a compiler allocation or Vulkan shader module solely for comments. Descriptor-array and stream-output capture reuse this owned code rather than allocate a second persistent copy.",
+      "NULL-buffer size queries include the terminator. Short buffers publish the required count without partial text;exact buffers support valid two-byte alignment and preserve surrounding storage. Existing pipeline leases protect retrieval against native retirement and device loss. Failed or stale lookups preserve caller output."
+    ],
+    "original_public_DDI_installed": true,
+    "source_module_retirement_supported": true,
+    "representation": "Actual compiled SPIR-V input,not physical GPU machine ISA or final descriptor-window specialization.",
+    "remaining_core_slots": [
+      "pfnGetMipPacking",
+      "pfnSerializeObject",
+      "pfnDestroyObjectSerialization",
+      "pfnCalcPrivateDeserializedObjectSize",
+      "pfnCreateDeserializedObject",
+      "pfnCalcPrivateOpenedHeapAndResourceSizes",
+      "pfnOpenHeapAndResource",
+      "pfnGetPresentPrivateDriverDataSize"
+    ],
+    "verification": {
+      "x64_native_ABI": {
+        "passed": 33,
+        "failed": 0,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-shader-comments-abi.log",
+        "actual_callback_histories": [
+          "compute pipeline after original CS retirement",
+          "graphics pipeline after original VS/PS retirement"
+        ],
+        "buffer_contracts": [
+          "size query",
+          "short-buffer retry without partial text",
+          "exact UTF16 including null",
+          "two-byte-aligned destination",
+          "stable repeat",
+          "invalid pipeline and null-count rejection",
+          "output guards"
+        ]
+      },
+      "real_Vulkan": {
+        "passed_pipeline_histories": 4,
+        "actual_dispatch_receipts": 8,
+        "devices": [
+          "AMD Radeon RX7900XTX/RADV",
+          "lavapipe"
+        ],
+        "input_reconstructed_byte_exact": 4,
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-shader-comments-gpu.log",
+        "qualification": "Production Vulkan shader/compute ownership with actual dispatch and readback after source module destruction;not Windows-managed GPU acceptance."
+      },
+      "XML_validation": {
+        "passed": true,
+        "documents": 6,
+        "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-shader-comments-xml.json",
+        "qualification": "Independent XML parsing and exact SPIR-V input reconstruction;Microsoft HLK conformance remains unqualified."
+      },
+      "UMD_build": {
+        "passed": true,
+        "architecture": "x86_64",
+        "log": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-shader-comments-build.log"
+      },
+      "x86_native_runtime": {
+        "qualified": false,
+        "reason": "The current build.rs and build-umd.sh target x86_64. This native suite does not prove32-bit execution. Earlier conversational references to both ABIs were too broad."
+      },
+      "installed_runtime_changed": false,
+      "testing_credit": 0
+    },
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-shader-comments.json",
+    "public_native_d3d12_ready": false,
+    "testing_credit": 0
+  },
+  "native_buffer_mip_packing": {
+    "entry": "Original R0 pfnGetMipPacking",
+    "scope": "Same-device committed,placed,aliased and reserved buffers have no mip tails. Exact-generation metadata lookup requires no physical allocation or map.",
+    "callback": "Publishes two32-bit zero counts through valid disjoint DWORD-aligned outputs while retaining the runtime device callback generation. Errors preserve both outputs.",
+    "limitations": [
+      "Texture packed/sparse mip-tail layouts remain unsupported;ordinary Vulkan image allocation size is not a D3D tile-packing contract.",
+      "No tiled-resource tier,shader model,native feature level or Windows system-runtime readiness is promoted."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-mip-packing.json",
+    "testing_credit": 0
   }
 }

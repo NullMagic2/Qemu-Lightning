@@ -9,6 +9,15 @@
 #define QLDX12_R0_DISPATCH_VERSION 1u
 #define QLDX12_R0_WDDM_VERSION 2u
 
+/* Sampling/UAV optimization hints do not change the allocation contract. The
+ * selected usage flags already cover these roles. Primary and deterministic
+ * layouts need separate guarantees and are not implied by this path. */
+static inline BOOL ql_dx12_r0_allocation_hints(D3D12DDI_RESOURCE_OPTIMIZATION_FLAGS flags)
+{
+    return ((UINT)flags & ~(UINT)(D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_SHADER_RESOURCE |
+        D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_UNORDERED_ACCESS)) == 0;
+}
+
 typedef HRESULT (APIENTRY *QLDX12_OPEN_NATIVE_ADAPTER_R0)(UINT version, D3D12DDIARG_OPENADAPTER *args);
 
 HRESULT ql_dx12_native_fill_r0(D3D12DDI_HADAPTER adapter, D3D12DDI_TABLE_TYPE type,

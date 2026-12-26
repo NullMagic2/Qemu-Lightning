@@ -9,6 +9,7 @@
 #include "native_objects.h"
 #include "native_dispatch.h"
 #include "native_images.h"
+HRESULT ql_dx12_native_bundle_allocator_create(uintptr_t,UINT64,uintptr_t,UINT64*);
 
 _Static_assert(QLDX12_NATIVE_INTERFACE_R0 == D3D12DDI_INTERFACE_VERSION_R0, "native interface pin");
 _Static_assert(QLDX12_NATIVE_VERSION_R0 == D3D12DDI_BUILD_VERSION, "native build pin");
@@ -122,7 +123,7 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
     PFND3D12DDI_SETERROR_CB callback;
     PFND3D12DDI_SETCOMMANDLISTDDITABLE_CB command_table_callback = NULL;
     PFND3D12DDI_SETCOMMANDLISTERROR_CB command_error_callback = NULL;
-    QLDX12_WDDM_QUEUE_CALLBACKS wddm_queue_callbacks;
+    QLDX12_WDDM_QUEUE_CALLBACKS wddm_queue_callbacks={0};
     const QLDX12_WDDM_QUEUE_CALLBACKS *wddm = NULL;
     QLDX12_WDDM_RESOURCE_CALLBACKS wddm_resources = {0};
     const QLDX12_WDDM_RESOURCE_CALLBACKS *resources = NULL;
@@ -136,7 +137,7 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
 
     create = *args;
 
-    if (create.Interface != D3D12DDI_INTERFACE_VERSION_R0 || create.Version != D3D12DDI_BUILD_VERSION) {
+    if (!ql_dx12_native_device_version(create.Interface, create.Version)) {
         return E_NOINTERFACE;
     }
     if ((create.Flags & ~D3D12DDI_CREATE_DEVICE_FLAG_DISABLE_IMPLICIT_MGPU) != 0 ||
@@ -170,9 +171,35 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
         wddm_queue_callbacks.destroy_context = (uintptr_t)create.p12UMCallbacks->pfnDestroyContextCb;
         wddm_queue_callbacks.create_paging_queue = (uintptr_t)create.p12UMCallbacks->pfnCreatePagingQueueCb;
         wddm_queue_callbacks.destroy_paging_queue = (uintptr_t)create.p12UMCallbacks->pfnDestroyPagingQueueCb;
+        /* Current Windows R0 supplies paging through pKTCallbacks without
+         * the older command-queue wrappers. Preserve the device-scoped
+         * callback identity instead of rejecting a valid runtime table. */
+        if (!wddm_queue_callbacks.create_paging_queue || !wddm_queue_callbacks.destroy_paging_queue) {
+            wddm_queue_callbacks.create_paging_queue = 0;
+            wddm_queue_callbacks.destroy_paging_queue = 0;
+            wddm_queue_callbacks.submit.runtime_device = (uintptr_t)create.hRTDevice.handle;
+            wddm_queue_callbacks.submit.create_paging = (uintptr_t)create.pKTCallbacks->pfnCreatePagingQueueCb;
+            wddm_queue_callbacks.submit.destroy_paging = (uintptr_t)create.pKTCallbacks->pfnDestroyPagingQueueCb;
+        }
         if (!wddm_queue_callbacks.create_context || !wddm_queue_callbacks.destroy_context ||
-            !wddm_queue_callbacks.create_paging_queue || !wddm_queue_callbacks.destroy_paging_queue) {
+            (!wddm_queue_callbacks.create_paging_queue &&
+                (!wddm_queue_callbacks.submit.create_paging || !wddm_queue_callbacks.submit.destroy_paging))) {
             return E_INVALIDARG;
+        }
+        if(profile>=QLDX12_NATIVE_R0_SCHEDULED_PROFILE){
+            QLDX12_NATIVE_SUBMIT_CALLBACKS *submit=&wddm_queue_callbacks.submit;
+            submit->runtime_device=(uintptr_t)create.hRTDevice.handle;
+#define COPY_SUBMIT(field,name) submit->field=(uintptr_t)create.pKTCallbacks->name
+            COPY_SUBMIT(submit_command,pfnSubmitCommandCb);
+            COPY_SUBMIT(allocate,pfnAllocateCb);COPY_SUBMIT(deallocate2,pfnDeallocate2Cb);
+            COPY_SUBMIT(lock2,pfnLock2Cb);COPY_SUBMIT(unlock2,pfnUnlock2Cb);
+            COPY_SUBMIT(create_paging,pfnCreatePagingQueueCb);COPY_SUBMIT(destroy_paging,pfnDestroyPagingQueueCb);
+            COPY_SUBMIT(map_gpuva,pfnMapGpuVirtualAddressCb);COPY_SUBMIT(free_gpuva,pfnFreeGpuVirtualAddressCb);
+            COPY_SUBMIT(make_resident,pfnMakeResidentCb);
+#undef COPY_SUBMIT
+            if(!submit->submit_command || !submit->allocate || !submit->deallocate2 || !submit->lock2 ||
+               !submit->unlock2 || !submit->create_paging || !submit->destroy_paging || !submit->map_gpuva ||
+               !submit->free_gpuva || !submit->make_resident)return E_INVALIDARG;
         }
         wddm = &wddm_queue_callbacks;
     }
@@ -185,7 +212,7 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
         if (!wddm_resources.allocate || (!wddm_resources.deallocate && !wddm_resources.deallocate2)) {
             return E_INVALIDARG;
         }
-        if (profile == QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE) {
+        if (profile >= QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE) {
             if (!wddm_resources.deallocate2) return E_INVALIDARG;
             wddm_resources.make_resident = (uintptr_t)create.p12UMCallbacks->pfnMakeResidentCb;
             wddm_resources.evict = (uintptr_t)create.p12UMCallbacks->pfnEvictCb;
@@ -195,6 +222,8 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
             wddm_resources.destroy_paging = (uintptr_t)create.pKTCallbacks->pfnDestroyPagingQueueCb;
             wddm_resources.map_gpuva = (uintptr_t)create.pKTCallbacks->pfnMapGpuVirtualAddressCb;
             wddm_resources.free_gpuva = (uintptr_t)create.pKTCallbacks->pfnFreeGpuVirtualAddressCb;
+            wddm_resources.reserve_gpuva = (uintptr_t)create.pKTCallbacks->pfnReserveGpuVirtualAddressCb;
+            wddm_resources.wait_cpu = (uintptr_t)create.pKTCallbacks->pfnWaitForSynchronizationObjectFromCpuCb;
             if (!wddm_resources.create_paging || !wddm_resources.destroy_paging ||
                 !wddm_resources.map_gpuva || !wddm_resources.free_gpuva ||
                 !wddm_resources.make_resident || !wddm_resources.evict) return E_INVALIDARG;
@@ -245,9 +274,9 @@ static HRESULT APIENTRY retire_device(D3D12DDI_HDEVICE device)
     return status;
 }
 
-static HRESULT retire_lost_device(D3D12DDI_HDEVICE device, uint64_t cookie)
+static HRESULT retire_owned_device(D3D12DDI_HDEVICE device, uint64_t cookie, uint8_t removed_only)
 {
-    HRESULT status = ql_dx12_native_device_retire_lost((uintptr_t)device.pDrvPrivate, cookie);
+    HRESULT status = ql_dx12_native_device_retire_owned((uintptr_t)device.pDrvPrivate, cookie, removed_only);
 
     if (SUCCEEDED(status))
         ql_dx12_native_write_cookie(device.pDrvPrivate, 0);
@@ -261,7 +290,17 @@ HRESULT APIENTRY ql_dx12_native_retire_lost_device(D3D12DDI_HDEVICE device)
 
     if (FAILED(status))
         return status;
-    return retire_lost_device(device, cookie);
+    return retire_owned_device(device, cookie, 1);
+}
+
+void APIENTRY ql_dx12_native_ddi_destroy_runtime_device(D3D12DDI_HDEVICE device)
+{
+    uint64_t cookie;
+    HRESULT status = ql_dx12_native_cookie_for(device.pDrvPrivate, QLDX12_NATIVE_KIND_DEVICE, &cookie);
+    if (SUCCEEDED(status))
+        status = retire_owned_device(device, cookie, 0);
+    if (FAILED(status))
+        ql_dx12_native_device_error(device, status);
 }
 
 void APIENTRY ql_dx12_native_ddi_destroy_device(D3D12DDI_HDEVICE device)
@@ -271,7 +310,7 @@ void APIENTRY ql_dx12_native_ddi_destroy_device(D3D12DDI_HDEVICE device)
 
     if (SUCCEEDED(status)) {
         status = ql_dx12_native_device_fault((uintptr_t)device.pDrvPrivate, cookie);
-        status = status == DXGI_ERROR_DEVICE_REMOVED ? retire_lost_device(device, cookie)
+        status = status == DXGI_ERROR_DEVICE_REMOVED ? retire_owned_device(device, cookie, 1)
                                                      : retire_device(device);
     }
     if (FAILED(status))
@@ -313,8 +352,9 @@ static HRESULT APIENTRY create_allocator(D3D12DDI_HDEVICE device,
         return E_INVALIDARG;
     }
 
-    status = ql_dx12_native_allocator_create((uintptr_t)device.pDrvPrivate, device_cookie,
-        (uintptr_t)create.hDrvCommandAllocator.pDrvPrivate, create.QueueFlags, &cookie);
+    status=create.Type==D3D12DDI_COMMAND_LIST_TYPE_BUNDLE?
+        ql_dx12_native_bundle_allocator_create((uintptr_t)device.pDrvPrivate,device_cookie,(uintptr_t)create.hDrvCommandAllocator.pDrvPrivate,&cookie):
+        ql_dx12_native_allocator_create((uintptr_t)device.pDrvPrivate,device_cookie,(uintptr_t)create.hDrvCommandAllocator.pDrvPrivate,create.QueueFlags,&cookie);
 
     if (SUCCEEDED(status)) {
         ql_dx12_native_write_cookie(create.hDrvCommandAllocator.pDrvPrivate, cookie);

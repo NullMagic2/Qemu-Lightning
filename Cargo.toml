@@ -1,0 +1,32 @@
+# Module: lightning.workspace
+# Purpose: Unify Qemu-Lightning shared #![no_std] contracts, services, and manager crates.
+# Created: 2026-12-24
+# Architecture: Single Cargo workspace for all Lightning Rust crates; upstream QEMU's
+# rust/ workspace remains isolated via exclude.
+[workspace]
+resolver = "2"
+members = [
+    "lightning/contracts",
+    "lightning/direct3d-bridge",
+    "lightning/direct3d12-umd",
+    "lightning/display",
+    "lightning/graphics-driver",
+    "lightning/guest-packages",
+    "lightning/guest-vulkan",
+    "lightning/manager",
+    "lightning/manager-core",
+    "lightning/networking",
+    "lightning/opengl",
+    "lightning/protocol",
+    "lightning/venus-device",
+    "lightning/viewer",
+]
+exclude = [
+    "rust",
+    "subprojects",
+]
+
+[profile.release]
+lto = "thin"
+debug = 0
+strip = "debuginfo"

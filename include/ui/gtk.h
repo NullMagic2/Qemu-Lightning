@@ -176,17 +176,6 @@ struct GtkDisplayState {
 
     bool external_pause_update;
 
-    QemuClipboardPeer cbpeer;
-    struct GtkClipboardTargets *cbquery[QEMU_CLIPBOARD_SELECTION__COUNT];
-    GArray *photo_targets;
-    guint photo_index;
-    GdkAtom html_target;
-    GdkAtom files_target;
-    QemuClipboardInfo *cb_requested_info;
-    bool cb_requested[QEMU_CLIPBOARD_TYPE__COUNT];
-    GtkClipboard *gtkcb[QEMU_CLIPBOARD_SELECTION__COUNT];
-    bool cbowner[QEMU_CLIPBOARD_SELECTION__COUNT];
-
     DisplayOptions *opts;
 };
 
@@ -298,10 +287,6 @@ void gd_gl_area_scanout_flush(DisplayChangeListener *dcl,
 void gtk_gl_area_init(void);
 int gd_gl_area_make_current(DisplayGLCtx *dgc,
                             QEMUGLContext ctx);
-
-/* gtk-clipboard.c */
-void gd_clipboard_init(GtkDisplayState *gd);
-void gd_clipboard_cleanup(GtkDisplayState *gd);
 
 void gd_update_scale(VirtualConsole *vc, int ww, int wh, int fbw, int fbh);
 

@@ -20,6 +20,7 @@ _Static_assert(QLDX12_ND_VIEW_TEXTURE2D == D3D12DDI_RD_TEXTURE2D,
     "native RTV view dimension");
 _Static_assert(QLDX12_ND_DESCRIPTOR_BYTES == sizeof(uint64_t),
     "native CPU descriptor stride");
+_Static_assert(D3D12_UAV_COUNTER_PLACEMENT_ALIGNMENT == 4096, "application UAV counter placement");
 _Static_assert(QLDX12_NI_IMAGE_FORMAT_RGBA8 == DXGI_FORMAT_R8G8B8A8_UNORM,
     "native RTV image format");
 
@@ -231,9 +232,9 @@ static D3D12DDI_CPU_DESCRIPTOR_HANDLE APIENTRY cpu_start(D3D12DDI_HDEVICE device
     return handle;
 }
 
-static void APIENTRY create_rtv(D3D12DDI_HDEVICE device,
+static void create_rtv_mode(D3D12DDI_HDEVICE device,
     const D3D12DDIARG_CREATE_RENDER_TARGET_VIEW_0002 *args,
-    D3D12DDI_CPU_DESCRIPTOR_HANDLE destination)
+    D3D12DDI_CPU_DESCRIPTOR_HANDLE destination,BOOL public_mode)
 {
     D3D12DDIARG_CREATE_RENDER_TARGET_VIEW_0002 snapshot;
     QLDX12_NATIVE_CALLBACK_LEASE lease = {0};
@@ -270,11 +271,12 @@ static void APIENTRY create_rtv(D3D12DDI_HDEVICE device,
         if (snapshot.ResourceDimension == D3D12DDI_RD_TEXTURE1D ||
             snapshot.ResourceDimension == D3D12DDI_RD_TEXTURE2D ||
             snapshot.ResourceDimension == D3D12DDI_RD_TEXTURE3D) {
-            status = ql_dx12_native_cookie_for(snapshot.hDrvResource.pDrvPrivate,
+            status = public_mode && !shape.resource ? S_OK : ql_dx12_native_cookie_for(snapshot.hDrvResource.pDrvPrivate,
                 QLDX12_NATIVE_KIND_RESOURCE, &shape.resource_cookie);
 
             if (SUCCEEDED(status)) {
-                status = ql_dx12_native_descriptor_create_rtv((uintptr_t)device.pDrvPrivate,
+                status = public_mode ? ql_dx12_native_descriptor_create_attachment_public((uintptr_t)device.pDrvPrivate,
+                    cookie,&shape,destination.ptr,QLDX12_ND_HEAP_TYPE_RTV) : ql_dx12_native_descriptor_create_rtv((uintptr_t)device.pDrvPrivate,
                     cookie, &shape, destination.ptr);
             }
         }
@@ -282,6 +284,13 @@ static void APIENTRY create_rtv(D3D12DDI_HDEVICE device,
 
     callback_finish(&lease, status);
 }
+
+static void APIENTRY create_rtv(D3D12DDI_HDEVICE device,
+    const D3D12DDIARG_CREATE_RENDER_TARGET_VIEW_0002 *args,D3D12DDI_CPU_DESCRIPTOR_HANDLE destination)
+{create_rtv_mode(device,args,destination,FALSE);}
+void APIENTRY ql_dx12_native_create_rtv(D3D12DDI_HDEVICE device,
+    const D3D12DDIARG_CREATE_RENDER_TARGET_VIEW_0002 *args,D3D12DDI_CPU_DESCRIPTOR_HANDLE destination)
+{create_rtv_mode(device,args,destination,TRUE);}
 
 static HRESULT APIENTRY query_descriptor(D3D12DDI_HDEVICE device,
     D3D12DDI_CPU_DESCRIPTOR_HANDLE handle, UINT bytes, QLDX12_ND_INFO *output)
@@ -363,8 +372,8 @@ __declspec(dllexport) void APIENTRY ql_dx12_native_create_dsv(D3D12DDI_HDEVICE d
                 shape.first_array_slice = snapshot.Tex2D.FirstArraySlice;
                 shape.array_size = snapshot.Tex2D.ArraySize;
             }
-            status = ql_dx12_native_cookie_for(snapshot.hDrvResource.pDrvPrivate, QLDX12_NATIVE_KIND_RESOURCE, &shape.resource_cookie);
-            if (SUCCEEDED(status)) status = ql_dx12_native_descriptor_create_dsv((uintptr_t)device.pDrvPrivate, cookie, &shape, destination.ptr);
+            status = shape.resource ? ql_dx12_native_cookie_for(snapshot.hDrvResource.pDrvPrivate, QLDX12_NATIVE_KIND_RESOURCE, &shape.resource_cookie) : S_OK;
+            if (SUCCEEDED(status)) status = ql_dx12_native_descriptor_create_attachment_public((uintptr_t)device.pDrvPrivate, cookie, &shape, destination.ptr,QLDX12_ND_HEAP_TYPE_DSV);
         }
     }
     callback_finish(&lease, status);
@@ -375,8 +384,6 @@ _Static_assert(QLDX12_ND_READ_ONLY_DEPTH == D3D12DDI_CREATE_DSV_FLAG_READ_ONLY_D
 _Static_assert(QLDX12_ND_READ_ONLY_STENCIL == D3D12DDI_CREATE_DSV_FLAG_READ_ONLY_STENCIL, "native read-only stencil flag");
 
 
-#define COPY_LIMIT (QLDX12_ND_MAX_HEAPS * QLDX12_ND_MAX_DESCRIPTORS)
-
 static HRESULT flatten_ranges(UINT ranges, const D3D12DDI_CPU_DESCRIPTOR_HANDLE *starts,
     const UINT *sizes, uintptr_t *addresses, UINT *total)
 {
@@ -384,11 +391,13 @@ static HRESULT flatten_ranges(UINT ranges, const D3D12DDI_CPU_DESCRIPTOR_HANDLE 
     if (ranges && !starts) return E_INVALIDARG;
     for (UINT r = 0; r < ranges; ++r) {
         const UINT size = sizes ? sizes[r] : 1;
-        if (size > COPY_LIMIT - count) return E_INVALIDARG;
+        if (size > UINT_MAX - count) return E_INVALIDARG;
         const uintptr_t start = starts[r].ptr;
         if (size && (uintptr_t)(size - 1) > (UINTPTR_MAX - start) / QLDX12_ND_DESCRIPTOR_BYTES)
             return E_INVALIDARG;
-        for (UINT i = 0; i < size; ++i) addresses[count++] = start + (uintptr_t)i * QLDX12_ND_DESCRIPTOR_BYTES;
+        if (addresses)
+            for (UINT i = 0; i < size; ++i) addresses[count + i] = start + (uintptr_t)i * QLDX12_ND_DESCRIPTOR_BYTES;
+        count += size;
     }
     *total = count;
     return S_OK;
@@ -405,15 +414,23 @@ void APIENTRY ql_dx12_native_copy_descriptors(D3D12DDI_HDEVICE device,
     uintptr_t *destinations, *sources;
     HRESULT status = callback_begin(device, &cookie, &lease);
     if (FAILED(status)) return;
-    destinations = HeapAlloc(GetProcessHeap(), 0, 2 * COPY_LIMIT * sizeof(uintptr_t));
-    if (!destinations) { callback_finish(&lease, E_OUTOFMEMORY); return; }
-    sources = destinations + COPY_LIMIT;
-    status = flatten_ranges(dst_ranges, dst, dst_sizes, destinations, &dst_count);
-    if (SUCCEEDED(status)) status = flatten_ranges(src_ranges, src, src_sizes, sources, &src_count);
+    status = flatten_ranges(dst_ranges, dst, dst_sizes, NULL, &dst_count);
+    if (SUCCEEDED(status)) status = flatten_ranges(src_ranges, src, src_sizes, NULL, &src_count);
     if (SUCCEEDED(status) && dst_count != src_count) status = E_INVALIDARG;
+    destinations = NULL;
+    sources = NULL;
+    if (SUCCEEDED(status) && dst_count) {
+        destinations = HeapAlloc(GetProcessHeap(), 0, 2 * (SIZE_T)dst_count * sizeof(*destinations));
+        if (!destinations) status = E_OUTOFMEMORY;
+        else {
+            sources = destinations + dst_count;
+            status = flatten_ranges(dst_ranges, dst, dst_sizes, destinations, &dst_count);
+            if (SUCCEEDED(status)) status = flatten_ranges(src_ranges, src, src_sizes, sources, &src_count);
+        }
+    }
     if (SUCCEEDED(status)) status = ql_dx12_native_descriptor_copy((uintptr_t)device.pDrvPrivate,
         cookie, type, dst_count, destinations, sources);
-    HeapFree(GetProcessHeap(), 0, destinations);
+    if (destinations) HeapFree(GetProcessHeap(), 0, destinations);
     callback_finish(&lease, status);
 }
 
@@ -444,10 +461,14 @@ void APIENTRY ql_dx12_native_create_cbv(D3D12DDI_HDEVICE device,const D3D12DDI_C
     if(SUCCEEDED(status))status=ql_dx12_native_descriptor_create_buffer((uintptr_t)device.pDrvPrivate,cookie,&shape,destination.ptr);
     callback_finish(&lease,status);
 }
+UINT ql_dx12_native_buffer_uav_texel_bytes(UINT format);
+UINT ql_dx12_native_buffer_srv_texel_bytes(UINT format);
 static HRESULT buffer_view_range(UINT64 first,UINT count,UINT stride,UINT flags,DXGI_FORMAT format,QLDX12_ND_BUFFER_VIEW *shape)
 {
     UINT64 element;
     if(flags==1 && format==DXGI_FORMAT_R32_TYPELESS && stride==0)element=4;
+    else if(shape->kind==3 && !flags && !stride && ql_dx12_native_buffer_srv_texel_bytes(format))element=ql_dx12_native_buffer_srv_texel_bytes(format);
+    else if(shape->kind==4 && !flags && !stride && ql_dx12_native_buffer_uav_texel_bytes(format))element=ql_dx12_native_buffer_uav_texel_bytes(format);
     else if(flags==0 && format==DXGI_FORMAT_UNKNOWN && stride && stride%4==0 && stride<=2048)element=stride;
     else return E_INVALIDARG;
     if(!count || first>UINT64_MAX/element)return E_INVALIDARG;
@@ -455,27 +476,87 @@ static HRESULT buffer_view_range(UINT64 first,UINT count,UINT stride,UINT flags,
     if(shape->offset>UINT64_MAX-shape->bytes)return E_INVALIDARG;
     shape->format=format;shape->stride=stride;shape->flags=flags;return S_OK;
 }
+HRESULT ql_dx12_native_descriptor_create_buffer_options(uintptr_t,uint64_t,const QLDX12_ND_BUFFER_VIEW*,UINT,uintptr_t);
 void APIENTRY ql_dx12_native_create_buffer_srv(D3D12DDI_HDEVICE device,const D3D12DDIARG_CREATE_SHADER_RESOURCE_VIEW_0002 *args,D3D12DDI_CPU_DESCRIPTOR_HANDLE destination)
 {
-    QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;QLDX12_ND_BUFFER_VIEW shape={0};HRESULT status=callback_begin(device,&cookie,&lease);if(FAILED(status))return;status=E_INVALIDARG;shape.kind=3;
+    if(args && (args->ResourceDimension==D3D12DDI_RD_TEXTURE1D || args->ResourceDimension==D3D12DDI_RD_TEXTURE2D || args->ResourceDimension==D3D12DDI_RD_TEXTURE3D || args->ResourceDimension==D3D12DDI_RD_TEXTURECUBE)) {
+        QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;
+        HRESULT status=callback_begin(device,&cookie,&lease);if(FAILED(status))return;
+        const D3D12DDIARG_CREATE_SHADER_RESOURCE_VIEW_0002 snapshot=*args;
+        QLDX12_ND_SAMPLED_IMAGE image={0};image.resource=(uintptr_t)snapshot.hDrvResource.pDrvPrivate;
+        image.format=snapshot.Format;image.dimension=snapshot.ResourceDimension;
+        UINT mip,levels,plane=0;FLOAT clamp;
+        if(snapshot.ResourceDimension==D3D12DDI_RD_TEXTURE1D) {
+            mip=snapshot.Tex1D.MostDetailedMip;levels=snapshot.Tex1D.MipLevels;
+            image.first_layer=snapshot.Tex1D.FirstArraySlice;image.layers=snapshot.Tex1D.ArraySize;
+            clamp=snapshot.Tex1D.ResourceMinLODClamp;
+        } else if(snapshot.ResourceDimension==D3D12DDI_RD_TEXTURE3D){mip=snapshot.Tex3D.MostDetailedMip;levels=snapshot.Tex3D.MipLevels;image.layers=1;clamp=snapshot.Tex3D.ResourceMinLODClamp;
+        } else if(snapshot.ResourceDimension==D3D12DDI_RD_TEXTURECUBE){
+            mip=snapshot.TexCube.MostDetailedMip;levels=snapshot.TexCube.MipLevels;
+            image.first_layer=snapshot.TexCube.First2DArrayFace;
+            image.layers=snapshot.TexCube.NumCubes<=UINT_MAX/6?snapshot.TexCube.NumCubes*6:0;
+            clamp=snapshot.TexCube.ResourceMinLODClamp;
+        } else {
+            mip=snapshot.Tex2D.MostDetailedMip;levels=snapshot.Tex2D.MipLevels;
+            image.first_layer=snapshot.Tex2D.FirstArraySlice;image.layers=snapshot.Tex2D.ArraySize;
+            plane=snapshot.Tex2D.PlaneSlice;clamp=snapshot.Tex2D.ResourceMinLODClamp;
+        }
+        status=E_INVALIDARG;
+        const UINT expected_plane=snapshot.ResourceDimension==D3D12DDI_RD_TEXTURE2D && (image.format==DXGI_FORMAT_X24_TYPELESS_G8_UINT || image.format==DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)?1:0;
+        if(levels!=0 && plane==expected_plane) {
+            image.base_mip=mip;image.mip_levels=levels;
+            status=image.resource?ql_dx12_native_cookie_for(snapshot.hDrvResource.pDrvPrivate,
+                QLDX12_NATIVE_KIND_RESOURCE,&image.resource_cookie):S_OK;
+            if(SUCCEEDED(status)){
+                UINT clamp_bits;memcpy(&clamp_bits,&clamp,sizeof(clamp_bits));
+                status=ql_dx12_native_descriptor_create_sampled_image_options((uintptr_t)device.pDrvPrivate,cookie,&image,snapshot.Shader4ComponentMapping,clamp_bits,destination.ptr);
+            }
+        }
+        callback_finish(&lease,status);return;
+    }
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;QLDX12_ND_BUFFER_VIEW shape={0};HRESULT status=callback_begin(device,&cookie,&lease);if(FAILED(status))return;status=E_INVALIDARG;shape.kind=3;UINT mapping=0;
     if(args){const D3D12DDIARG_CREATE_SHADER_RESOURCE_VIEW_0002 snapshot=*args;
-        if(snapshot.ResourceDimension==D3D12DDI_RD_BUFFER && snapshot.Shader4ComponentMapping==D3D12DDI_DEFAULT_SHADER_4_COMPONENT_MAPPING){
+        if(snapshot.ResourceDimension==D3D12DDI_RD_BUFFER && snapshot.Shader4ComponentMapping!=0){
+            mapping=snapshot.Shader4ComponentMapping;
             status=buffer_view_range(snapshot.Buffer.FirstElement,snapshot.Buffer.NumElements,snapshot.Buffer.StructureByteStride,snapshot.Buffer.Flags,snapshot.Format,&shape);
             if(SUCCEEDED(status) && snapshot.hDrvResource.pDrvPrivate){shape.resource=(uintptr_t)snapshot.hDrvResource.pDrvPrivate;status=ql_dx12_native_cookie_for(snapshot.hDrvResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&shape.resource_cookie);}
         }
     }
-    if(SUCCEEDED(status))status=ql_dx12_native_descriptor_create_buffer((uintptr_t)device.pDrvPrivate,cookie,&shape,destination.ptr);callback_finish(&lease,status);
+    if(SUCCEEDED(status))status=ql_dx12_native_descriptor_create_buffer_options((uintptr_t)device.pDrvPrivate,cookie,&shape,mapping,destination.ptr);callback_finish(&lease,status);
 }
 void APIENTRY ql_dx12_native_create_buffer_uav(D3D12DDI_HDEVICE device,const D3D12DDIARG_CREATE_UNORDERED_ACCESS_VIEW_0002 *args,D3D12DDI_CPU_DESCRIPTOR_HANDLE destination)
 {
-    QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;QLDX12_ND_BUFFER_VIEW shape={0};HRESULT status=callback_begin(device,&cookie,&lease);if(FAILED(status))return;status=E_INVALIDARG;shape.kind=4;
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;QLDX12_ND_BUFFER_VIEW shape={0};QLDX12_ND_BUFFER_COUNTER counter={0};HRESULT status=callback_begin(device,&cookie,&lease);if(FAILED(status))return;status=E_INVALIDARG;shape.kind=4;
+    if(args && args->ResourceDimension!=D3D12DDI_RD_BUFFER){
+        const D3D12DDIARG_CREATE_UNORDERED_ACCESS_VIEW_0002 view=*args;QLDX12_ND_SAMPLED_IMAGE image={0};image.resource=(uintptr_t)view.hDrvResource.pDrvPrivate;image.format=view.Format;image.dimension=view.ResourceDimension;image.mip_levels=1;
+        UINT plane=0;
+        if(view.ResourceDimension==D3D12DDI_RD_TEXTURE1D){image.base_mip=view.Tex1D.MipSlice;image.first_layer=view.Tex1D.FirstArraySlice;image.layers=view.Tex1D.ArraySize;}
+        else if(view.ResourceDimension==D3D12DDI_RD_TEXTURE2D){image.base_mip=view.Tex2D.MipSlice;image.first_layer=view.Tex2D.FirstArraySlice;image.layers=view.Tex2D.ArraySize;plane=view.Tex2D.PlaneSlice;}
+        else if(view.ResourceDimension==D3D12DDI_RD_TEXTURE3D){image.base_mip=view.Tex3D.MipSlice;image.first_layer=view.Tex3D.FirstW;image.layers=view.Tex3D.WSize;}
+        if(image.layers && !plane){status=image.resource?ql_dx12_native_cookie_for(view.hDrvResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&image.resource_cookie):S_OK;
+            if(SUCCEEDED(status))status=ql_dx12_native_descriptor_create_storage_image((uintptr_t)device.pDrvPrivate,cookie,&image,destination.ptr);}
+        callback_finish(&lease,status);return;
+    }
     if(args){const D3D12DDIARG_CREATE_UNORDERED_ACCESS_VIEW_0002 snapshot=*args;
-        if(snapshot.ResourceDimension==D3D12DDI_RD_BUFFER && !snapshot.Buffer.hDrvCounterResource.pDrvPrivate && !snapshot.Buffer.CounterOffsetInBytes){
+        if(snapshot.ResourceDimension==D3D12DDI_RD_BUFFER){
             status=buffer_view_range(snapshot.Buffer.FirstElement,snapshot.Buffer.NumElements,snapshot.Buffer.StructureByteStride,snapshot.Buffer.Flags,snapshot.Format,&shape);
             if(SUCCEEDED(status) && snapshot.hDrvResource.pDrvPrivate){shape.resource=(uintptr_t)snapshot.hDrvResource.pDrvPrivate;status=ql_dx12_native_cookie_for(snapshot.hDrvResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&shape.resource_cookie);}
+            counter.offset=snapshot.Buffer.CounterOffsetInBytes;
+            counter.resource=(uintptr_t)snapshot.Buffer.hDrvCounterResource.pDrvPrivate;
+            if(SUCCEEDED(status) && counter.resource)status=ql_dx12_native_cookie_for(snapshot.Buffer.hDrvCounterResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&counter.resource_cookie);
         }
     }
-    if(SUCCEEDED(status))status=ql_dx12_native_descriptor_create_buffer((uintptr_t)device.pDrvPrivate,cookie,&shape,destination.ptr);callback_finish(&lease,status);
+    if(SUCCEEDED(status))status=ql_dx12_native_descriptor_create_counter_buffer((uintptr_t)device.pDrvPrivate,cookie,&shape,&counter,destination.ptr);callback_finish(&lease,status);
+}
+__declspec(dllexport) HRESULT APIENTRY QemuLightningInternalQueryBufferCounterDescriptor(D3D12DDI_HDEVICE device,D3D12DDI_CPU_DESCRIPTOR_HANDLE handle,UINT bytes,QLDX12_ND_BUFFER_COUNTER *output,UINT64 *generation)
+{
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie,g=0;QLDX12_ND_BUFFER_COUNTER shape={0};HRESULT status=callback_begin(device,&cookie,&lease);if(FAILED(status))return status;
+    status=E_INVALIDARG;
+    if(bytes==sizeof(shape) && (uintptr_t)output%_Alignof(QLDX12_ND_BUFFER_COUNTER)==0 && (uintptr_t)generation%_Alignof(UINT64)==0 && ql_dx12_native_storage_disjoint(output,sizeof(shape),generation,sizeof(*generation)) && ql_dx12_native_descriptor_output_available((uintptr_t)output,sizeof(shape)) && ql_dx12_native_descriptor_output_available((uintptr_t)generation,sizeof(*generation))){
+        status=ql_dx12_native_buffer_counter_shape((uintptr_t)device.pDrvPrivate,cookie,handle.ptr,&shape,&g);
+        if(SUCCEEDED(status)){memcpy(output,&shape,sizeof(shape));*generation=g;}
+    }
+    ql_dx12_native_callback_end(&lease);return status;
 }
 /* Read-only metadata observation has a separate exact-size contract and output
  * exclusion; private ABI1 attachment inspection remains unchanged. */
@@ -517,3 +598,5 @@ __declspec(dllexport) HRESULT APIENTRY QemuLightningInternalQuerySamplerDescript
     }
     ql_dx12_native_callback_end(&lease);return status;
 }
+
+_Static_assert(D3D12DDI_DEFAULT_SHADER_4_COMPONENT_MAPPING==0x1688u,"native default component mapping");

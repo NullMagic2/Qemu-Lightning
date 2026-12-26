@@ -3,7 +3,7 @@
   "version": "0.1.0.928",
   "hardware_id": "PCI\\VEN_1234&DEV_11F1",
   "installer": "setup.exe",
-  "setup_engine": "Install-QemuLightning.ps1",
+  "setup_engine": "QemuLightningDriverInstall.exe",
   "files": [
     "QemuLightningGraphics.sys",
     "QemuLightningGraphics.inf",

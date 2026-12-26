@@ -7,6 +7,7 @@
  * actual selected-device commands and completion remain in native transfer C.
  */
 #include "native_commands.h"
+#include "native_resources.h"
 #include "native_queries.h"
 #include "native_descriptors.h"
 #include "native_dispatch.h"
@@ -19,8 +20,30 @@
 #include "native_image_readback_commands.h"
 #include "native_image_upload_commands.h"
 #include <string.h>
+#include "native_primary.h"
+
+/* Bundle tapes are private to this paired driver; public R0 layouts stay fixed. */
+SIZE_T ql_dx12_native_bundle_list_size(uintptr_t,UINT64,uintptr_t,UINT64);
+HRESULT ql_dx12_native_bundle_list_create(uintptr_t,UINT64,uintptr_t,uintptr_t,UINT64,UINT64*);
+HRESULT ql_dx12_native_bundle_append(uintptr_t,UINT64,uintptr_t);
+HRESULT ql_dx12_native_bundle_pipeline(uintptr_t,UINT64,uintptr_t,UINT64);
+HRESULT ql_dx12_native_bundle_begin(uintptr_t,UINT64,uintptr_t,UINT64,uintptr_t*);
+void ql_dx12_native_bundle_note_error(uintptr_t,UINT64,HRESULT);
+HRESULT ql_dx12_native_bundle_replay_status(uintptr_t,UINT64);
+void ql_dx12_native_bundle_end(uintptr_t,UINT64,uintptr_t,UINT64);
+HRESULT ql_dx12_native_bundle_match_heaps(uintptr_t,UINT64,UINT,const UINT64*);
+void *ql_dx12_native_recording_allocate(SIZE_T);
+void ql_dx12_native_recording_free(void*);
+static uintptr_t bundle_recording_table(void);
+UINT ql_dx12_native_list_is_bundle(uintptr_t);
+static const D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *bundle_functions(D3D12DDI_HCOMMANDLIST list){return ql_dx12_native_list_is_bundle((uintptr_t)list.pDrvPrivate)?(const void*)bundle_recording_table():NULL;}
+#define BUNDLE_FORWARD(list,field,...) do{const D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *b=bundle_functions(list);if(b){b->field(__VA_ARGS__);return;}}while(0)
+static void APIENTRY r0_stencil(D3D12DDI_HCOMMANDLIST,UINT);
+
+static void APIENTRY execute_bundle(D3D12DDI_HCOMMANDLIST,D3D12DDI_HCOMMANDLIST);
 
 enum direct_recording_mode {
+    DIRECT_RECORDING_BUNDLE,
     DIRECT_RECORDING_STATE,
     DIRECT_RECORDING_RENDER_TARGET,
     DIRECT_RECORDING_IMAGE_TRANSITION,
@@ -57,6 +80,7 @@ static void finish_list_notification(QLDX12_NATIVE_CALLBACK_LEASE *lease,
     D3D12DDI_HCOMMANDLIST list, uint64_t cookie, HRESULT status)
 {
     uintptr_t runtime;
+    if(FAILED(status))ql_dx12_native_bundle_note_error((uintptr_t)list.pDrvPrivate,cookie,status);
     uintptr_t callback = FAILED(status) ?
         ql_dx12_native_list_runtime_error((uintptr_t)list.pDrvPrivate, cookie, &runtime) : 0;
 
@@ -82,6 +106,13 @@ static void finish_list_notification(QLDX12_NATIVE_CALLBACK_LEASE *lease,
 }
 
 
+static void APIENTRY set_predication(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HRESOURCE source,UINT64 offset,D3D12DDI_PREDICATION_OP operation){
+ uint64_t cookie,generation=0;QLDX12_NATIVE_CALLBACK_LEASE lease={0};HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
+ if(source.pDrvPrivate)(void)ql_dx12_native_cookie_for(source.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&generation);
+ status=ql_dx12_native_predication_record((uintptr_t)list.pDrvPrivate,cookie,(uintptr_t)source.pDrvPrivate,generation,offset,(UINT)operation);
+ finish_list_notification(&lease,list,cookie,status);
+}
+
 /* Official R0 order is (list,heap,type,index), unlike the older draft typedef. */
 static void query_record(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HQUERYHEAP heap,D3D12DDI_QUERY_TYPE type,UINT index,UINT count,D3D12DDI_HRESOURCE destination,UINT64 offset,UINT operation){
  QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t list_cookie,heap_cookie=0,destination_cookie=0;HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&list_cookie,&lease);if(FAILED(status))return;
@@ -99,6 +130,7 @@ static void APIENTRY query_resolve(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HQUERYHEA
 
 static void APIENTRY execute_indirect(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HCOMMANDSIGNATURE signature,UINT count,D3D12DDIARG_BUFFER_PLACEMENT arguments,D3D12DDIARG_BUFFER_PLACEMENT counter)
 {
+    BUNDLE_FORWARD(list,pfnExecuteIndirect,list,signature,count,arguments,counter);
     uint64_t cookie,signature_cookie=0,argument_cookie=0,count_cookie=0;QLDX12_NATIVE_CALLBACK_LEASE lease={0};
     HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
     (void)ql_dx12_native_cookie_for(signature.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_SIGNATURE,&signature_cookie);
@@ -138,8 +170,8 @@ static SIZE_T queue_size_kind(D3D12DDI_HDEVICE device,
 
     return QLDX12_NATIVE_STORAGE_BYTES;
 }
-static HRESULT queue_create_kind(D3D12DDI_HDEVICE device,
-    const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *args, D3D12DDI_COMMAND_QUEUE_FLAGS flags)
+static HRESULT queue_create_impl(D3D12DDI_HDEVICE device,
+    const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *args, D3D12DDI_COMMAND_QUEUE_FLAGS flags,BOOL public_queue)
 {
     D3D12DDIARG_CREATECOMMANDQUEUE_0001 snapshot;
     QLDX12_NATIVE_CALLBACK_LEASE lease = {0};
@@ -167,7 +199,7 @@ static HRESULT queue_create_kind(D3D12DDI_HDEVICE device,
         return status;
     }
 
-    status = ql_dx12_native_queue_create((uintptr_t)device.pDrvPrivate, device_cookie,
+    status = (public_queue?ql_dx12_native_runtime_queue_create:ql_dx12_native_queue_create)((uintptr_t)device.pDrvPrivate, device_cookie,
         (uintptr_t)snapshot.hDrvCommandQueue.pDrvPrivate, (uintptr_t)snapshot.hRTCommandQueue.handle, flags, &cookie);
     if (SUCCEEDED(status)) {
         ql_dx12_native_write_cookie(snapshot.hDrvCommandQueue.pDrvPrivate, cookie);
@@ -176,6 +208,8 @@ static HRESULT queue_create_kind(D3D12DDI_HDEVICE device,
 
     return status;
 }
+static HRESULT queue_create_kind(D3D12DDI_HDEVICE device,const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *args,D3D12DDI_COMMAND_QUEUE_FLAGS flags)
+{return queue_create_impl(device,args,flags,FALSE);}
 static SIZE_T list_size_kind(D3D12DDI_HDEVICE device,
     const D3D12DDIARG_CREATE_COMMAND_LIST_0001 *args, D3D12DDI_COMMAND_QUEUE_FLAGS flags,
     enum direct_recording_mode direct_mode)
@@ -189,13 +223,14 @@ static SIZE_T list_size_kind(D3D12DDI_HDEVICE device,
 
     snapshot = *args;
 
-    if (!list_shape(&snapshot, flags) || FAILED(ql_dx12_native_cookie_for(device.pDrvPrivate,
+    if (!(direct_mode==DIRECT_RECORDING_BUNDLE?(snapshot.Type==D3D12DDI_COMMAND_LIST_TYPE_BUNDLE && flags==D3D12DDI_COMMAND_QUEUE_FLAG_3D && snapshot.QueueFlags==flags && snapshot.NodeMask<=1 && snapshot.CommandListFlags==D3D12DDI_COMMAND_LIST_FLAG_NONE):list_shape(&snapshot,flags)) || FAILED(ql_dx12_native_cookie_for(device.pDrvPrivate,
             QLDX12_NATIVE_KIND_DEVICE, &device_cookie)) ||
         FAILED(ql_dx12_native_cookie_for(snapshot.hDrvCommandAllocator.pDrvPrivate,
             QLDX12_NATIVE_KIND_ALLOCATOR, &allocator_cookie))) {
         return 0;
     }
 
+    if(direct_mode==DIRECT_RECORDING_BUNDLE)return ql_dx12_native_bundle_list_size((uintptr_t)device.pDrvPrivate,device_cookie,(uintptr_t)snapshot.hDrvCommandAllocator.pDrvPrivate,allocator_cookie);
     if (flags == D3D12DDI_COMMAND_QUEUE_FLAG_COPY) {
         return ql_dx12_native_copy_list_size((uintptr_t)device.pDrvPrivate, device_cookie,
             (uintptr_t)snapshot.hDrvCommandAllocator.pDrvPrivate, allocator_cookie);
@@ -227,7 +262,7 @@ static HRESULT list_create_with_runtime(D3D12DDI_HDEVICE device,
 
     snapshot = *args;
 
-    if (!list_shape(&snapshot, flags) || !snapshot.hRTCommandList.handle ||
+    if (!(direct_mode==DIRECT_RECORDING_BUNDLE?(snapshot.Type==D3D12DDI_COMMAND_LIST_TYPE_BUNDLE && flags==D3D12DDI_COMMAND_QUEUE_FLAG_3D && snapshot.QueueFlags==flags && snapshot.NodeMask<=1 && snapshot.CommandListFlags==D3D12DDI_COMMAND_LIST_FLAG_NONE):list_shape(&snapshot,flags)) || !snapshot.hRTCommandList.handle ||
         !ql_dx12_native_storage_disjoint(snapshot.hDrvCommandList.pDrvPrivate,
             QLDX12_NATIVE_STORAGE_BYTES, args, sizeof(*args))) {
         return E_INVALIDARG;
@@ -241,7 +276,9 @@ static HRESULT list_create_with_runtime(D3D12DDI_HDEVICE device,
     }
 
     if (SUCCEEDED(status)) {
-        if (flags == D3D12DDI_COMMAND_QUEUE_FLAG_COPY) {
+        if(direct_mode==DIRECT_RECORDING_BUNDLE){
+            status=ql_dx12_native_bundle_list_create((uintptr_t)device.pDrvPrivate,device_cookie,(uintptr_t)snapshot.hDrvCommandList.pDrvPrivate,(uintptr_t)snapshot.hDrvCommandAllocator.pDrvPrivate,allocator_cookie,&cookie);
+        }else if (flags == D3D12DDI_COMMAND_QUEUE_FLAG_COPY) {
             status = ql_dx12_native_copy_list_create((uintptr_t)device.pDrvPrivate, device_cookie,
                 (uintptr_t)snapshot.hDrvCommandList.pDrvPrivate,
                 (uintptr_t)snapshot.hDrvCommandAllocator.pDrvPrivate, allocator_cookie, &cookie);
@@ -376,6 +413,39 @@ static void APIENTRY copy_buffer(D3D12DDI_HCOMMANDLIST list,
 
     finish_list_notification(&lease, list, cookie, status);
 }
+HRESULT ql_dx12_native_image_tiles_record(uintptr_t,UINT64,uintptr_t,UINT64,uintptr_t,UINT64,UINT64,UINT,const UINT[9]);
+UINT ql_dx12_native_is_image_resource(uintptr_t,uint64_t);
+static void APIENTRY copy_tiles(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HRESOURCE tiled,
+    const D3D12DDI_TILED_RESOURCE_COORDINATE *start,const D3D12DDI_TILE_REGION_SIZE *size,
+    D3D12DDI_HRESOURCE buffer,UINT64 buffer_offset,D3D12DDI_TILE_COPY_FLAGS flags)
+{
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};UINT64 cookie,tiled_cookie,buffer_cookie;
+    HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);
+    if(FAILED(status))return;
+    const UINT direction=(UINT)flags&6u;
+    if(!start || !size || buffer_offset%65536 || ((UINT)flags&~7u) || (direction!=2 && direction!=4))status=E_INVALIDARG;
+    if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(tiled.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&tiled_cookie);
+    if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(buffer.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&buffer_cookie);
+    if(SUCCEEDED(status) && ql_dx12_native_is_image_resource((uintptr_t)buffer.pDrvPrivate,buffer_cookie))status=E_INVALIDARG;
+    if(SUCCEEDED(status) && ql_dx12_native_is_image_resource((uintptr_t)tiled.pDrvPrivate,tiled_cookie)){
+        const UINT input[9]={start->X,start->Y,start->Z,start->Subresource,size->NumTiles,!!size->UseBox,size->Width,size->Height,size->Depth};
+        status=ql_dx12_native_image_tiles_record((uintptr_t)list.pDrvPrivate,cookie,(uintptr_t)tiled.pDrvPrivate,tiled_cookie,
+            (uintptr_t)buffer.pDrvPrivate,buffer_cookie,buffer_offset,direction==2,input);
+    }else if(SUCCEEDED(status)){
+        const UINT count=size->UseBox?size->Width:size->NumTiles;
+        if(start->Y || start->Z || start->Subresource || !count || (size->UseBox && (size->Height!=1 || size->Depth!=1)))status=E_INVALIDARG;
+        else{
+            const BOOL upload=direction==2;const UINT64 tiled_offset=(UINT64)start->X*65536,bytes=(UINT64)count*65536;
+            status=ql_dx12_native_copy_record((uintptr_t)list.pDrvPrivate,cookie,
+                (uintptr_t)(upload?buffer.pDrvPrivate:tiled.pDrvPrivate),upload?buffer_cookie:tiled_cookie,
+                (uintptr_t)(upload?tiled.pDrvPrivate:buffer.pDrvPrivate),upload?tiled_cookie:buffer_cookie,
+                upload?buffer_offset:tiled_offset,upload?tiled_offset:buffer_offset,bytes);
+        }
+    }
+    if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);
+    finish_list_notification(&lease,list,cookie,status);
+}
+
 static void APIENTRY resource_copy(D3D12DDI_HCOMMANDLIST list, D3D12DDI_HRESOURCE destination, D3D12DDI_HRESOURCE source)
 {
     QLDX12_NATIVE_CALLBACK_LEASE lease = {0};
@@ -415,6 +485,22 @@ static void APIENTRY execute(D3D12DDI_HCOMMANDQUEUE queue, UINT count,
 
     finish_notification(&lease, status);
 }
+void *ql_dx12_native_recording_allocate(SIZE_T bytes);
+void ql_dx12_native_recording_free(void *memory);
+typedef struct QLDX12_LIST_REFERENCE {uintptr_t storage;uint64_t cookie;} QLDX12_LIST_REFERENCE;
+HRESULT ql_dx12_native_execute_many(uintptr_t queue,uint64_t cookie,SIZE_T count,const QLDX12_LIST_REFERENCE *refs);
+HRESULT ql_dx12_native_runtime_execute_many(uintptr_t,uint64_t,SIZE_T,const QLDX12_LIST_REFERENCE*);
+static void APIENTRY r0_execute(D3D12DDI_HCOMMANDQUEUE queue,UINT count,const D3D12DDI_HCOMMANDLIST *lists)
+{
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;HRESULT status=child(queue.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_QUEUE,&cookie,&lease);if(FAILED(status))return;
+    QLDX12_LIST_REFERENCE *refs=NULL;
+    if(count && !lists)status=E_INVALIDARG;
+    else if(count){refs=(QLDX12_LIST_REFERENCE*)ql_dx12_native_recording_allocate((SIZE_T)count*sizeof(*refs));if(!refs)status=E_OUTOFMEMORY;}
+    for(UINT i=0;SUCCEEDED(status)&&i<count;++i){refs[i].storage=(uintptr_t)lists[i].pDrvPrivate;status=ql_dx12_native_cookie_for(lists[i].pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&refs[i].cookie);}
+    if(SUCCEEDED(status))status=ql_dx12_native_runtime_execute_many((uintptr_t)queue.pDrvPrivate,cookie,count,refs);
+    if(refs)ql_dx12_native_recording_free(refs);finish_notification(&lease,status);
+}
+HRESULT ql_dx12_native_runtime_poll(uintptr_t,UINT64,QLDX12_NC_COMPLETION*);
 static HRESULT APIENTRY poll(D3D12DDI_HCOMMANDQUEUE queue, UINT bytes, QLDX12_NC_COMPLETION *output)
 {
     QLDX12_NC_COMPLETION report;
@@ -428,7 +514,7 @@ static HRESULT APIENTRY poll(D3D12DDI_HCOMMANDQUEUE queue, UINT bytes, QLDX12_NC
     status = child(queue.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_QUEUE, &cookie, NULL);
 
     if (SUCCEEDED(status)) {
-        status = ql_dx12_native_copy_poll((uintptr_t)queue.pDrvPrivate, cookie, &report, 0);
+        status = ql_dx12_native_runtime_poll((uintptr_t)queue.pDrvPrivate, cookie, &report);
     }
 
     if (SUCCEEDED(status)) {
@@ -469,7 +555,10 @@ static HRESULT APIENTRY list_retire(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDLI
 
     return status;
 }
-static HRESULT APIENTRY queue_retire(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDQUEUE queue)
+HRESULT ql_dx12_native_copy_queue_retire_owned(uintptr_t, uint64_t, uintptr_t, uint64_t);
+HRESULT ql_dx12_native_copy_queue_destroy_deferred(uintptr_t,uint64_t,uintptr_t,uint64_t);
+static HRESULT queue_retire_impl(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDQUEUE queue,
+    BOOL drain_pending)
 {
     uint64_t device_cookie, queue_cookie;
     HRESULT status = ql_dx12_native_cookie_for(device.pDrvPrivate, QLDX12_NATIVE_KIND_DEVICE, &device_cookie);
@@ -479,8 +568,16 @@ static HRESULT APIENTRY queue_retire(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDQ
     }
 
     if (SUCCEEDED(status)) {
-        status = ql_dx12_native_copy_queue_retire((uintptr_t)device.pDrvPrivate, device_cookie,
-            (uintptr_t)queue.pDrvPrivate, queue_cookie);
+        /* The public destructor is void: settle its accepted GPU receipt using
+         * the same owned drain as device teardown. The private diagnostic
+         * retirement entry remains nonblocking and preserves BUSY. */
+        status = drain_pending
+            ? ql_dx12_native_copy_queue_retire_owned((uintptr_t)device.pDrvPrivate, device_cookie,
+                (uintptr_t)queue.pDrvPrivate, queue_cookie)
+            : ql_dx12_native_copy_queue_retire((uintptr_t)device.pDrvPrivate, device_cookie,
+                (uintptr_t)queue.pDrvPrivate, queue_cookie);
+        if (drain_pending && FAILED(status))
+            status=ql_dx12_native_copy_queue_destroy_deferred((uintptr_t)device.pDrvPrivate,device_cookie,(uintptr_t)queue.pDrvPrivate,queue_cookie);
     }
 
     if (SUCCEEDED(status)) {
@@ -488,6 +585,10 @@ static HRESULT APIENTRY queue_retire(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDQ
     }
 
     return status;
+}
+static HRESULT APIENTRY queue_retire(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDQUEUE queue)
+{
+    return queue_retire_impl(device, queue, FALSE);
 }
 static void destroy(D3D12DDI_HDEVICE device, void *storage, BOOL queue)
 {
@@ -504,7 +605,7 @@ static void destroy(D3D12DDI_HDEVICE device, void *storage, BOOL queue)
     if (queue) {
         D3D12DDI_HCOMMANDQUEUE handle = {0};
         handle.pDrvPrivate = storage;
-        status = queue_retire(device, handle);
+        status = queue_retire_impl(device, handle, TRUE);
     } else {
         D3D12DDI_HCOMMANDLIST handle = {0};
         handle.pDrvPrivate = storage;
@@ -579,6 +680,7 @@ static void set_pipeline_kind(D3D12DDI_HCOMMANDLIST list, D3D12DDI_HPIPELINESTAT
 }
 static void set_root_kind(D3D12DDI_HCOMMANDLIST list, D3D12DDI_HROOTSIGNATURE root, BOOL graphics)
 {
+    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *b=bundle_functions(list);if(b){if(graphics)b->pfnSetGraphicsRootSignature(list,root);else b->pfnSetComputeRootSignature(list,root);return;}
     QLDX12_NATIVE_CALLBACK_LEASE lease = {0};
     uint64_t cookie, root_cookie;
     HRESULT status = child(list.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_LIST, &cookie, &lease);
@@ -622,6 +724,7 @@ static void APIENTRY set_graphics_root(D3D12DDI_HCOMMANDLIST list, D3D12DDI_HROO
 
 static void APIENTRY graphics_root_values(D3D12DDI_HCOMMANDLIST list,UINT parameter,UINT count,const void *values,UINT offset)
 {
+    BUNDLE_FORWARD(list,pfnSetGraphicsRoot32BitConstants,list,parameter,count,values,offset);
     QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;
     HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
     status=ql_dx12_native_graphics_root_constants((uintptr_t)list.pDrvPrivate,cookie,parameter,count,values,offset);
@@ -630,6 +733,7 @@ static void APIENTRY graphics_root_values(D3D12DDI_HCOMMANDLIST list,UINT parame
 }
 static void APIENTRY compute_root_values(D3D12DDI_HCOMMANDLIST list,UINT parameter,UINT count,const void *values,UINT offset)
 {
+    BUNDLE_FORWARD(list,pfnSetComputeRoot32BitConstants,list,parameter,count,values,offset);
     QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;
     HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
     status=ql_dx12_native_compute_root_constants((uintptr_t)list.pDrvPrivate,cookie,parameter,count,values,offset);
@@ -638,6 +742,7 @@ static void APIENTRY compute_root_values(D3D12DDI_HCOMMANDLIST list,UINT paramet
 }
 static void root_cbv(D3D12DDI_HCOMMANDLIST list,UINT parameter,D3D12DDI_GPU_VIRTUAL_ADDRESS address,BOOL graphics)
 {
+    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *b=bundle_functions(list);if(b){if(graphics)b->pfnSetGraphicsRootConstantBufferView(list,parameter,address);else b->pfnSetComputeRootConstantBufferView(list,parameter,address);return;}
     QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;
     HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
     status=graphics?ql_dx12_native_graphics_root_cbv((uintptr_t)list.pDrvPrivate,cookie,parameter,address):
@@ -652,6 +757,7 @@ static void APIENTRY compute_root_cbv(D3D12DDI_HCOMMANDLIST list,UINT parameter,
 
 static void root_srv(D3D12DDI_HCOMMANDLIST list,UINT parameter,D3D12DDI_GPU_VIRTUAL_ADDRESS address,BOOL graphics)
 {
+    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *b=bundle_functions(list);if(b){if(graphics)b->pfnSetGraphicsRootShaderResourceView(list,parameter,address);else b->pfnSetComputeRootShaderResourceView(list,parameter,address);return;}
     QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;
     HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
     status=graphics?ql_dx12_native_graphics_root_srv((uintptr_t)list.pDrvPrivate,cookie,parameter,address):ql_dx12_native_compute_root_srv((uintptr_t)list.pDrvPrivate,cookie,parameter,address);
@@ -661,6 +767,7 @@ static void APIENTRY graphics_root_srv(D3D12DDI_HCOMMANDLIST list,UINT parameter
 static void APIENTRY compute_root_srv(D3D12DDI_HCOMMANDLIST list,UINT parameter,D3D12DDI_GPU_VIRTUAL_ADDRESS address){root_srv(list,parameter,address,FALSE);}
 static void root_uav(D3D12DDI_HCOMMANDLIST list,UINT parameter,D3D12DDI_GPU_VIRTUAL_ADDRESS address,BOOL graphics)
 {
+    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *b=bundle_functions(list);if(b){if(graphics)b->pfnSetGraphicsRootUnorderedAccessView(list,parameter,address);else b->pfnSetComputeRootUnorderedAccessView(list,parameter,address);return;}
     QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;
     HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
     status=graphics?ql_dx12_native_graphics_root_uav((uintptr_t)list.pDrvPrivate,cookie,parameter,address):ql_dx12_native_compute_root_uav((uintptr_t)list.pDrvPrivate,cookie,parameter,address);
@@ -670,6 +777,7 @@ static void APIENTRY graphics_root_uav(D3D12DDI_HCOMMANDLIST list,UINT parameter
 static void APIENTRY compute_root_uav(D3D12DDI_HCOMMANDLIST list,UINT parameter,D3D12DDI_GPU_VIRTUAL_ADDRESS address){root_uav(list,parameter,address,FALSE);}
 static void root_descriptor_table(D3D12DDI_HCOMMANDLIST list,UINT parameter,D3D12DDI_GPU_DESCRIPTOR_HANDLE handle,BOOL graphics)
 {
+    const D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *b=bundle_functions(list);if(b){if(graphics)b->pfnSetGraphicsRootDescriptorTable(list,parameter,handle);else b->pfnSetComputeRootDescriptorTable(list,parameter,handle);return;}
     QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
     status=ql_dx12_native_root_descriptor_table((uintptr_t)list.pDrvPrivate,cookie,parameter,handle.ptr,(unsigned char)graphics);
     if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);finish_list_notification(&lease,list,cookie,status);
@@ -677,17 +785,24 @@ static void root_descriptor_table(D3D12DDI_HCOMMANDLIST list,UINT parameter,D3D1
 static void APIENTRY graphics_root_table(D3D12DDI_HCOMMANDLIST list,UINT parameter,D3D12DDI_GPU_DESCRIPTOR_HANDLE handle){root_descriptor_table(list,parameter,handle,TRUE);}
 static void APIENTRY compute_root_table(D3D12DDI_HCOMMANDLIST list,UINT parameter,D3D12DDI_GPU_DESCRIPTOR_HANDLE handle){root_descriptor_table(list,parameter,handle,FALSE);}
 
-static void APIENTRY set_descriptor_heaps(D3D12DDI_HCOMMANDLIST list,UINT count,D3D12DDI_HDESCRIPTORHEAP *heaps)
+static void APIENTRY set_descriptor_heaps(D3D12DDI_HCOMMANDLIST list, UINT count, D3D12DDI_HDESCRIPTORHEAP *heaps)
 {
-    QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie,heap_cookie=0;uintptr_t heap=0;
-    HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
-    status=E_INVALIDARG;
-    if(count<=1 && (!count || heaps)){
-        status=S_OK;
-        if(count){D3D12DDI_HDESCRIPTORHEAP snapshot=*heaps;heap=(uintptr_t)snapshot.pDrvPrivate;status=ql_dx12_native_cookie_for(snapshot.pDrvPrivate,QLDX12_NATIVE_KIND_DESCRIPTOR_HEAP,&heap_cookie);}
-        if(SUCCEEDED(status))status=ql_dx12_native_set_descriptor_heap((uintptr_t)list.pDrvPrivate,cookie,heap,heap_cookie);
+    BUNDLE_FORWARD(list,pfnSetDescriptorHeaps,list,count,heaps);
+    QLDX12_NATIVE_CALLBACK_LEASE lease = {0};
+    uintptr_t handles[2] = {0};
+    uint64_t cookies[2] = {0}, cookie;
+    HRESULT status = child(list.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_LIST, &cookie, &lease);
+    if (FAILED(status)) return;
+    if (count > 2 || (count && !heaps)) status = E_INVALIDARG;
+    for (UINT i = 0; SUCCEEDED(status) && i < count; ++i) {
+        handles[i] = (uintptr_t)heaps[i].pDrvPrivate;
+        status = ql_dx12_native_cookie_for((void *)handles[i], QLDX12_NATIVE_KIND_DESCRIPTOR_HEAP, &cookies[i]);
     }
-    if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);finish_list_notification(&lease,list,cookie,status);
+    if (SUCCEEDED(status))
+        status = ql_dx12_native_set_descriptor_heaps((uintptr_t)list.pDrvPrivate, cookie,
+            handles[0], cookies[0], handles[1], cookies[1]);
+    if (FAILED(status)) ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate, cookie);
+    finish_list_notification(&lease, list, cookie, status);
 }
 
 static void APIENTRY compute_root_value(D3D12DDI_HCOMMANDLIST list,UINT parameter,UINT value,UINT offset)
@@ -699,6 +814,7 @@ static void APIENTRY graphics_root_value(D3D12DDI_HCOMMANDLIST list,UINT paramet
 
 static void APIENTRY dispatch(D3D12DDI_HCOMMANDLIST list, UINT x, UINT y, UINT z)
 {
+    BUNDLE_FORWARD(list,pfnDispatch,list,x,y,z);
     QLDX12_NATIVE_CALLBACK_LEASE lease = {0};
     uint64_t cookie;
     HRESULT status = child(list.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_LIST, &cookie, &lease);
@@ -849,6 +965,7 @@ static HRESULT APIENTRY direct_list_create(D3D12DDI_HDEVICE device,
 
 static void APIENTRY direct_topology(D3D12DDI_HCOMMANDLIST list, D3D12DDI_PRIMITIVE_TOPOLOGY topology)
 {
+    BUNDLE_FORWARD(list,pfnIaSetTopology,list,topology);
     QLDX12_NATIVE_CALLBACK_LEASE lease = {0};
     uint64_t cookie;
     HRESULT status = child(list.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_LIST, &cookie, &lease);
@@ -923,6 +1040,20 @@ static void APIENTRY direct_scissors(D3D12DDI_HCOMMANDLIST list, UINT count,
     }
 
     finish_list_notification(&lease, list, cookie, status);
+}
+
+HRESULT ql_dx12_native_raster_array(uintptr_t,UINT64,UINT,UINT,const QLDX12_NC_DIRECT_STATE*);
+static void APIENTRY r0_viewports(D3D12DDI_HCOMMANDLIST list,UINT count,const D3D12DDI_VIEWPORT *viewports){
+ QLDX12_NATIVE_CALLBACK_LEASE lease={0};UINT64 cookie;HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
+ QLDX12_NC_DIRECT_STATE states[16]={{0}};
+ if(count>16 || (count&&!viewports))status=E_INVALIDARG;else{for(UINT i=0;i<count;++i){D3D12DDI_VIEWPORT v=viewports[i];states[i].viewport_x=v.TopLeftX;states[i].viewport_y=v.TopLeftY;states[i].viewport_width=v.Width;states[i].viewport_height=v.Height;states[i].min_depth=v.MinDepth;states[i].max_depth=v.MaxDepth;}status=ql_dx12_native_raster_array((uintptr_t)list.pDrvPrivate,cookie,0,count,states);}
+ if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);finish_list_notification(&lease,list,cookie,status);
+}
+static void APIENTRY r0_scissors(D3D12DDI_HCOMMANDLIST list,UINT count,const D3D12DDI_RECT *rectangles){
+ QLDX12_NATIVE_CALLBACK_LEASE lease={0};UINT64 cookie;HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
+ QLDX12_NC_DIRECT_STATE states[16]={{0}};
+ if(count>16 || (count&&!rectangles))status=E_INVALIDARG;else{for(UINT i=0;i<count;++i){D3D12DDI_RECT v=rectangles[i];states[i].scissor_left=v.left;states[i].scissor_top=v.top;states[i].scissor_right=v.right;states[i].scissor_bottom=v.bottom;}status=ql_dx12_native_raster_array((uintptr_t)list.pDrvPrivate,cookie,1,count,states);}
+ if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);finish_list_notification(&lease,list,cookie,status);
 }
 
 HRESULT ql_dx12_native_direct_command_functions(UINT version, UINT bytes,
@@ -1040,25 +1171,21 @@ static void APIENTRY clear_render_target(D3D12DDI_HCOMMANDLIST list,
         return;
     }
 
-    /* Original R0 permits an unused pointer for zero rectangles. Bound the
-     * count before reading caller memory, then snapshot signed coordinates.
-     * Rust clips against the retained view's supported extent; no pointer or
-     * caller-owned rectangle storage survives this callback. */
+    /* The internal payload holds a small fixed rectangle block. Public R0
+     * recordings append as many ordered blocks as the caller actually supplies;
+     * the frozen private bundle retains its original finite subset. */
+    uintptr_t runtime=0;
+    const BOOL public_recording=ql_dx12_native_list_runtime_error((uintptr_t)list.pDrvPrivate,cookie,&runtime)!=0;
     status = E_INVALIDARG;
-
-    if (color && rect_count <= QLDX12_NC_CLEAR_RECT_LIMIT && (!rect_count || rectangles)) {
-        snapshot.red = color[0];
-        snapshot.green = color[1];
-        snapshot.blue = color[2];
-        snapshot.alpha = color[3];
-        for (UINT index = 0; index < rect_count; ++index) {
-            rects[index].left = rectangles[index].left;
-            rects[index].top = rectangles[index].top;
-            rects[index].right = rectangles[index].right;
-            rects[index].bottom = rectangles[index].bottom;
-        }
-        status = ql_dx12_native_render_target_clear((uintptr_t)list.pDrvPrivate,
-            cookie, target.ptr, &snapshot, rect_count, rects);
+    if (color && (public_recording || rect_count<=QLDX12_NC_CLEAR_RECT_LIMIT) && (!rect_count || rectangles)) {
+        snapshot.red=color[0];snapshot.green=color[1];snapshot.blue=color[2];snapshot.alpha=color[3];
+        UINT offset=0;
+        do {
+            const UINT count=rect_count-offset>QLDX12_NC_CLEAR_RECT_LIMIT?QLDX12_NC_CLEAR_RECT_LIMIT:rect_count-offset;
+            for(UINT i=0;i<count;++i){const D3D12DDI_RECT *r=&rectangles[offset+i];rects[i]=(QLDX12_NC_CLEAR_RECT){r->left,r->top,r->right,r->bottom};}
+            status=ql_dx12_native_render_target_clear((uintptr_t)list.pDrvPrivate,cookie,target.ptr,&snapshot,count,rects);
+            offset+=count;
+        }while(SUCCEEDED(status)&&offset<rect_count);
     }
 
     if (FAILED(status)) {
@@ -1118,6 +1245,11 @@ HRESULT ql_dx12_native_color_resolve_record_typed(uintptr_t list, uint64_t cooki
 _Static_assert(D3D12DDI_RESOURCE_STATE_RESOLVE_DEST == 0x1000 &&
     D3D12DDI_RESOURCE_STATE_RESOLVE_SOURCE == 0x2000, "genuine R0 resolve states");
 
+UINT ql_dx12_native_is_image_resource(uintptr_t,uint64_t);
+_Static_assert(QLDX12_NI_IMAGE_STATE_DEPTH_READ==D3D12DDI_RESOURCE_STATE_DEPTH_READ,"native depth-read state");
+HRESULT ql_dx12_native_sampled_image_transition_record(uintptr_t,uint64_t,uintptr_t,uint64_t,UINT,UINT,UINT);
+HRESULT ql_dx12_native_uav_barrier_record(uintptr_t,uint64_t,uintptr_t,uint64_t);
+HRESULT ql_dx12_native_aliasing_barrier_record(uintptr_t,uint64_t,uintptr_t,uint64_t,uintptr_t,uint64_t);
 static void APIENTRY image_resource_barrier(D3D12DDI_HCOMMANDLIST list, UINT count,
     const D3D12DDIARG_RESOURCE_BARRIER_0003 *barriers)
 {
@@ -1136,13 +1268,24 @@ static void APIENTRY image_resource_barrier(D3D12DDI_HCOMMANDLIST list, UINT cou
     if (count == 1 && barriers) {
         barrier = barriers[0];
 
-        if (barrier.Type == D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION &&
+        if(barrier.Type==D3D12DDI_RESOURCE_BARRIER_TYPE_UAV && barrier.Flags==D3D12DDI_RESOURCE_BARRIER_FLAG_NONE){
+            resource_cookie=0;status=S_OK;
+            if(barrier.UAV.hResource.pDrvPrivate)status=ql_dx12_native_cookie_for(barrier.UAV.hResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&resource_cookie);
+            if(SUCCEEDED(status))status=ql_dx12_native_uav_barrier_record((uintptr_t)list.pDrvPrivate,cookie,(uintptr_t)barrier.UAV.hResource.pDrvPrivate,resource_cookie);
+        } else if (barrier.Type == D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION &&
             barrier.Flags == D3D12DDI_RESOURCE_BARRIER_FLAG_NONE) {
             status = ql_dx12_native_cookie_for(barrier.Transition.hResource.pDrvPrivate,
                 QLDX12_NATIVE_KIND_RESOURCE, &resource_cookie);
 
             if (SUCCEEDED(status)) {
-                if ((barrier.Transition.StateBefore == 0 || barrier.Transition.StateBefore == D3D12DDI_RESOURCE_STATE_COPY_SOURCE ||
+                if(ql_dx12_native_is_image_resource((uintptr_t)barrier.Transition.hResource.pDrvPrivate,resource_cookie)) {
+                    const UINT states=barrier.Transition.StateBefore|barrier.Transition.StateAfter;
+                    if(states&(D3D12DDI_RESOURCE_STATE_RESOLVE_SOURCE|D3D12DDI_RESOURCE_STATE_RESOLVE_DEST))
+                        status=ql_dx12_native_resolve_transition_record((uintptr_t)list.pDrvPrivate,cookie,(uintptr_t)barrier.Transition.hResource.pDrvPrivate,resource_cookie,barrier.Transition.Subresource,barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+                    else if(states&(D3D12DDI_RESOURCE_STATE_COPY_SOURCE|D3D12DDI_RESOURCE_STATE_COPY_DEST))
+                        status=ql_dx12_native_image_transition_record((uintptr_t)list.pDrvPrivate,cookie,(uintptr_t)barrier.Transition.hResource.pDrvPrivate,resource_cookie,barrier.Transition.Subresource,barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+                    else status=ql_dx12_native_sampled_image_transition_record((uintptr_t)list.pDrvPrivate,cookie,(uintptr_t)barrier.Transition.hResource.pDrvPrivate,resource_cookie,barrier.Transition.Subresource,barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+                } else if ((barrier.Transition.StateBefore == 0 || barrier.Transition.StateBefore == D3D12DDI_RESOURCE_STATE_COPY_SOURCE ||
                     barrier.Transition.StateBefore == D3D12DDI_RESOURCE_STATE_COPY_DEST ||
                     barrier.Transition.StateBefore == D3D12DDI_RESOURCE_STATE_UNORDERED_ACCESS ||
                     (barrier.Transition.StateBefore>0 && !(barrier.Transition.StateBefore&~(D3D12DDI_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12DDI_RESOURCE_STATE_INDEX_BUFFER|D3D12DDI_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12DDI_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12DDI_RESOURCE_STATE_COPY_SOURCE|D3D12DDI_RESOURCE_STATE_INDIRECT_ARGUMENT)))) &&
@@ -1170,6 +1313,41 @@ static void APIENTRY image_resource_barrier(D3D12DDI_HCOMMANDLIST list, UINT cou
         ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate, cookie);
     }
     finish_list_notification(&lease, list, cookie, status);
+}
+
+/* The original public DDI consumes an ordered barrier array. Private version1
+ * bundles keep their singular transaction protocol. No caller array survives. */
+static void APIENTRY genuine_resource_barriers(D3D12DDI_HCOMMANDLIST list,UINT count,const D3D12DDIARG_RESOURCE_BARRIER_0003 *barriers)
+{
+    if(!count){QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(SUCCEEDED(status))finish_list_notification(&lease,list,cookie,S_OK);return;}
+    if(!barriers){image_resource_barrier(list,1,NULL);return;}
+    for(UINT i=0;i<count;++i) {
+        D3D12DDIARG_RESOURCE_BARRIER_0003 barrier=barriers[i];
+        if(barrier.Type==D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING && barrier.Flags==D3D12DDI_RESOURCE_BARRIER_FLAG_NONE) {
+            QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie,before_cookie=0,after_cookie=0;
+            HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);
+            if(FAILED(status))continue;
+            if(barrier.Aliasing.hResourceBefore.pDrvPrivate)status=ql_dx12_native_cookie_for(barrier.Aliasing.hResourceBefore.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&before_cookie);
+            if(SUCCEEDED(status) && barrier.Aliasing.hResourceAfter.pDrvPrivate)status=ql_dx12_native_cookie_for(barrier.Aliasing.hResourceAfter.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&after_cookie);
+            if(SUCCEEDED(status))status=ql_dx12_native_aliasing_barrier_record((uintptr_t)list.pDrvPrivate,cookie,(uintptr_t)barrier.Aliasing.hResourceBefore.pDrvPrivate,before_cookie,(uintptr_t)barrier.Aliasing.hResourceAfter.pDrvPrivate,after_cookie);
+            if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);
+            finish_list_notification(&lease,list,cookie,status);continue;
+        }
+        if(barrier.Type==D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION) {
+            /* A split transition may complete anywhere between its halves.
+             * Complete it at END using the ordinary ordered transition path.
+             * No GPU event or cross-list bookkeeping is needed at BEGIN. */
+            if(barrier.Flags==D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) {
+                QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;
+                HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);
+                if(SUCCEEDED(status))finish_list_notification(&lease,list,cookie,S_OK);
+                continue;
+            }
+            if(barrier.Flags==D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY)
+                barrier.Flags=D3D12DDI_RESOURCE_BARRIER_FLAG_NONE;
+        }
+        image_resource_barrier(list,1,&barrier);
+    }
 }
 
 HRESULT ql_dx12_native_image_transition_command_functions(UINT version, UINT bytes,
@@ -1316,6 +1494,7 @@ static HRESULT APIENTRY draw_list_create(D3D12DDI_HDEVICE device,
 static void APIENTRY draw_instanced(D3D12DDI_HCOMMANDLIST list, UINT vertices,
     UINT instances, UINT first_vertex, UINT first_instance)
 {
+    BUNDLE_FORWARD(list,pfnDrawInstanced,list,vertices,instances,first_vertex,first_instance);
     QLDX12_NATIVE_CALLBACK_LEASE lease = {0};
     uint64_t cookie;
     HRESULT status = child(list.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_LIST, &cookie, &lease);
@@ -1330,6 +1509,7 @@ static void APIENTRY draw_instanced(D3D12DDI_HCOMMANDLIST list, UINT vertices,
 
 static void APIENTRY set_index_buffer(D3D12DDI_HCOMMANDLIST list,const D3D12DDI_INDEX_BUFFER_VIEW *description)
 {
+    BUNDLE_FORWARD(list,pfnIASetIndexBuffer,list,description);
     QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;
     HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);
     if(FAILED(status))return;
@@ -1340,6 +1520,7 @@ static void APIENTRY set_index_buffer(D3D12DDI_HCOMMANDLIST list,const D3D12DDI_
 }
 static void APIENTRY draw_indexed(D3D12DDI_HCOMMANDLIST list,UINT count,UINT instances,UINT first_index,INT base_vertex,UINT first_instance)
 {
+    BUNDLE_FORWARD(list,pfnDrawIndexedInstanced,list,count,instances,first_index,base_vertex,first_instance);
     QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;
     HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);
     if(FAILED(status))return;
@@ -1503,14 +1684,14 @@ static HRESULT APIENTRY r0_queue_create(D3D12DDI_HDEVICE device,
     const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *args)
 {
     return args && r0_queue_flags(args->QueueFlags)
-        ? queue_create_kind(device, args, args->QueueFlags) : E_INVALIDARG;
+        ? queue_create_impl(device, args, args->QueueFlags,TRUE) : E_INVALIDARG;
 }
 
 static SIZE_T APIENTRY r0_list_size(D3D12DDI_HDEVICE device,
     const D3D12DDIARG_CREATE_COMMAND_LIST_0001 *args)
 {
     return args && r0_queue_flags(args->QueueFlags)
-        ? list_size_kind(device, args, args->QueueFlags, DIRECT_RECORDING_DRAW) : 0;
+        ? list_size_kind(device,args,args->QueueFlags,args->Type==D3D12DDI_COMMAND_LIST_TYPE_BUNDLE?DIRECT_RECORDING_BUNDLE:DIRECT_RECORDING_DRAW) : 0;
 }
 
 static HRESULT APIENTRY r0_list_create(D3D12DDI_HDEVICE device,
@@ -1535,7 +1716,7 @@ static HRESULT APIENTRY r0_list_create(D3D12DDI_HDEVICE device,
 
     const D3D12DDI_HRTCOMMANDLIST runtime_list = args->hRTCommandList;
 
-    status = list_create_with_runtime(device, args, args->QueueFlags, DIRECT_RECORDING_DRAW, error_callback);
+    status = list_create_with_runtime(device,args,args->QueueFlags,args->Type==D3D12DDI_COMMAND_LIST_TYPE_BUNDLE?DIRECT_RECORDING_BUNDLE:DIRECT_RECORDING_DRAW,error_callback);
     if (SUCCEEDED(status)) {
         D3D12DDI_HRTTABLE runtime_table = {(void *)table};
 
@@ -1547,6 +1728,7 @@ static HRESULT APIENTRY r0_list_create(D3D12DDI_HDEVICE device,
 
 static void APIENTRY r0_set_pipeline(D3D12DDI_HCOMMANDLIST list, D3D12DDI_HPIPELINESTATE pipeline)
 {
+    BUNDLE_FORWARD(list,pfnSetPipelineState,list,pipeline);
     uint64_t cookie;
 
     if (SUCCEEDED(ql_dx12_native_cookie_for(list.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_LIST, &cookie))) {
@@ -1570,6 +1752,7 @@ HRESULT ql_dx12_native_direct_set_blend_constants(uintptr_t list, uint64_t cooki
     const QLDX12_NC_BLEND_CONSTANTS *constants);
 static void APIENTRY set_blend_factor(D3D12DDI_HCOMMANDLIST list, const FLOAT factors[4])
 {
+    BUNDLE_FORWARD(list,pfnOmSetBlendFactor,list,factors);
     QLDX12_NATIVE_CALLBACK_LEASE lease = {0}; uint64_t cookie;
     QLDX12_NC_BLEND_CONSTANTS snapshot = {0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000};
     HRESULT status = child(list.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_LIST, &cookie, &lease);
@@ -1594,22 +1777,39 @@ __declspec(dllexport) void APIENTRY QemuLightningInternalSetNativeStencilReferen
 __declspec(dllexport) void APIENTRY QemuLightningInternalClearNativeDepthStencilView(D3D12DDI_HCOMMANDLIST,
     D3D12DDI_CPU_DESCRIPTOR_HANDLE, UINT, FLOAT, UINT8, UINT, const D3D12DDI_RECT *);
 
+HRESULT ql_dx12_native_image_region_record(uintptr_t,uint64_t,uintptr_t,uint64_t,uintptr_t,uint64_t,const QLDX12_NC_IMAGE_REGION_INPUT*);
+HRESULT ql_dx12_native_texture_region_record(uintptr_t,uint64_t,uintptr_t,uint64_t,uintptr_t,uint64_t,const QLDX12_NC_TEXTURE_COPY_REGION*,uint32_t);
 static void APIENTRY r0_copy_texture(D3D12DDI_HCOMMANDLIST list,
-    const D3D12DDIARG_BUFFER_PLACEMENT *destination, D3D12DDIARG_PLACED_RESOURCE destination_layout,
-    UINT x, UINT y, UINT z, const D3D12DDIARG_BUFFER_PLACEMENT *source,
-    D3D12DDIARG_PLACED_RESOURCE source_layout, const D3D12DDI_BOX *source_box)
+    const D3D12DDIARG_BUFFER_PLACEMENT *destination,D3D12DDIARG_PLACED_RESOURCE destination_layout,
+    UINT x,UINT y,UINT z,const D3D12DDIARG_BUFFER_PLACEMENT *source,
+    D3D12DDIARG_PLACED_RESOURCE source_layout,const D3D12DDI_BOX *source_box)
 {
-    /* Select by the by-value active layout tags before inspecting either
-     * pointer arm. Existing typed implementations snapshot and validate every
-     * footprint/resource input and preserve their own error/owner contracts. */
-    if (destination_layout.Layout == D3D12DDI_RL_SELECT_SUBRESOURCE &&
-        source_layout.Layout == D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED) {
-        image_upload_texture(list, destination, destination_layout, x, y, z,
-            source, source_layout, source_box);
-    } else {
-        image_copy_texture(list, destination, destination_layout, x, y, z,
-            source, source_layout, source_box);
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie,image_cookie,buffer_cookie;
+    HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);
+    if(FAILED(status))return;
+    status=E_INVALIDARG;
+    if(destination&&source&&destination_layout.Layout==D3D12DDI_RL_SELECT_SUBRESOURCE&&source_layout.Layout==D3D12DDI_RL_SELECT_SUBRESOURCE){
+        const D3D12DDIARG_BUFFER_PLACEMENT src=*source,dst=*destination;QLDX12_NC_IMAGE_REGION_INPUT region={0};region.physical_blocks=1;region.source_subresource=src.BaseAddress.UMD.Offset;region.destination_subresource=dst.BaseAddress.UMD.Offset;region.x=x;region.y=y;region.z=z;
+        if(source_box){const D3D12DDI_BOX box=*source_box;region.box_present=1;region.left=box.Left;region.top=box.Top;region.front=box.Front;region.right=box.Right;region.bottom=box.Bottom;region.back=box.Back;}
+        status=ql_dx12_native_cookie_for(src.BaseAddress.UMD.hResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&image_cookie);if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(dst.BaseAddress.UMD.hResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&buffer_cookie);
+        if(SUCCEEDED(status))status=ql_dx12_native_image_region_record((uintptr_t)list.pDrvPrivate,cookie,(uintptr_t)src.BaseAddress.UMD.hResource.pDrvPrivate,image_cookie,(uintptr_t)dst.BaseAddress.UMD.hResource.pDrvPrivate,buffer_cookie,&region);
+        if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);finish_list_notification(&lease,list,cookie,status);return;
     }
+    const BOOL upload=destination_layout.Layout==D3D12DDI_RL_SELECT_SUBRESOURCE&&source_layout.Layout==D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED;
+    const BOOL readback=source_layout.Layout==D3D12DDI_RL_SELECT_SUBRESOURCE&&destination_layout.Layout==D3D12DDI_RL_PLACED_PHYSICAL_SUBRESOURCE_PITCHED;
+    const void *layout=upload?source_layout.pLayout:readback?destination_layout.pLayout:NULL;
+    if(destination&&source&&layout){
+        const D3D12DDIARG_BUFFER_PLACEMENT src=*source,dst=*destination;
+        const D3D12DDIARG_BUFFER_PLACEMENT image=upload?dst:src,buffer=upload?src:dst;
+        const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT physical=*(const D3D12DDIARG_PHYSICAL_SUBRESOURCE_PITCHED_LAYOUT*)layout;
+        QLDX12_NC_TEXTURE_COPY_REGION region={0};region.physical_blocks=1;region.offset=buffer.BaseAddress.UMD.Offset;region.subresource=image.BaseAddress.UMD.Offset;region.row_pitch=physical.Pitch;region.slice_pitch=physical.SlicePitch;region.width=physical.PhysicalWidth;region.height=physical.PhysicalHeight;region.depth=physical.PhysicalDepth;region.format=physical.Format;region.x=x;region.y=y;region.z=z;
+        if(source_box){const D3D12DDI_BOX box=*source_box;region.box_present=1;region.left=box.Left;region.top=box.Top;region.front=box.Front;region.right=box.Right;region.bottom=box.Bottom;region.back=box.Back;}
+        status=ql_dx12_native_cookie_for(image.BaseAddress.UMD.hResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&image_cookie);
+        if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(buffer.BaseAddress.UMD.hResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&buffer_cookie);
+        if(SUCCEEDED(status))status=ql_dx12_native_texture_region_record((uintptr_t)list.pDrvPrivate,cookie,(uintptr_t)image.BaseAddress.UMD.hResource.pDrvPrivate,image_cookie,(uintptr_t)buffer.BaseAddress.UMD.hResource.pDrvPrivate,buffer_cookie,&region,upload);
+    }
+    if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);
+    finish_list_notification(&lease,list,cookie,status);
 }
 
 static void APIENTRY r0_resolve_subresource(D3D12DDI_HCOMMANDLIST list,
@@ -1630,8 +1830,19 @@ static void APIENTRY r0_resolve_subresource(D3D12DDI_HCOMMANDLIST list,
 }
 
 HRESULT ql_dx12_native_direct_set_vertex_buffers(uintptr_t list,uint64_t cookie,UINT start,UINT count,const QLDX12_NC_VERTEX_VIEW_INPUT *views);
+HRESULT ql_dx12_native_direct_set_stream_output(uintptr_t,UINT64,UINT,UINT,const QLDX12_NC_STREAM_OUTPUT_VIEW*);
+_Static_assert(sizeof(QLDX12_NC_STREAM_OUTPUT_VIEW)==sizeof(D3D12DDI_STREAM_OUTPUT_BUFFER_VIEW),"original SO view layout");
+static void APIENTRY set_stream_output(D3D12DDI_HCOMMANDLIST list,UINT start,UINT count,const D3D12DDI_STREAM_OUTPUT_BUFFER_VIEW *views)
+{
+ QLDX12_NATIVE_CALLBACK_LEASE lease={0};UINT64 cookie=0;
+ HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
+ status=ql_dx12_native_direct_set_stream_output((uintptr_t)list.pDrvPrivate,cookie,start,count,(const QLDX12_NC_STREAM_OUTPUT_VIEW*)views);
+ if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);
+ finish_list_notification(&lease,list,cookie,status);
+}
 static void APIENTRY set_vertex_buffers(D3D12DDI_HCOMMANDLIST list,UINT start,UINT count,const D3D12DDI_VERTEX_BUFFER_VIEW *views)
 {
+    BUNDLE_FORWARD(list,pfnIASetVertexBuffers,list,start,count,views);
     QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;QLDX12_NC_VERTEX_VIEW_INPUT snapshot[32];
     HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
     if(start>32 || count>32-start)status=E_INVALIDARG;
@@ -1645,6 +1856,7 @@ static void APIENTRY set_vertex_buffers(D3D12DDI_HCOMMANDLIST list,UINT start,UI
 
 static void APIENTRY clear_root_arguments(D3D12DDI_HCOMMANDLIST list)
 {
+    BUNDLE_FORWARD(list,pfnClearRootArguments,list);
     QLDX12_NATIVE_CALLBACK_LEASE lease = {0};
     uint64_t cookie;
     HRESULT status = child(list.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_LIST, &cookie, &lease);
@@ -1654,22 +1866,134 @@ static void APIENTRY clear_root_arguments(D3D12DDI_HCOMMANDLIST list)
     finish_list_notification(&lease, list, cookie, status);
 }
 
-HRESULT ql_dx12_native_clear_raw_uav(uintptr_t list, uint64_t cookie, uint64_t gpu, uintptr_t cpu,
-    uintptr_t resource, uint64_t resource_cookie, UINT value);
-static void APIENTRY clear_uav_uint(D3D12DDI_HCOMMANDLIST list, D3D12DDI_GPU_DESCRIPTOR_HANDLE gpu,
-    D3D12DDI_CPU_DESCRIPTOR_HANDLE cpu, D3D12DDI_HRESOURCE resource, const UINT values[4], UINT rectangles, const D3D12DDI_RECT *rects)
+HRESULT ql_dx12_native_clear_image_uav(uintptr_t,uint64_t,uint64_t,uintptr_t,uintptr_t,uint64_t,const UINT[4],UINT,UINT,const QLDX12_NC_CLEAR_RECT*);
+HRESULT ql_dx12_native_clear_buffer_uav(uintptr_t list, uint64_t cookie, uint64_t gpu, uintptr_t cpu,
+    uintptr_t resource, uint64_t resource_cookie, UINT value, UINT float_clear);
+HRESULT ql_dx12_native_clear_buffer_uav_rectangles(uintptr_t,uint64_t,uint64_t,uintptr_t,uintptr_t,uint64_t,UINT,UINT,UINT,const QLDX12_NC_CLEAR_RECT*);
+HRESULT ql_dx12_native_clear_buffer_uav_values(uintptr_t,uint64_t,uint64_t,uintptr_t,uintptr_t,uint64_t,const UINT[4],UINT,UINT,const QLDX12_NC_CLEAR_RECT*);
+static void clear_buffer_uav(D3D12DDI_HCOMMANDLIST list, D3D12DDI_GPU_DESCRIPTOR_HANDLE gpu,
+    D3D12DDI_CPU_DESCRIPTOR_HANDLE cpu, D3D12DDI_HRESOURCE resource, const void *values, UINT rectangles, const D3D12DDI_RECT *rects, BOOL floats)
 {
     QLDX12_NATIVE_CALLBACK_LEASE lease = {0};
     uint64_t cookie, resource_cookie;
     HRESULT status = child(list.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_LIST, &cookie, &lease);
-    (void)rects;
     if (FAILED(status)) return;
-    status = rectangles ? E_NOINTERFACE : values ? S_OK : E_INVALIDARG;
+    status = values && (!rectangles || rects) ? S_OK : E_INVALIDARG;
     if (SUCCEEDED(status)) status = ql_dx12_native_cookie_for(resource.pDrvPrivate, QLDX12_NATIVE_KIND_RESOURCE, &resource_cookie);
-    if (SUCCEEDED(status)) status = ql_dx12_native_clear_raw_uav((uintptr_t)list.pDrvPrivate, cookie, gpu.ptr, cpu.ptr,
-        (uintptr_t)resource.pDrvPrivate, resource_cookie, values[0]);
+    if (SUCCEEDED(status)) {
+        if(ql_dx12_native_is_image_resource((uintptr_t)resource.pDrvPrivate,resource_cookie)){
+            UINT snapshot[4];memcpy(snapshot,values,sizeof(snapshot));
+            if(!rectangles)status=ql_dx12_native_clear_image_uav((uintptr_t)list.pDrvPrivate,cookie,gpu.ptr,cpu.ptr,(uintptr_t)resource.pDrvPrivate,resource_cookie,snapshot,floats,0,NULL);
+            else for(UINT at=0;at<rectangles && SUCCEEDED(status);){
+                const UINT count=rectangles-at>QLDX12_NC_CLEAR_RECT_LIMIT?QLDX12_NC_CLEAR_RECT_LIMIT:rectangles-at;
+                QLDX12_NC_CLEAR_RECT regions[QLDX12_NC_CLEAR_RECT_LIMIT];
+                _Static_assert(sizeof(regions[0])==sizeof(rects[0]),"original UAV rectangle layout");
+                memcpy(regions,rects+at,(SIZE_T)count*sizeof(regions[0]));
+                status=ql_dx12_native_clear_image_uav((uintptr_t)list.pDrvPrivate,cookie,gpu.ptr,cpu.ptr,(uintptr_t)resource.pDrvPrivate,resource_cookie,snapshot,floats,count,regions);at+=count;
+            }
+        }else{
+            UINT snapshot[4];memcpy(snapshot,values,sizeof(snapshot));
+            _Static_assert(sizeof(QLDX12_NC_CLEAR_RECT)==sizeof(D3D12DDI_RECT),"original buffer UAV rectangle layout");
+            status=ql_dx12_native_clear_buffer_uav_values((uintptr_t)list.pDrvPrivate,cookie,gpu.ptr,cpu.ptr,(uintptr_t)resource.pDrvPrivate,resource_cookie,snapshot,floats,rectangles,(const QLDX12_NC_CLEAR_RECT*)rects);
+        }
+    }
     if (FAILED(status)) ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate, cookie);
     finish_list_notification(&lease, list, cookie, status);
+}
+
+static void APIENTRY clear_uav_uint(D3D12DDI_HCOMMANDLIST list, D3D12DDI_GPU_DESCRIPTOR_HANDLE gpu,
+    D3D12DDI_CPU_DESCRIPTOR_HANDLE cpu, D3D12DDI_HRESOURCE resource, const UINT values[4], UINT rectangles, const D3D12DDI_RECT *rects)
+{
+    clear_buffer_uav(list, gpu, cpu, resource, values, rectangles, rects, FALSE);
+}
+
+static void APIENTRY clear_uav_float(D3D12DDI_HCOMMANDLIST list, D3D12DDI_GPU_DESCRIPTOR_HANDLE gpu,
+    D3D12DDI_CPU_DESCRIPTOR_HANDLE cpu, D3D12DDI_HRESOURCE resource, const FLOAT values[4], UINT rectangles, const D3D12DDI_RECT *rects)
+{
+    clear_buffer_uav(list, gpu, cpu, resource, values, rectangles, rects, TRUE);
+}
+
+/* Discard permits old contents to be dropped; it does not require a clear.
+ * Current buffers/images already have valid initialized backing and metadata.
+ * Keeping that backing unchanged is the conservative implementation of the hint. */
+static void APIENTRY discard_resource(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HRESOURCE resource,const D3D12DDIARG_DISCARD_RESOURCE_0003 *region)
+{
+    (void)list;(void)resource;(void)region;
+}
+
+HRESULT ql_dx12_native_marker_record(uintptr_t,UINT64,UINT64);
+static void APIENTRY r0_marker(D3D12DDI_HCOMMANDLIST list,UINT64 marker)
+{
+    BUNDLE_FORWARD(list,pfnSetMarker,list,marker);
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};UINT64 cookie;
+    HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
+    status=ql_dx12_native_marker_record((uintptr_t)list.pDrvPrivate,cookie,marker);
+    if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);
+    finish_list_notification(&lease,list,cookie,status);
+}
+
+static void APIENTRY r0_blit(D3D12DDI_HCOMMANDLIST list,const D3D12DDIARG_BLT *args)
+{
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};UINT64 cookie,source_cookie,destination_cookie;
+    HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);if(FAILED(status))return;
+    if(!args)status=E_INVALIDARG;
+    if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(args->hSrcResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&source_cookie);
+    if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(args->hDstResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&destination_cookie);
+    if(SUCCEEDED(status)){
+        const QLDX12_NC_IMAGE_BLIT_INPUT input={.source_subresource=args->SrcSubresource,.destination_subresource=args->DstSubresource,
+            .source_left=args->SrcLeft,.source_top=args->SrcTop,.source_right=args->SrcRight,.source_bottom=args->SrcBottom,
+            .destination_left=args->DstLeft,.destination_top=args->DstTop,.destination_right=args->DstRight,.destination_bottom=args->DstBottom,
+            .flags=args->Flags.Value,.rotation=args->Rotate};
+        status=ql_dx12_native_image_blit_record((uintptr_t)list.pDrvPrivate,cookie,(uintptr_t)args->hSrcResource.pDrvPrivate,source_cookie,(uintptr_t)args->hDstResource.pDrvPrivate,destination_cookie,&input);
+    }
+    if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);finish_list_notification(&lease,list,cookie,status);
+}
+
+
+HRESULT ql_dx12_native_primary_present(uintptr_t,UINT64,uintptr_t,UINT64,const QLDX12_NATIVE_PRESENT_INPUT*,QLDX12_NATIVE_PRESENT_OUTPUT*);
+HRESULT ql_dx12_native_present_compose(uintptr_t,UINT64,const QLDX12_NATIVE_PRESENT_INPUT*);
+void ql_dx12_native_fences_pump(void);
+static void APIENTRY r0_present(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HCOMMANDQUEUE queue,
+    const D3D12DDIARG_PRESENT_0001 *args,D3D12DDI_PRESENT_0003 *output)
+{
+    UINT64 cookie,queue_cookie=0;QLDX12_NATIVE_CALLBACK_LEASE lease={0};
+    HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);
+    if(FAILED(status))return;
+    const BOOL compose=args && args->hDstResource.pDrvPrivate!=NULL;
+    if(!args || !output || args->SurfacesToPresent!=1 || !args->phSurfacesToPresent ||
+        args->VidPnSourceID || (args->DirtyRects && !args->pDirtyRects) ||
+        args->Flags.Reserved || (args->Flags.Blt && args->Flags.Flip) ||
+        (compose?(!args->Flags.Blt || args->Flags.Flip || !args->pPrivateDriverData || args->PrivateDriverDataSize<sizeof(QLV_NATIVE_PRESENT_PACKET)):
+            (args->phSurfacesToPresent[0].SubResourceIndex || args->DstSubResourceIndex || args->PrivateDriverDataSize))){
+        status=E_INVALIDARG;
+    }else{
+        const D3D12DDI_ARG_PRESENTSURFACE surface=args->phSurfacesToPresent[0];
+        QLDX12_NATIVE_PRESENT_INPUT input={.source=(uintptr_t)surface.hSurface.pDrvPrivate,
+            .destination=(uintptr_t)args->hDstResource.pDrvPrivate,.source_subresource=surface.SubResourceIndex,
+            .destination_subresource=args->DstSubResourceIndex,.rect_count=args->DirtyRects,.rects=(uintptr_t)args->pDirtyRects};
+        QLDX12_NATIVE_PRESENT_OUTPUT handoff={0};
+        status=ql_dx12_native_cookie_for(queue.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_QUEUE,&queue_cookie);
+        if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(surface.hSurface.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&input.source_cookie);
+        if(SUCCEEDED(status) && compose)status=ql_dx12_native_cookie_for(args->hDstResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&input.destination_cookie);
+        // Record once: a busy queue handoff must never append the copy again.
+        if(SUCCEEDED(status) && compose)status=ql_dx12_native_present_compose((uintptr_t)list.pDrvPrivate,cookie,&input);
+        if(SUCCEEDED(status)){
+            do{
+                status=ql_dx12_native_primary_present((uintptr_t)list.pDrvPrivate,cookie,
+                    (uintptr_t)queue.pDrvPrivate,queue_cookie,&input,&handoff);
+                if(status==DXGI_ERROR_WAS_STILL_DRAWING){ql_dx12_native_fences_pump();Sleep(1);}
+            }while(status==DXGI_ERROR_WAS_STILL_DRAWING);
+        }
+        if(status==S_OK){
+            D3D12DDI_PRESENT_0003 result={0};result.hSrcAllocation=handoff.source_allocation;
+            result.hDstAllocation=handoff.destination_allocation;result.hContext=(HANDLE)handoff.context;
+            result.AddedGpuWork=handoff.added_work!=0;result.BackBufferMultiplicity=1;
+            if(compose)CopyMemory(args->pPrivateDriverData,&handoff.packet,sizeof(handoff.packet));
+            *output=result;
+        }
+    }
+    if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);
+    finish_list_notification(&lease,list,cookie,status);
 }
 
 void ql_dx12_native_r0_recording(D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *table)
@@ -1677,8 +2001,13 @@ void ql_dx12_native_r0_recording(D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *table)
     table->pfnCloseCommandList = list_close;
     table->pfnResetCommandList = reset_command_list;
     table->pfnCopyBufferRegion = copy_buffer;
+    table->pfnCopyTiles = copy_tiles;
+    table->pfnSetMarker = r0_marker;
+    table->pfnBlt = r0_blit;
+    table->pfnPresent = r0_present;
     table->pfnResourceCopy = resource_copy;
-    table->pfnResourceBarrier = image_resource_barrier;
+    table->pfnDiscardResource = discard_resource;
+    table->pfnResourceBarrier = genuine_resource_barriers;
     table->pfnCopyTextureRegion = r0_copy_texture;
     table->pfnResourceResolveSubresource = r0_resolve_subresource;
     table->pfnDispatch = dispatch;
@@ -1688,6 +2017,7 @@ void ql_dx12_native_r0_recording(D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *table)
     table->pfnSetComputeRootDescriptorTable=compute_root_table;
     table->pfnClearRootArguments = clear_root_arguments;
     table->pfnClearUnorderedAccessViewUint = clear_uav_uint;
+    table->pfnClearUnorderedAccessViewFloat = clear_uav_float;
     table->pfnSetComputeRootSignature = set_compute_root;
     table->pfnSetGraphicsRootSignature = set_graphics_root;
     table->pfnSetComputeRootConstantBufferView=compute_root_cbv;
@@ -1701,24 +2031,238 @@ void ql_dx12_native_r0_recording(D3D12DDI_COMMAND_LIST_FUNCS_3D_0003 *table)
     table->pfnSetGraphicsRoot32BitConstant=graphics_root_value;
     table->pfnSetGraphicsRoot32BitConstants=graphics_root_values;
     table->pfnIaSetTopology = direct_topology;
-    table->pfnRsSetViewports = direct_viewports;
-    table->pfnRsSetScissorRects = direct_scissors;
+    table->pfnRsSetViewports = r0_viewports;
+    table->pfnRsSetScissorRects = r0_scissors;
     table->pfnOMSetRenderTargets = public_om_set_render_targets;
     table->pfnClearRenderTargetView = clear_render_target;
     table->pfnClearDepthStencilView = QemuLightningInternalClearNativeDepthStencilView;
     table->pfnOmSetBlendFactor = set_blend_factor;
-    table->pfnOmSetStencilRef = QemuLightningInternalSetNativeStencilReference;
+    table->pfnOmSetStencilRef = r0_stencil;
     table->pfnDrawInstanced = draw_instanced;
     table->pfnExecuteIndirect=execute_indirect;
+    table->pfnExecuteBundle=execute_bundle;
+    table->pfnSetPredication=set_predication;
     table->pfnBeginQuery=query_begin;table->pfnEndQuery=query_end;table->pfnResolveQueryData=query_resolve;
     table->pfnDrawIndexedInstanced=draw_indexed;
     table->pfnIASetIndexBuffer=set_index_buffer;
+    table->pfnSOSetTargets=set_stream_output;
     table->pfnIASetVertexBuffers=set_vertex_buffers;
+}
+
+HRESULT ql_dx12_fence_queue_sparse_update(uintptr_t,UINT64,uintptr_t,UINT64,uintptr_t,UINT64,UINT,const QLDX12_NR_SPARSE_UPDATE*);
+HRESULT ql_dx12_fence_queue_sparse_copy(uintptr_t,UINT64,uintptr_t,UINT64,UINT,uintptr_t,UINT64,UINT,UINT);
+/* Flatten D3D regions against independently partitioned heap ranges. The
+ * retained Rust owner captures these logical operations before returning. */
+static HRESULT sparse_buffer_update(const QLDX12_NATIVE_CALLBACK_LEASE *lease,
+    D3D12DDI_HCOMMANDQUEUE queue,UINT64 queue_cookie,D3D12DDI_HRESOURCE resource,UINT64 generation,
+    UINT regions,const D3D12DDI_TILED_RESOURCE_COORDINATE *coordinates,const D3D12DDI_TILE_REGION_SIZE *sizes,
+    D3D12DDI_HHEAP heap,UINT ranges,const D3D12DDI_TILE_RANGE_FLAGS *flags,const UINT *offsets,const UINT *counts)
+{
+    QLDX12_NR_EXTENT extent={0};
+    HRESULT status=ql_dx12_native_resources_extent(lease->device,lease->cookie,(uintptr_t)resource.pDrvPrivate,generation,&extent);
+    if(FAILED(status))return E_NOINTERFACE;
+    if(!regions||!ranges||(regions>1&&!coordinates))return E_INVALIDARG;
+    const UINT64 whole=(extent.resource_bytes+65535)/65536;
+    if(!whole||whole>UINT_MAX)return E_INVALIDARG;
+    UINT64 total=0,physical=0;BOOL uses_heap=FALSE;
+    for(UINT i=0;i<regions;++i){
+        const D3D12DDI_TILED_RESOURCE_COORDINATE c=coordinates?coordinates[i]:(D3D12DDI_TILED_RESOURCE_COORDINATE){0};
+        if(c.Y||c.Z||c.Subresource)return E_INVALIDARG;
+        UINT64 count=sizes?(sizes[i].UseBox?sizes[i].Width:sizes[i].NumTiles):coordinates?1:whole;
+        if(sizes&&sizes[i].UseBox&&(sizes[i].Height!=1||sizes[i].Depth!=1))return E_INVALIDARG;
+        if(!count||c.X>whole||count>whole-c.X)return E_INVALIDARG;
+        total+=count;
+    }
+    for(UINT i=0;i<ranges;++i){
+        const UINT flag=flags?(UINT)flags[i]:0;
+        if(flag!=0&&flag!=1&&flag!=2&&flag!=4)return E_INVALIDARG;
+        const UINT64 count=counts?counts[i]:ranges==1?total:1;
+        if(!count)return E_INVALIDARG;physical+=count;
+        uses_heap|=flag==0||flag==4;
+    }
+    if(total!=physical)return E_INVALIDARG;
+    UINT64 heap_cookie=0;if(uses_heap){status=ql_dx12_native_cookie_for(heap.pDrvPrivate,QLDX12_NATIVE_KIND_HEAP,&heap_cookie);if(FAILED(status))return status;}
+    const SIZE_T capacity=(SIZE_T)regions+(SIZE_T)ranges;
+    if(capacity<regions||capacity>SIZE_MAX/sizeof(QLDX12_NR_SPARSE_UPDATE))return E_OUTOFMEMORY;
+    QLDX12_NR_SPARSE_UPDATE *updates=HeapAlloc(GetProcessHeap(),0,capacity*sizeof(*updates));
+    if(!updates)return E_OUTOFMEMORY;
+    UINT region=0,range=0,used=0;UINT64 region_used=0,range_used=0;
+    while(region<regions&&range<ranges){
+        const UINT64 size=sizes?(sizes[region].UseBox?sizes[region].Width:sizes[region].NumTiles):coordinates?1:whole;
+        const UINT64 range_size=counts?counts[range]:ranges==1?total:1;
+        const UINT64 a=size-region_used,b=range_size-range_used,n=a<b?a:b;
+        const UINT flag=flags?(UINT)flags[range]:0;
+        QLDX12_NR_SPARSE_UPDATE u={0};u.tile=(coordinates?coordinates[region].X:0)+(UINT)region_used;u.count=(UINT)n;u.flags=flag;
+        if(flag==0||flag==4)u.heap_tile=(offsets?offsets[range]:0)+(flag==0?range_used:0);
+        updates[used++]=u;region_used+=n;range_used+=n;
+        if(region_used==size){++region;region_used=0;}if(range_used==range_size){++range;range_used=0;}
+    }
+    status=ql_dx12_fence_queue_sparse_update((uintptr_t)queue.pDrvPrivate,queue_cookie,(uintptr_t)resource.pDrvPrivate,generation,
+        uses_heap?(uintptr_t)heap.pDrvPrivate:0,heap_cookie,used,updates);
+    HeapFree(GetProcessHeap(),0,updates);return status;
+}
+
+UINT ql_dx12_native_sparse_image_tiles(uintptr_t,UINT64,uintptr_t,UINT64);
+HRESULT ql_dx12_native_sparse_image_tile_at(uintptr_t,UINT64,uintptr_t,UINT64,const UINT*,UINT,UINT*);
+HRESULT ql_dx12_fence_queue_sparse_image_copy(uintptr_t,UINT64,uintptr_t,UINT64,uintptr_t,UINT64,UINT,const QLDX12_NR_SPARSE_UPDATE*);
+static BOOL image_region(const D3D12DDI_TILED_RESOURCE_COORDINATE *coordinate,const D3D12DDI_TILE_REGION_SIZE *size,UINT whole,UINT input[9],UINT *count){
+    memset(input,0,9*sizeof(*input));if(coordinate){input[0]=coordinate->X;input[1]=coordinate->Y;input[2]=coordinate->Z;input[3]=coordinate->Subresource;}
+    if(size){input[4]=size->NumTiles;input[5]=!!size->UseBox;input[6]=size->Width;input[7]=size->Height;input[8]=size->Depth;}else input[4]=coordinate?1:whole;
+    UINT64 n=input[4];if(input[5]){n=(UINT64)input[6]*input[7];if(input[8]&&n>UINT_MAX/input[8])return FALSE;n*=input[8];}if(!n||n>UINT_MAX)return FALSE;*count=(UINT)n;return TRUE;
+}
+static HRESULT sparse_image_update(const QLDX12_NATIVE_CALLBACK_LEASE *lease,D3D12DDI_HCOMMANDQUEUE queue,UINT64 queue_cookie,D3D12DDI_HRESOURCE resource,UINT64 generation,UINT regions,const D3D12DDI_TILED_RESOURCE_COORDINATE *coordinates,const D3D12DDI_TILE_REGION_SIZE *sizes,D3D12DDI_HHEAP heap,UINT ranges,const D3D12DDI_TILE_RANGE_FLAGS *flags,const UINT *offsets,const UINT *counts){
+    const UINT whole=ql_dx12_native_sparse_image_tiles(lease->device,lease->cookie,(uintptr_t)resource.pDrvPrivate,generation);if(!whole)return E_NOINTERFACE;if(!regions||!ranges||(regions>1&&!coordinates))return E_INVALIDARG;
+    UINT64 total=0,physical=0;BOOL uses_heap=FALSE;UINT input[9],n;
+    for(UINT i=0;i<regions;++i){if(!image_region(coordinates?&coordinates[i]:NULL,sizes?&sizes[i]:NULL,whole,input,&n)||n>UINT_MAX-total)return E_INVALIDARG;total+=n;}
+    for(UINT i=0;i<ranges;++i){UINT flag=flags?(UINT)flags[i]:0;if(flag!=0&&flag!=1&&flag!=2&&flag!=4)return E_INVALIDARG;UINT64 count=counts?counts[i]:ranges==1?total:1;if(!count||count>UINT_MAX-physical)return E_INVALIDARG;physical+=count;uses_heap|=flag==0||flag==4;}
+    if(total!=physical||total>SIZE_MAX/sizeof(QLDX12_NR_SPARSE_UPDATE))return E_INVALIDARG;UINT64 heap_cookie=0;HRESULT status=S_OK;if(uses_heap){status=ql_dx12_native_cookie_for(heap.pDrvPrivate,QLDX12_NATIVE_KIND_HEAP,&heap_cookie);if(FAILED(status))return status;}
+    QLDX12_NR_SPARSE_UPDATE *updates=HeapAlloc(GetProcessHeap(),0,(SIZE_T)total*sizeof(*updates));if(!updates)return E_OUTOFMEMORY;
+    UINT used=0,range=0;UINT64 consumed=0;for(UINT i=0;i<regions&&SUCCEEDED(status);++i){if(!image_region(coordinates?&coordinates[i]:NULL,sizes?&sizes[i]:NULL,whole,input,&n)){status=E_INVALIDARG;break;}for(UINT j=0;j<n;++j){UINT tile=0;status=ql_dx12_native_sparse_image_tile_at(lease->device,lease->cookie,(uintptr_t)resource.pDrvPrivate,generation,input,j,&tile);if(FAILED(status))break;UINT flag=flags?(UINT)flags[range]:0;updates[used++]=(QLDX12_NR_SPARSE_UPDATE){.tile=tile,.count=1,.flags=flag,.heap_tile=flag==0||flag==4?(offsets?offsets[range]:0)+(flag==0?consumed:0):0};consumed++;UINT64 count=counts?counts[range]:ranges==1?total:1;if(consumed==count){range++;consumed=0;}}}
+    if(SUCCEEDED(status))status=ql_dx12_fence_queue_sparse_update((uintptr_t)queue.pDrvPrivate,queue_cookie,(uintptr_t)resource.pDrvPrivate,generation,uses_heap?(uintptr_t)heap.pDrvPrivate:0,heap_cookie,used,updates);HeapFree(GetProcessHeap(),0,updates);return status;
+}
+static HRESULT sparse_image_copy(const QLDX12_NATIVE_CALLBACK_LEASE *lease,D3D12DDI_HCOMMANDQUEUE queue,UINT64 queue_cookie,D3D12DDI_HRESOURCE destination,UINT64 destination_generation,const D3D12DDI_TILED_RESOURCE_COORDINATE *destination_start,D3D12DDI_HRESOURCE source,UINT64 source_generation,const D3D12DDI_TILED_RESOURCE_COORDINATE *source_start,const D3D12DDI_TILE_REGION_SIZE *size){
+    UINT whole=ql_dx12_native_sparse_image_tiles(lease->device,lease->cookie,(uintptr_t)destination.pDrvPrivate,destination_generation);if(!whole)return E_NOINTERFACE;if(!source_start||!destination_start||!size)return E_INVALIDARG;UINT d[9],s[9],count,source_count;if(!image_region(destination_start,size,whole,d,&count)||!image_region(source_start,size,whole,s,&source_count)||count!=source_count||(SIZE_T)count>SIZE_MAX/sizeof(QLDX12_NR_SPARSE_UPDATE))return E_INVALIDARG;
+    QLDX12_NR_SPARSE_UPDATE *updates=HeapAlloc(GetProcessHeap(),0,(SIZE_T)count*sizeof(*updates));if(!updates)return E_OUTOFMEMORY;HRESULT status=S_OK;
+    for(UINT i=0;i<count;++i){UINT dt=0,st=0;status=ql_dx12_native_sparse_image_tile_at(lease->device,lease->cookie,(uintptr_t)destination.pDrvPrivate,destination_generation,d,i,&dt);if(SUCCEEDED(status))status=ql_dx12_native_sparse_image_tile_at(lease->device,lease->cookie,(uintptr_t)source.pDrvPrivate,source_generation,s,i,&st);if(FAILED(status))break;updates[i]=(QLDX12_NR_SPARSE_UPDATE){.tile=dt,.count=1,.flags=5,.heap_tile=st};}
+    if(SUCCEEDED(status))status=ql_dx12_fence_queue_sparse_image_copy((uintptr_t)queue.pDrvPrivate,queue_cookie,(uintptr_t)destination.pDrvPrivate,destination_generation,(uintptr_t)source.pDrvPrivate,source_generation,count,updates);HeapFree(GetProcessHeap(),0,updates);return status;
+}
+
+/* Multiple region/range partitions may describe one existing whole-buffer
+ * placement. Flatten only that representation; image/sparse layout ownership
+ * remains with the existing resource service. No mapping state is added. */
+static HRESULT contiguous_buffer_update(const QLDX12_NATIVE_CALLBACK_LEASE *lease,
+    D3D12DDI_HRESOURCE resource,UINT64 generation,UINT regions,
+    const D3D12DDI_TILED_RESOURCE_COORDINATE *coordinates,const D3D12DDI_TILE_REGION_SIZE *sizes,
+    UINT ranges,const D3D12DDI_TILE_RANGE_FLAGS *flags,const UINT *offsets,const UINT *counts,
+    UINT *tiles,BOOL *null_range,UINT64 *heap_offset)
+{
+    QLDX12_NR_EXTENT extent={0};
+    HRESULT status=ql_dx12_native_resources_extent(lease->device,lease->cookie,
+        (uintptr_t)resource.pDrvPrivate,generation,&extent);
+    if(FAILED(status))return E_NOINTERFACE; /* This normalization is buffer-only. */
+    const UINT64 whole=(extent.resource_bytes+65535)/65536;
+    if(!whole || whole>UINT_MAX || (regions>1 && !coordinates))return E_INVALIDARG;
+    UINT64 logical=0;
+    for(UINT i=0;i<regions;++i){
+        const D3D12DDI_TILED_RESOURCE_COORDINATE start=coordinates?coordinates[i]:(D3D12DDI_TILED_RESOURCE_COORDINATE){0};
+        if(start.Y || start.Z || start.Subresource || start.X!=logical)return E_NOINTERFACE;
+        UINT64 count=coordinates?1:whole;
+        if(sizes){
+            const D3D12DDI_TILE_REGION_SIZE size=sizes[i];
+            if(size.UseBox && (size.Height!=1 || size.Depth!=1))return E_NOINTERFACE;
+            count=size.UseBox?size.Width:size.NumTiles;
+        }
+        if(!count || count>UINT_MAX-logical)return E_INVALIDARG;
+        logical+=count;
+    }
+    if(logical!=whole)return E_NOINTERFACE; /* Actual partial placement is separate. */
+    const D3D12DDI_TILE_RANGE_FLAGS mode=flags?flags[0]:D3D12DDI_TILE_RANGE_FLAG_NONE;
+    if(mode!=D3D12DDI_TILE_RANGE_FLAG_NONE && mode!=D3D12DDI_TILE_RANGE_FLAG_NULL)return E_NOINTERFACE;
+    const UINT64 base=mode==D3D12DDI_TILE_RANGE_FLAG_NULL?0:offsets?offsets[0]:0;
+    UINT64 physical=0;
+    for(UINT i=0;i<ranges;++i){
+        if(flags && flags[i]!=mode)return E_NOINTERFACE;
+        const UINT64 count=counts?counts[i]:ranges==1?logical:1;
+        if(!count || count>UINT_MAX-physical)return E_INVALIDARG;
+        if(mode==D3D12DDI_TILE_RANGE_FLAG_NONE && (offsets?offsets[i]:0)!=base+physical)return E_NOINTERFACE;
+        physical+=count;
+    }
+    if(physical!=logical)return E_INVALIDARG;
+    *tiles=(UINT)logical;*null_range=mode==D3D12DDI_TILE_RANGE_FLAG_NULL;*heap_offset=base*65536;
+    return S_OK;
+}
+
+HRESULT ql_dx12_fence_queue_map_buffer(uintptr_t,UINT64,uintptr_t,UINT64,uintptr_t,UINT64,UINT64,UINT);
+static void APIENTRY r0_update_tiles(D3D12DDI_HCOMMANDQUEUE queue,D3D12DDI_HRESOURCE resource,
+    UINT regions,const D3D12DDI_TILED_RESOURCE_COORDINATE *coordinates,const D3D12DDI_TILE_REGION_SIZE *sizes,
+    D3D12DDI_HHEAP heap,UINT ranges,const D3D12DDI_TILE_RANGE_FLAGS *flags,const UINT *offsets,
+    const UINT *counts,D3D12DDI_TILE_MAPPING_FLAGS mapping_flags)
+{
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};UINT64 cookie,resource_cookie=0,heap_cookie;
+    HRESULT status=child(queue.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_QUEUE,&cookie,&lease);
+    if(FAILED(status))return;
+    UINT tiles=0;BOOL null_range=ranges==1 && flags && flags[0]==D3D12DDI_TILE_RANGE_FLAG_NULL;
+    UINT64 heap_offset=ranges && !null_range && offsets?(UINT64)offsets[0]*65536:0;
+    if(regions&&ranges&&(UINT)mapping_flags<=1&&SUCCEEDED(ql_dx12_native_cookie_for(resource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&resource_cookie))&&ql_dx12_native_sparse_image_tiles(lease.device,lease.cookie,(uintptr_t)resource.pDrvPrivate,resource_cookie)){
+        status=sparse_image_update(&lease,queue,cookie,resource,resource_cookie,regions,coordinates,sizes,heap,ranges,flags,offsets,counts);finish_notification(&lease,status);return;
+    }
+    if(!regions || !ranges || (UINT)mapping_flags>1)status=E_NOINTERFACE;
+    else if(regions>1 || ranges>1){
+        status=ql_dx12_native_cookie_for(resource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&resource_cookie);
+        if(SUCCEEDED(status))status=contiguous_buffer_update(&lease,resource,resource_cookie,regions,
+            coordinates,sizes,ranges,flags,offsets,counts,&tiles,&null_range,&heap_offset);
+    }else if((coordinates && (coordinates->X || coordinates->Y || coordinates->Z || coordinates->Subresource)) ||
+        (flags && flags[0]!=D3D12DDI_TILE_RANGE_FLAG_NONE && !null_range))status=E_NOINTERFACE;
+    else {
+        tiles=sizes?(sizes->UseBox?sizes->Width:sizes->NumTiles):(coordinates?1:(counts?counts[0]:0));
+        if((sizes && (!tiles || (sizes->UseBox && (sizes->Height!=1 || sizes->Depth!=1)))) ||
+            (counts && (!counts[0] || counts[0]!=tiles)))status=E_INVALIDARG;
+    }
+    if((status==E_NOINTERFACE||SUCCEEDED(status)) && regions && ranges && (UINT)mapping_flags<=1){
+        if(!resource_cookie){HRESULT found=ql_dx12_native_cookie_for(resource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&resource_cookie);if(FAILED(found))status=found;}
+        QLDX12_NR_EXTENT extent={0};
+        if(resource_cookie&&SUCCEEDED(ql_dx12_native_resources_extent(lease.device,lease.cookie,(uintptr_t)resource.pDrvPrivate,resource_cookie,&extent))&&
+            (status==E_NOINTERFACE||(SUCCEEDED(status)&&tiles&&tiles!=(extent.resource_bytes+65535)/65536))){
+            status=sparse_buffer_update(&lease,queue,cookie,resource,resource_cookie,regions,coordinates,sizes,heap,ranges,flags,offsets,counts);
+            finish_notification(&lease,status);return;
+        }
+    }
+    if(SUCCEEDED(status) && !resource_cookie)status=ql_dx12_native_cookie_for(resource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&resource_cookie);
+    heap_cookie=0;
+    if(SUCCEEDED(status) && !null_range)status=ql_dx12_native_cookie_for(heap.pDrvPrivate,QLDX12_NATIVE_KIND_HEAP,&heap_cookie);
+    if(SUCCEEDED(status))status=ql_dx12_fence_queue_map_buffer((uintptr_t)queue.pDrvPrivate,cookie,
+        (uintptr_t)resource.pDrvPrivate,resource_cookie,null_range?0:(uintptr_t)heap.pDrvPrivate,heap_cookie,
+        heap_offset,tiles);
+    finish_notification(&lease,status);
+}
+
+HRESULT ql_dx12_fence_queue_copy_mapping_span(uintptr_t,UINT64,uintptr_t,UINT64,uintptr_t,UINT64,UINT64,UINT);
+static BOOL origin_tile(const D3D12DDI_TILED_RESOURCE_COORDINATE *coordinate)
+{return coordinate && !coordinate->X && !coordinate->Y && !coordinate->Z && !coordinate->Subresource;}
+static void APIENTRY r0_copy_tiles(D3D12DDI_HCOMMANDQUEUE queue,D3D12DDI_HRESOURCE destination,
+    const D3D12DDI_TILED_RESOURCE_COORDINATE *destination_start,D3D12DDI_HRESOURCE source,
+    const D3D12DDI_TILED_RESOURCE_COORDINATE *source_start,const D3D12DDI_TILE_REGION_SIZE *size,
+    D3D12DDI_TILE_MAPPING_FLAGS flags)
+{
+    QLDX12_NATIVE_CALLBACK_LEASE lease={0};UINT64 cookie,source_cookie,destination_cookie;
+    HRESULT status=child(queue.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_QUEUE,&cookie,&lease);
+    if(FAILED(status))return;
+    if((UINT)flags<=1&&SUCCEEDED(ql_dx12_native_cookie_for(destination.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&destination_cookie))&&ql_dx12_native_sparse_image_tiles(lease.device,lease.cookie,(uintptr_t)destination.pDrvPrivate,destination_cookie)){
+        status=ql_dx12_native_cookie_for(source.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&source_cookie);if(SUCCEEDED(status))status=sparse_image_copy(&lease,queue,cookie,destination,destination_cookie,destination_start,source,source_cookie,source_start,size);finish_notification(&lease,status);return;
+    }
+    UINT tiles=0;
+    if(!source_start || source_start->Y || source_start->Z || source_start->Subresource ||
+        !origin_tile(destination_start) || !size || (UINT)flags>1)status=E_NOINTERFACE;
+    else {
+        tiles=size->UseBox?size->Width:size->NumTiles;
+        if(!tiles || (size->UseBox && (size->Height!=1 || size->Depth!=1)))status=E_INVALIDARG;
+    }
+    if(source_start&&destination_start&&size&&(UINT)flags<=1&&!source_start->Y&&!source_start->Z&&!source_start->Subresource&&
+        !destination_start->Y&&!destination_start->Z&&!destination_start->Subresource&&
+        (!size->UseBox||(size->Height==1&&size->Depth==1))){
+        const UINT count=size->UseBox?size->Width:size->NumTiles;
+        UINT64 sc=0,dc=0;QLDX12_NR_EXTENT se={0},de={0};
+        if(count&&SUCCEEDED(ql_dx12_native_cookie_for(source.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&sc))&&
+            SUCCEEDED(ql_dx12_native_cookie_for(destination.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&dc))&&
+            SUCCEEDED(ql_dx12_native_resources_extent(lease.device,lease.cookie,(uintptr_t)source.pDrvPrivate,sc,&se))&&
+            SUCCEEDED(ql_dx12_native_resources_extent(lease.device,lease.cookie,(uintptr_t)destination.pDrvPrivate,dc,&de))&&
+            (destination_start->X||(UINT64)count*65536!=de.heap_bytes)){
+            status=ql_dx12_fence_queue_sparse_copy((uintptr_t)queue.pDrvPrivate,cookie,(uintptr_t)destination.pDrvPrivate,dc,destination_start->X,
+                (uintptr_t)source.pDrvPrivate,sc,source_start->X,count);finish_notification(&lease,status);return;
+        }
+    }
+    if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(source.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&source_cookie);
+    if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(destination.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&destination_cookie);
+    if(SUCCEEDED(status))status=ql_dx12_fence_queue_copy_mapping_span((uintptr_t)queue.pDrvPrivate,cookie,
+        (uintptr_t)destination.pDrvPrivate,destination_cookie,(uintptr_t)source.pDrvPrivate,source_cookie,(UINT64)source_start->X*65536,tiles);
+    finish_notification(&lease,status);
 }
 
 void ql_dx12_native_r0_queue(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *table)
 {
-    table->pfnExecuteCommandLists = execute;
+    table->pfnExecuteCommandLists = r0_execute;
+    table->pfnUpdateTileMappings = r0_update_tiles;
+    table->pfnCopyTileMappings = r0_copy_tiles;
 }
 
 
@@ -1770,7 +2314,7 @@ __declspec(dllexport) HRESULT APIENTRY QemuLightningInternalRecordNativeColorRes
 }
 
 HRESULT ql_dx12_native_depth_clear(uintptr_t list, uint64_t cookie, uintptr_t descriptor, uint32_t flags, float depth, uint32_t stencil, uint32_t rect_count, const QLDX12_NC_CLEAR_RECT *rectangles);
-/* Exact R0 DDI signature. Full clears and bounded snapshotted rectangles
+/* Exact R0 DDI signature. Full clears and ordered snapshotted rectangle blocks
  * independently select depth and stencil. Invalid input poisons the recording. */
 __declspec(dllexport) void APIENTRY QemuLightningInternalClearNativeDepthStencilView(
     D3D12DDI_HCOMMANDLIST list, D3D12DDI_CPU_DESCRIPTOR_HANDLE target,
@@ -1782,13 +2326,17 @@ __declspec(dllexport) void APIENTRY QemuLightningInternalClearNativeDepthStencil
     HRESULT status = child(list.pDrvPrivate, QLDX12_NATIVE_KIND_COMMAND_LIST, &cookie, &lease);
     if (FAILED(status)) return;
     status = E_INVALIDARG;
+    uintptr_t runtime=0;
+    const BOOL public_recording=ql_dx12_native_list_runtime_error((uintptr_t)list.pDrvPrivate,cookie,&runtime)!=0;
     if (flags && !(flags & ~(D3D10_DDI_CLEAR_DEPTH | D3D10_DDI_CLEAR_STENCIL)) &&
-        rect_count <= QLDX12_NC_CLEAR_RECT_LIMIT && (!rect_count || rectangles)) {
-        for (UINT index=0;index<rect_count;++index) {
-            rects[index].left=rectangles[index].left;rects[index].top=rectangles[index].top;
-            rects[index].right=rectangles[index].right;rects[index].bottom=rectangles[index].bottom;
-        }
-        status = ql_dx12_native_depth_clear((uintptr_t)list.pDrvPrivate, cookie, target.ptr, flags, depth, stencil, rect_count, rects);
+        (public_recording || rect_count<=QLDX12_NC_CLEAR_RECT_LIMIT) && (!rect_count || rectangles)) {
+        UINT offset=0;
+        do {
+            const UINT count=rect_count-offset>QLDX12_NC_CLEAR_RECT_LIMIT?QLDX12_NC_CLEAR_RECT_LIMIT:rect_count-offset;
+            for(UINT i=0;i<count;++i){const D3D12DDI_RECT *r=&rectangles[offset+i];rects[i]=(QLDX12_NC_CLEAR_RECT){r->left,r->top,r->right,r->bottom};}
+            status=ql_dx12_native_depth_clear((uintptr_t)list.pDrvPrivate,cookie,target.ptr,flags,depth,stencil,count,rects);
+            offset+=count;
+        }while(SUCCEEDED(status)&&offset<rect_count);
     }
     if (FAILED(status)) ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate, cookie);
     finish_list_notification(&lease, list, cookie, status);
@@ -1809,3 +2357,5 @@ _Static_assert(D3D12DDI_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE==0x40,"official
 _Static_assert(D3D12DDI_RESOURCE_STATE_PIXEL_SHADER_RESOURCE==0x80,"official pixel buffer read state");
 
 _Static_assert(D3D12DDI_RESOURCE_STATE_UNORDERED_ACCESS==0x8,"official unordered-access buffer state");
+
+#include "native_bundles_abi.inc"

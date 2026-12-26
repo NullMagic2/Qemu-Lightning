@@ -18,7 +18,7 @@
   "admission": [
     "All existing hard and conditional startup inventory requirements must be satisfied",
     "Conventional million-per-stage sampled-image/storage-image/storage-buffer limits; no unobserved descriptor-buffer alternative",
-    "robustBufferAccess, timelineSemaphore, bufferDeviceAddress, synchronization2 and dynamicRendering must each be supported",
+    "robustBufferAccess, timelineSemaphore, bufferDeviceAddress, synchronization2 dynamicRendering and maintenance4 must each be supported",
     "First nonempty family supporting both graphics and compute; Vulkan graphics/compute queues implicitly support transfer operations",
     "Exact existing selected Lightning LUID/node/matching physical device and sibling loader/ICD contract"
   ],
@@ -27,8 +27,13 @@
     "VK_KHR_push_descriptor"
   ],
   "optional_presentation_extensions": {
-    "instance": ["VK_KHR_surface", "VK_KHR_win32_surface"],
-    "device": ["VK_KHR_swapchain"],
+    "instance": [
+      "VK_KHR_surface",
+      "VK_KHR_win32_surface"
+    ],
+    "device": [
+      "VK_KHR_swapchain"
+    ],
     "condition": "Exact selected ICD advertises Win32 surfaces and selected device advertises swapchains"
   },
   "enabled_features": {
@@ -49,7 +54,8 @@
     ],
     "VkPhysicalDeviceVulkan13Features": [
       "synchronization2",
-      "dynamicRendering"
+      "dynamicRendering",
+      "maintenance4"
     ],
     "VkPhysicalDeviceRobustness2FeaturesEXT": [
       "robustBufferAccess2",

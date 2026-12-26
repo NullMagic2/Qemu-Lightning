@@ -27,3 +27,10 @@ GTAGS
 *.vhdx
 *.vmdk
 *.dmp
+
+# Cargo build artifacts (QEMU uses /target/<arch>/ for CPU emulation targets)
+/target/debug/
+/target/release/
+/target/doc/
+/target/CACHEDIR.TAG
+/target/.rustc_info.json

@@ -22,8 +22,8 @@
     "quota": 32
   },
   "allocator_contract": {
-    "type": "D3D12DDI_COMMAND_LIST_TYPE_DIRECT",
-    "queue_flags": "Exactly one of3D,COMPUTE,COPY; bundle, paging, mixed or unknown flags rejected",
+    "type": "DIRECT for3D/COMPUTE/COPY or BUNDLE for3D; distinct tracked command types",
+    "queue_flags": "Exactly one of3D,COMPUTE,COPY for DIRECT;3D for BUNDLE. Paging,mixed or unknown flags remain invalid.",
     "storage_bytes": 8,
     "storage_alignment": 8,
     "quota": 128,
@@ -32,7 +32,7 @@
     "ownership": "Native allocator child pins native runtime context; context pins adapter/device until every allocator is destroyed",
     "concurrency": "Registry operating state excludes simultaneous reset/destruction. Recording, closed-list and detached pending lifetime references refuse actual allocator Reset/Retire. A separate exclusive association permits one active recording per allocator and ends on Close/reset/retirement. Optional Reset can replace list ownership while old GPU work retains its actual pool; Vulkan calls occur outside locks.",
     "command_buffers": "Bounded native COPY, resource-free COMPUTE and DIRECT state lists allocate real primary command buffers from their exact retained allocator pools; temporary command storage is freed only after observed own accepted completion or explicit safe drain.",
-    "future_requirement": "General reusable command streams, bundles, arbitrary graphics and resource-bound commands remain incomplete."
+    "future_requirement": "Remaining complete parent command and runtime contracts remain required. Reusable bundles now expand implemented commands through the existing parent ownership/completion path."
   },
   "error_contract": {
     "void_operations": "Known-owner refusal and Vulkan reset failure reach genuine copied SetErrorCb; ownership remains retained on refusal",
@@ -92,5 +92,21 @@
     "admission": "Copied native callback lease spans exact generation lookup and error reporting. Rust validates aligned non-aliased output and publishes only under atomic native fault admission.",
     "failure": "Wrong physical count, NULL/misaligned/claimed output or lost device leaves output unchanged. Invalid/retired device returns no mask and never dereferences unknown storage.",
     "public_ready": false
+  },
+  "native_reusable_bundles": {
+    "production_changes": [
+      "Original R0 allocator and command-list callbacks now create distinct BUNDLE allocators and reusable bundle recordings. Allocator command type is tracked separately from actual queue flags. Bundles use the runtime-registered command table, with per-list dispatch for copied bundle operations; no invented runtime table handle is supplied.",
+      "Bundle tapes copy pipeline/root keys,root constants,root descriptors,tables,descriptor heap identities,topology,blend/stencil state,vertex/index views,draw/indexed draw,dispatch,pure implemented indirect commands and root-argument clearing. Caller arrays and byte data are not retained. Input object lifetimes remain application-owned; captured object cookies are checked when the parent expands the tape.",
+      "ExecuteBundle expands those operations through the existing parent recording functions. It inherits the current roots,resource bindings,viewport/scissor,targets,vertex/index and stream-output state while clearing inherited PSO and primitive topology. Changes made by the bundle persist in the parent. Selected descriptor heaps must match the parent, and graphics PSOs in a bundle must share attachment formats and sample count.",
+      "Closed bundles permit concurrent readers on independent parent lists. Expansion pins the exact source allocator generation; consumed GPU owners are independently captured by the parent. Bundle reset or destruction cannot mutate already expanded parent recordings. Pending completion,uncertain-submit retry/drain,parent replay and reset retirement use the existing RecordingOwners path. A raw bundle cannot be submitted directly to a queue."
+    ],
+    "remaining": [
+      "Implement full64-bit GPU SetPredication snapshots and every affected command family,remaining mandatory native core/recording/queue/DXGI callbacks and remaining parent command contracts. General ExecuteIndirect root updates and unsupported resource families remain full D1 work; bundle expansion forwards the implemented parent command families.",
+      "Complete minimum shader models,binding capabilities and formats,wide normalized root layouts,standalone heaps,placed/reserved resources,residency and uncertain/unfenced GPU loss/reset retirement.",
+      "Qualify actual Windows-managed native D3D12 discovery,device creation,execution,repeat use and teardown. This source checkpoint does not install a new guest/runtime or advertise a complete native feature level."
+    ],
+    "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-bundles.json",
+    "public_native_interface_ready": false,
+    "testing_credit": 0
   }
 }
