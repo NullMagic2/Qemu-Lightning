@@ -33,7 +33,33 @@ const IID_ISEQUENTIALSTREAM: Guid = Guid::new(
 const IID_IDATAOBJECT: Guid = Guid::ole_iid(0x10e);
 const IID_IDROPSOURCE: Guid = Guid::ole_iid(0x121);
 const IID_IDROPTARGET: Guid = Guid::ole_iid(0x122);
+const IID_ISHELLBROWSER: Guid = Guid::ole_iid(0x0002_14e2);
+const IID_ISHELLVIEW: Guid = Guid::ole_iid(0x0002_14e3);
 const IID_ISHELLFOLDER: Guid = Guid::ole_iid(0x0002_14e6);
+const CLSID_SHELLWINDOWS: Guid = Guid::new(
+    0x9ba0_5972,
+    0xf6a8,
+    0x11cf,
+    [0xa4, 0x42, 0x00, 0xa0, 0xc9, 0x0a, 0x8f, 0x39],
+);
+const IID_ISHELLWINDOWS: Guid = Guid::new(
+    0x85cb_6900,
+    0x4d95,
+    0x11cf,
+    [0x96, 0x0c, 0x00, 0x80, 0xc7, 0xf4, 0xee, 0x85],
+);
+const IID_ISERVICEPROVIDER: Guid = Guid::new(
+    0x6d51_40c1,
+    0x7436,
+    0x11ce,
+    [0x80, 0x34, 0x00, 0xaa, 0x00, 0x60, 0x09, 0xfa],
+);
+const SID_STOPLEVELBROWSER: Guid = Guid::new(
+    0x4c96_be40,
+    0x915c,
+    0x11cf,
+    [0x99, 0xd3, 0x00, 0xaa, 0x00, 0x4a, 0xe8, 0x37],
+);
 const IID_IDATAOBJECTASYNCCAPABILITY: Guid = Guid::new(
     0x3d8b_0590,
     0xf691,
@@ -130,7 +156,8 @@ impl Drop for CoTaskMemWide {
 
 #[repr(C)]
 struct UnknownVtable {
-    query_add: [usize; 2],
+    query: unsafe extern "system" fn(ffi::Handle, *const Guid, ffi::OutHandle) -> Hr,
+    add_ref: usize,
     release: unsafe extern "system" fn(ffi::Handle) -> u32,
 }
 
@@ -152,6 +179,10 @@ impl ComPtr {
         let mut raw = ptr::null_mut();
         check_hr(call(&mut raw))?;
         Self::from_raw(raw)
+    }
+
+    pub(crate) fn query_interface(&self, iid: &Guid) -> io::Result<Self> {
+        Self::create(|out| unsafe { (self.vtable::<UnknownVtable>().query)(self.raw, iid, out) })
     }
 
     pub(crate) fn as_raw(&self) -> ffi::Handle {
@@ -682,34 +713,143 @@ struct IShellFolderVtable {
         unsafe extern "system" fn(ffi::Handle, ffi::Handle, *const Guid, ffi::OutHandle) -> Hr,
 }
 
-/// Bind directly to the filesystem `IShellFolder` (`CFSFolder`) identified by `folder_pidl`
-/// (e.g. `FOLDERID_Desktop`) and invoke its COM `IDropTarget` with `owner` as `hwndOwner`.
-/// Unlike `SHGetDesktopFolder()` (the virtual namespace root, which rejects file copies),
-/// binding to the user's physical Desktop PIDL triggers Windows Explorer's native
-/// `IFileOperation` copy progress and conflict UI directly into `%USERPROFILE%\Desktop`.
-pub fn drop_on_shell_folder(
+#[repr(C)]
+#[derive(Default)]
+struct Variant {
+    vt: u16,
+    reserved1: u16,
+    reserved2: u16,
+    reserved3: u16,
+    data: [u64; 2],
+}
+
+const _: () = assert!(std::mem::size_of::<Variant>() == 24);
+
+#[repr(C)]
+struct IShellWindowsVtable {
+    base: UnknownVtable,
+    before_find_window_sw: [usize; 12],
+    find_window_sw: unsafe extern "system" fn(
+        ffi::Handle,
+        *mut Variant,
+        *mut Variant,
+        i32,
+        *mut i32,
+        i32,
+        ffi::OutHandle,
+    ) -> Hr,
+}
+
+#[repr(C)]
+struct IServiceProviderVtable {
+    base: UnknownVtable,
+    query_service:
+        unsafe extern "system" fn(ffi::Handle, *const Guid, *const Guid, ffi::OutHandle) -> Hr,
+}
+
+#[repr(C)]
+struct IShellBrowserVtable {
+    base: UnknownVtable,
+    before_query_active_shell_view: [usize; 12],
+    query_active_shell_view: unsafe extern "system" fn(ffi::Handle, ffi::OutHandle) -> Hr,
+}
+
+#[repr(C)]
+struct IShellViewVtable {
+    base: UnknownVtable,
+    before_get_item_object: [usize; 12],
+    get_item_object:
+        unsafe extern "system" fn(ffi::Handle, u32, *const Guid, ffi::OutHandle) -> Hr,
+}
+
+/// Obtain the live Desktop `IDropTarget` hosted inside `explorer.exe` itself via
+/// `CLSID_ShellWindows` -> `IShellWindows::FindWindowSW(SWC_DESKTOP)` ->
+/// `IServiceProvider::QueryService(SID_STopLevelBrowser, IID_IShellBrowser)` ->
+/// `IShellBrowser::QueryActiveShellView` -> `IShellView::GetItemObject(SVGIO_BACKGROUND, IID_IDropTarget)`.
+fn explorer_desktop_drop_target() -> io::Result<ComPtr> {
+    const CLSCTX_INPROC_OR_LOCAL_SERVER: u32 = 1 | 4;
+    const SWC_DESKTOP: i32 = 8;
+    const SWFO_NEEDDISPATCH: i32 = 1;
+    const SVGIO_BACKGROUND: u32 = 0;
+
+    let shell_windows = ComPtr::create(|out| unsafe {
+        ffi::CoCreateInstance(
+            &CLSID_SHELLWINDOWS,
+            ptr::null_mut(),
+            CLSCTX_INPROC_OR_LOCAL_SERVER,
+            &IID_ISHELLWINDOWS,
+            out,
+        )
+    })?;
+    let mut empty_loc = Variant::default();
+    let mut empty_root = Variant::default();
+    let mut desktop_hwnd: i32 = 0;
+    let disp = ComPtr::create(|out| unsafe {
+        (shell_windows.vtable::<IShellWindowsVtable>().find_window_sw)(
+            shell_windows.as_raw(),
+            &mut empty_loc,
+            &mut empty_root,
+            SWC_DESKTOP,
+            &mut desktop_hwnd,
+            SWFO_NEEDDISPATCH,
+            out,
+        )
+    })?;
+    let provider = disp.query_interface(&IID_ISERVICEPROVIDER)?;
+    let browser = ComPtr::create(|out| unsafe {
+        (provider.vtable::<IServiceProviderVtable>().query_service)(
+            provider.as_raw(),
+            &SID_STOPLEVELBROWSER,
+            &IID_ISHELLBROWSER,
+            out,
+        )
+    })?;
+    let view = ComPtr::create(|out| unsafe {
+        (browser.vtable::<IShellBrowserVtable>().query_active_shell_view)(browser.as_raw(), out)
+    })?;
+    let _ = IID_ISHELLVIEW;
+    ComPtr::create(|out| unsafe {
+        (view.vtable::<IShellViewVtable>().get_item_object)(
+            view.as_raw(),
+            SVGIO_BACKGROUND,
+            &IID_IDROPTARGET,
+            out,
+        )
+    })
+}
+
+/// Drop `data` onto the Windows Desktop, preferring `explorer.exe`'s live Desktop `IShellView`
+/// `IDropTarget` (so the copy runs inside `explorer.exe` with Windows 11's modern speed-graph
+/// progress window and places icons at `point`), falling back to `SHBindToObject` on `folder_pidl`.
+pub fn drop_on_desktop(
     folder_pidl: ffi::Handle,
     owner: Hwnd,
     data: &ComPtr,
     point: ffi::Point,
-) -> io::Result<()> {
-    let folder = ComPtr::create(|out| unsafe {
-        ffi::SHBindToObject(
-            ptr::null_mut(),
-            folder_pidl,
-            ptr::null_mut(),
-            &IID_ISHELLFOLDER,
-            out,
-        )
-    })?;
-    let drop_target = ComPtr::create(|out| unsafe {
-        (folder.vtable::<IShellFolderVtable>().create_view_object)(
-            folder.as_raw(),
-            owner.as_raw(),
-            &IID_IDROPTARGET,
-            out,
-        )
-    })?;
+) -> io::Result<bool> {
+    let (drop_target, via_explorer) = match explorer_desktop_drop_target() {
+        Ok(target) => (target, true),
+        Err(_) => {
+            let folder = ComPtr::create(|out| unsafe {
+                ffi::SHBindToObject(
+                    ptr::null_mut(),
+                    folder_pidl,
+                    ptr::null_mut(),
+                    &IID_ISHELLFOLDER,
+                    out,
+                )
+            })?;
+            let target = ComPtr::create(|out| unsafe {
+                (folder.vtable::<IShellFolderVtable>().create_view_object)(
+                    folder.as_raw(),
+                    owner.as_raw(),
+                    &IID_IDROPTARGET,
+                    out,
+                )
+            })?;
+            (target, false)
+        }
+    };
     let mut effect = DROPEFFECT_COPY;
     check_hr(unsafe {
         (drop_target.vtable::<DropTargetVtable>().enter)(
@@ -727,6 +867,15 @@ pub fn drop_on_shell_folder(
         return Err(io::Error::other("Windows Desktop folder rejected virtual drop"));
     }
     effect = DROPEFFECT_COPY;
+    let _ = unsafe {
+        (drop_target.vtable::<DropTargetVtable>().over)(
+            drop_target.as_raw(),
+            1,
+            point,
+            &mut effect,
+        )
+    };
+    effect = DROPEFFECT_COPY;
     check_hr(unsafe {
         (drop_target.vtable::<DropTargetVtable>().drop)(
             drop_target.as_raw(),
@@ -736,7 +885,7 @@ pub fn drop_on_shell_folder(
             &mut effect,
         )
     })?;
-    Ok(())
+    Ok(via_explorer)
 }
 
 // ============================================================================

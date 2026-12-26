@@ -490,15 +490,14 @@ fn import(client: &Client, drop: DropFiles) -> io::Result<()> {
     if let Some(desktop_hwnd) = desktop_at(point) {
         if let Ok(desktop_path) = super::win32::shell::desktop_folder() {
             if let Some(pidl) = super::win32::shell::OwnedPidl::from_path(&desktop_path) {
-                let res =
-                    com::drop_on_shell_folder(pidl.as_raw(), desktop_hwnd, &data, point);
+                let res = com::drop_on_desktop(pidl.as_raw(), desktop_hwnd, &data, point);
                 log_drag(&format!(
-                    "desktop virtual drop {item_count} entry(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class} ok={}",
+                    "desktop virtual drop {item_count} entry(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class} explorer_view={:?}",
                     point.x,
                     point.y,
                     screen_w,
                     screen_h,
-                    res.is_ok()
+                    res
                 ));
                 if res.is_ok() {
                     std::mem::drop(data);

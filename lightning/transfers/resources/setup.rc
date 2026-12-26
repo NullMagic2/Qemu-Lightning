@@ -3,8 +3,8 @@
 1 RT_MANIFEST "setup.manifest"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     0,3,0,60
-PRODUCTVERSION  0,3,0,60
+FILEVERSION     0,3,0,61
+PRODUCTVERSION  0,3,0,61
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 FILEFLAGS       0
 FILEOS          VOS_NT_WINDOWS32
@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Qemu-Lightning Contributors"
             VALUE "FileDescription",  "Qemu-Lightning Guest Tools Setup"
-            VALUE "FileVersion",      "0.3.0.60"
+            VALUE "FileVersion",      "0.3.0.61"
             VALUE "InternalName",     "QemuGuestSetup"
             VALUE "LegalCopyright",   "Qemu-Lightning Contributors"
             VALUE "OriginalFilename", "QemuGuestSetup.exe"
             VALUE "ProductName",      "Qemu-Lightning Guest Tools"
-            VALUE "ProductVersion",   "0.3.0.60"
+            VALUE "ProductVersion",   "0.3.0.61"
         END
     END
     BLOCK "VarFileInfo"

@@ -14,7 +14,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const VERSION: &str = "0.3.0.60";
+const VERSION: &str = "0.3.0.61";
 use super::packages::{self, owned_directory, FILES, MARKER};
 #[cfg(not(test))]
 const GRAPHICS_SETUP: &str = "QemuGraphicsSetup.exe";
