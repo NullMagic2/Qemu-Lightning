@@ -385,6 +385,9 @@ impl App {
     }
 
     fn tick(&self) -> bool {
+        if let Some(shell) = self.0.shell.borrow().as_ref() {
+            report(shell.tick(self));
+        }
         if self.0.volume.get().is_some_and(|(_, _, at)| at.elapsed().as_millis() >= 280) {
             self.flush_volume();
         }

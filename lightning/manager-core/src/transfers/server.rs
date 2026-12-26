@@ -313,6 +313,7 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
             wire::CLIPBOARD_SYNC_FORMATS => {
                 ctx.clipboard.serve_formats(&mut stream, decoder, false)?
             }
+            wire::CLIPBOARD_GET_BATCH => ctx.clipboard.serve_batch(&mut stream)?,
             wire::CLIPBOARD_GET_FILE => ctx.clipboard.serve_get_file(&mut stream)?,
             wire::CLIPBOARD_SYNC | wire::CLIPBOARD_SYNC_WITH_CLEAR => ctx
                 .clipboard

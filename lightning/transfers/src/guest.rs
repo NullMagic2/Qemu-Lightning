@@ -10,6 +10,8 @@ mod apps_guest;
 #[cfg(windows)]
 use lightning_protocol::apps_wire;
 mod bulk_cli;
+#[cfg(any(windows, test))]
+mod download;
 #[cfg(windows)]
 mod capture_worker;
 #[cfg(windows)]
@@ -256,7 +258,39 @@ mod window {
     struct State {
         clipboard: super::clipboard_guest::Sync,
         drag: super::ole_drag::Desktop,
+        progress: Option<(w32::OwnedWindow, String)>,
         sharing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    // Use a native, non-activating status line. It never owns the clipboard
+    // or intercepts clicks intended for Explorer.
+    fn show_progress(slot: &mut Option<(w32::OwnedWindow, String)>) {
+        let Some(caption) = lightning_protocol::progress::current() else {
+            *slot = None;
+            return;
+        };
+        if let Some((window, previous)) = slot {
+            if *previous != caption {
+                w32::set_window_text(window.hwnd(), &caption);
+                *previous = caption;
+            }
+            return;
+        }
+        const SS_CENTER: u32 = 1;
+        const SS_CENTERIMAGE: u32 = 0x200;
+        const WS_EX_TRANSPARENT: u32 = 0x20;
+        let width = 230;
+        let x = (w32::system_metrics(w32::SM_CXSCREEN) - width - 16).max(0);
+        if let Ok(window) = w32::OwnedWindow::create_popup(
+            w32::WS_EX_NOACTIVATE | w32::WS_EX_TOOLWINDOW | w32::WS_EX_TOPMOST
+                | w32::WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            "STATIC", &caption, w32::WS_POPUP | SS_CENTER | SS_CENTERIMAGE,
+            x, 16, width, 34,
+        ) {
+            w32::set_layered_alpha(window.hwnd(), 235);
+            w32::show_window(window.hwnd(), w32::SW_SHOWNOACTIVATE);
+            *slot = Some((window, caption));
+        }
     }
 
     impl w32::WindowHandler for State {
@@ -266,6 +300,7 @@ mod window {
 
         fn on_timer(&mut self, _timer_id: usize) {
             self.drag.tick();
+            show_progress(&mut self.progress);
         }
 
         fn on_custom_message(
@@ -324,6 +359,7 @@ mod window {
         let state = Box::new(State {
             clipboard: super::clipboard_guest::Sync::start(client.clone(), hwnd),
             drag,
+            progress: None,
             sharing,
         });
         w32::attach_handler(hwnd, state);

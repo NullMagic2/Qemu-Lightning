@@ -63,7 +63,8 @@ fn clipboard_broker_serves_host_files_without_qemu() {
 
     let mut resp = Cursor::new(duplex.1);
     wire::check_status(&mut resp).unwrap();
-    let bundle = wire::ClipboardBundleReply::read(&mut resp).unwrap().bundle.unwrap();
+    let reply = wire::ClipboardBundleReply::read(&mut resp).unwrap();
+    let bundle = reply.bundle.unwrap();
     assert!(bundle.text.is_none() && bundle.files.len() == 1);
     assert_eq!(bundle.files[0].relative_path, "photo.txt");
 
@@ -77,6 +78,18 @@ fn clipboard_broker_serves_host_files_without_qemu() {
     let mut content = Vec::new();
     wire::receive_file(&mut get_resp, &mut content, size).unwrap();
     assert_eq!(content, b"copied host file");
+
+    let mut request = Vec::new();
+    reply.version.write(&mut request).unwrap();
+    wire::text_write(&mut request, &bundle.files[0].id).unwrap();
+    let mut stream = Duplex(Cursor::new(request.clone()), Vec::new());
+    broker.serve_batch(&mut stream).unwrap();
+    let mut response = stream.1.as_slice();
+    wire::check_status(&mut response).unwrap();
+    assert_eq!(wire::u64_read(&mut response).unwrap(), content.len() as u64);
+    assert_eq!(response.strip_suffix(&[wire::SUCCESS]).unwrap(), content);
+    fs::write(root.path().join("photo.txt"), "changed").unwrap();
+    assert!(broker.serve_batch(&mut Duplex(Cursor::new(request), Vec::new())).is_err());
 }
 
 #[test]
@@ -326,4 +339,27 @@ fn bidirectional_folder_drag_and_drop_preserves_nested_trees_and_empty_dirs() {
         wire::check_status(&mut ack).unwrap();
     }
     assert_eq!(bridge.status().unwrap().2, 0);
+}
+
+#[test]
+#[ignore = "Requires an isolated Wine prefix and QL_WINDOWS_TEST pointing to QemuTransfers-test.exe"]
+fn windows_folder_batch() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("selection");
+    fs::create_dir_all(folder.join("empty")).unwrap();
+    for n in 0..1024u32 {
+        fs::write(folder.join(n.to_string()), n.to_le_bytes()).unwrap();
+    }
+    fs::write(folder.join("large"), vec![42;32*1024*1024]).unwrap();
+    let clipboard = Arc::new(InMemoryClipboard::with_epoch(TEST_EPOCH));
+    clipboard.set_host_content(ClipboardContent { files: vec![folder], ..Default::default() });
+    let bridge = Bridge::open_with_backends(root.path().join("bridge"), Arc::new(NullPhotoDecoder), clipboard).unwrap();
+    bridge.set_clipboard_enabled(true);
+    fs::write(root.path().join("fixture.conf"),format!("127.0.0.1:{}\n{}\n",bridge.port(),bridge.token())).unwrap();
+    let result = std::process::Command::new("wine")
+        .arg(std::env::var_os("QL_WINDOWS_TEST").unwrap())
+        .args(["--ignored","--exact","download::tests::receive_fixture","--nocapture"])
+        .current_dir(root.path()).status().unwrap();
+    assert!(result.success());
+    assert_eq!(fs::read_dir(root.path().join("guest/Clipboard")).unwrap().count(),1);
 }

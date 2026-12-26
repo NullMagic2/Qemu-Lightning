@@ -46,6 +46,8 @@ pub const CLIPBOARD_GET_FILE: u8 = 16;
 pub const CLIPBOARD_PUT_FILES: u8 = 17;
 pub const DRAG_EXPORT_TREE: u8 = 18;
 pub const GET_TREE: u8 = 19;
+/// Server acknowledges support before the client sends its manifest identity.
+pub const CLIPBOARD_GET_BATCH: u8 = 20;
 pub const MAX_CLIPBOARD_HTML_BYTES: usize = 1024 * 1024;
 
 pub fn fail(message: &str) -> io::Error {

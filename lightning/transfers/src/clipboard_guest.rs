@@ -13,7 +13,6 @@ use super::{
     wire, Client,
 };
 use std::{
-    fs::{self, File},
     io,
     path::PathBuf,
     sync::{
@@ -21,8 +20,11 @@ use std::{
         mpsc, Arc, Mutex,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
+
+#[cfg(test)]
+use std::fs;
 
 const POLL_READY: Duration = Duration::from_millis(500);
 const POLL_DISABLED: Duration = Duration::from_secs(2);
@@ -481,67 +483,6 @@ fn snapshot_with_files(
     Ok((observed, valid.then_some(bundle), raw.drop_paths))
 }
 
-fn stage_clipboard_files(
-    client: &Client,
-    entries: &[wire::ClipboardFile],
-) -> io::Result<Vec<PathBuf>> {
-    if entries.is_empty() {
-        return Ok(Vec::new());
-    }
-    let root = client.downloads.join("Clipboard");
-    fs::create_dir_all(&root)?;
-    wire::prune_batches(&root, 2);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let batch = root.join(format!("{stamp}"));
-    fs::create_dir_all(&batch)?;
-    let mut top_names: Vec<String> = Vec::new();
-    let mut top_paths: Vec<PathBuf> = Vec::new();
-    let result = (|| -> io::Result<Vec<PathBuf>> {
-        for entry in entries {
-            wire::relative_path(&entry.relative_path)?;
-            let mut target = batch.clone();
-            let mut first_segment: Option<&str> = None;
-            for segment in entry.relative_path.split('/') {
-                if first_segment.is_none() {
-                    first_segment = Some(segment);
-                }
-                target.push(segment);
-            }
-            if let Some(root_name) = first_segment {
-                if !top_names.iter().any(|n| n.eq_ignore_ascii_case(root_name)) {
-                    top_names.push(root_name.to_owned());
-                    top_paths.push(batch.join(root_name));
-                }
-            }
-            if entry.is_dir {
-                fs::create_dir_all(&target)?;
-            } else {
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut stream = client.connect(wire::CLIPBOARD_GET_FILE)?;
-                wire::text_write(&mut stream, &entry.id)?;
-                wire::check_status(&mut stream)?;
-                let declared = wire::u64_read(&mut stream)?;
-                if declared > wire::MAX_CLIPBOARD_TOTAL_BYTES {
-                    return Err(wire::fail("Clipboard file exceeds size limit"));
-                }
-                let mut file = File::create(&target)?;
-                wire::receive_file(&mut stream, &mut file, declared)?;
-                file.sync_all()?;
-            }
-        }
-        Ok(top_paths)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&batch);
-    }
-    result
-}
-
 fn prepare(
     formats: &Formats,
     mut bundle: wire::ClipboardBundle,
@@ -640,6 +581,7 @@ struct Worker {
     acknowledged: Arc<AtomicU32>,
     operation: u8,
     rich_confirmed: bool,
+    attempts: super::download::Attempts,
 }
 
 impl Worker {
@@ -732,8 +674,21 @@ impl Worker {
             if clipboard::sequence_number() == observed {
                 // Download any copied host files/directories and prepare all
                 // clipboard representations before replacing the clipboard.
-                let Ok(staged_files) = stage_clipboard_files(&self.client, &incoming.files) else {
-                    return POLL_DISABLED;
+                // A busy Explorer clipboard, missing source or a full drive must not
+                // redownload the same folder indefinitely.
+                if !incoming.files.is_empty() && !self.attempts.allow(&reply.version) {
+                    self.version = reply.version;
+                    return POLL_READY;
+                }
+                let staged_files = match super::download::stage(
+                    &self.client, &reply.version, &incoming.files,
+                    || clipboard::sequence_number() == observed,
+                ) {
+                    Ok(files) => files,
+                    Err(error) => {
+                        super::ole_drag::log_drag(&format!("clipboard download: {error}"));
+                        return POLL_DISABLED;
+                    }
                 };
                 if clipboard::sequence_number() != observed {
                     self.version = reply.version;
@@ -790,6 +745,7 @@ impl Sync {
                 acknowledged: worker_acknowledged,
                 operation: wire::CLIPBOARD_SYNC_FILES,
                 rich_confirmed: false,
+                attempts: Default::default(),
             };
             while state.bridge.is_open() {
                 thread::park_timeout(state.poll());

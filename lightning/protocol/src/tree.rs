@@ -3,7 +3,7 @@
 //! Created: 2026-12-24
 //! Architecture: Rejects symlinks, reparse points, offline placeholders, reserved Windows names,
 //! duplicate roots/paths, and oversized trees on both host and Windows guest.
-use crate::wire::{self, clipboard_part, fail, filename, receive_file, u64_read, u64_write};
+use crate::wire::{self, clipboard_part, fail, filename, u64_read, u64_write};
 use std::{
     collections::HashSet,
     fs::{self, File, Metadata, OpenOptions},
@@ -218,6 +218,9 @@ pub fn write_collected_tree(
         return Err(fail("Empty tree transfer"));
     }
     u64_write(writer, entries.len() as u64)?;
+    let progress = crate::progress::CopyProgress::start(
+        Some(entries.iter().map(|e| e.size).sum()), entries.len(),
+    );
     let mut sent_bytes = 0u64;
     for entry in entries {
         relative_path(&entry.relative_path)?;
@@ -226,6 +229,7 @@ pub fn write_collected_tree(
                 writer.write_all(&[1u8])?;
                 u64_write(writer, entry.relative_path.len() as u64)?;
                 writer.write_all(entry.relative_path.as_bytes())?;
+                progress.finish_item();
             }
             Some(path) => {
                 let mut file = open_safe_local_file(path)?;
@@ -240,7 +244,7 @@ pub fn write_collected_tree(
                 u64_write(writer, entry.relative_path.len() as u64)?;
                 writer.write_all(entry.relative_path.as_bytes())?;
                 u64_write(writer, size)?;
-                receive_file(&mut file, writer, size)?;
+                progress.copy(&mut file, writer, size)?;
             }
         }
     }
@@ -283,6 +287,9 @@ pub fn copy_collected_tree(
     }
     let mut top_names = Vec::new();
     let mut seen_paths = HashSet::with_capacity(entries.len());
+    let progress = crate::progress::CopyProgress::start(
+        Some(entries.iter().map(|e| e.size).sum()), entries.len(),
+    );
     let mut copied_bytes = 0u64;
     for entry in entries {
         let target = resolve_tree_target(
@@ -292,7 +299,10 @@ pub fn copy_collected_tree(
             &mut seen_paths,
         )?;
         match &entry.source {
-            None => fs::create_dir_all(&target)?,
+            None => {
+                fs::create_dir_all(&target)?;
+                progress.finish_item();
+            }
             Some(path) => {
                 let mut source = open_safe_local_file(path)?;
                 let size = source.metadata()?.len();
@@ -309,8 +319,8 @@ pub fn copy_collected_tree(
                     .write(true)
                     .create_new(true)
                     .open(&target)?;
-                receive_file(&mut source, &mut out, size)?;
-                out.sync_all()?;
+                progress.copy(&mut source, &mut out, size)?;
+                out.flush()?;
             }
         }
     }
@@ -329,6 +339,7 @@ pub fn read_tree(
         return Err(fail("Tree entry count exceeds limit"));
     }
     let mut top_names = Vec::new();
+    let progress = crate::progress::CopyProgress::start(None, count as usize);
     let mut seen_paths = HashSet::with_capacity(count as usize);
     let mut total_bytes = 0u64;
     for _ in 0..count {
@@ -344,6 +355,7 @@ pub fn read_tree(
         let target = resolve_tree_target(destination, &rel, &mut top_names, &mut seen_paths)?;
         if is_dir {
             fs::create_dir_all(&target)?;
+            progress.finish_item();
         } else {
             let size = u64_read(reader)?;
             total_bytes = total_bytes
@@ -360,8 +372,8 @@ pub fn read_tree(
                 .write(true)
                 .create_new(true)
                 .open(&target)?;
-            receive_file(reader, &mut file, size)?;
-            file.sync_all()?;
+            progress.copy(reader, &mut file, size)?;
+            file.flush()?;
         }
     }
     Ok(top_names)
