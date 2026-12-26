@@ -225,7 +225,8 @@ fn page_key(app: &App, state: &State, tab: Tab) -> String {
         ),
         Tab::Usb => format!("{tab:?}{machine:?}{:?}", state.usb),
         Tab::Snapshots => format!("{tab:?}{machine:?}{:?}", state.snapshots),
-        Tab::Applications => format!("{tab:?}{machine:?}{}", app.seamless().signature()),
+        Tab::Applications => format!("{tab:?}{machine:?}{:?}{}",
+            state.current().map(|view| view.owned), app.seamless().signature()),
         _ => format!(
             "{tab:?}{machine:?}{}{:?}",
             state.remote,

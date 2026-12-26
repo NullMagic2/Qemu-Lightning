@@ -284,6 +284,17 @@ impl Runtime {
     }
 
     pub fn launch(&self, machine: &Machine, machine_dir: &Path) -> Result<()> {
+        self.launch_with_guard(machine, machine_dir, ())
+    }
+
+    // The reaper owns per-boot resources. Release them even when the guest
+    // shuts itself down and this manager never requests another refresh.
+    pub(crate) fn launch_with_guard(
+        &self,
+        machine: &Machine,
+        machine_dir: &Path,
+        guard: impl Send + 'static,
+    ) -> Result<()> {
         self.stopped(machine)?;
         machine.validate()?;
         fs::create_dir_all(machine_dir)?;
@@ -455,6 +466,7 @@ impl Runtime {
                     let _ = tpm.kill();
                     let _ = tpm.wait();
                 }
+                drop(guard);
             });
             let mut reapers = self.reapers.lock().expect("VM reaper lock");
             // Repeated start/stop cycles should not retain finished thread handles.

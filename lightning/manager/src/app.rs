@@ -531,6 +531,12 @@ impl App {
     }
 
     fn machines(&self, views: Vec<View>) {
+        if let Some(id) = self.0.seamless.machine() {
+            if !views.iter().any(|v| v.machine.id == id && v.owned
+                && v.machine.file_transfers && Power::of(v) != Power::Off) {
+                self.0.seamless.close();
+            }
+        }
         let unchanged = self.read(|state| {
             state.views.len() == views.len()
                 && state.views.iter().zip(&views).all(|(old, new)| {

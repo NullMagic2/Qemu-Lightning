@@ -104,6 +104,16 @@
     "Όνομα, υλικολογισμικό και ρυθμίσεις επεξεργαστή.",
     "Nombre, firmware y configuración de CPU."
   ],
+  "This VM is starting or running in another window. Wait for it to stop and try again.": [
+    "Esta máquina virtual está iniciando ou em execução em outra janela. Aguarde o desligamento e tente novamente.",
+    "Αυτή η εικονική μηχανή ξεκινά ή εκτελείται σε άλλο παράθυρο. Περιμένετε να σταματήσει και δοκιμάστε ξανά.",
+    "Esta máquina virtual se está iniciando o se está ejecutando en otra ventana. Espera a que se detenga e inténtalo de nuevo."
+  ],
+  "The Guest Tools port is busy. Close idle Qemu Lightning windows from older versions and try again.": [
+    "A porta das ferramentas do convidado está ocupada. Feche as janelas ociosas de versões anteriores do Qemu Lightning e tente novamente.",
+    "Η θύρα των εργαλείων επισκέπτη είναι απασχολημένη. Κλείστε τα αδρανή παράθυρα παλαιότερων εκδόσεων του Qemu Lightning και δοκιμάστε ξανά.",
+    "El puerto de las herramientas del invitado está ocupado. Cierra las ventanas inactivas de versiones anteriores de Qemu Lightning e inténtalo de nuevo."
+  ],
   "Guest tools are managed by the Qemu-Lightning window that started this VM.": [
     "Use a janela do Qemu-Lightning que iniciou esta máquina virtual para gerenciar as ferramentas do convidado.",
     "Η διαχείριση των εργαλείων επισκέπτη γίνεται από το παράθυρο του Qemu-Lightning που εκκίνησε την εικονική μηχανή.",

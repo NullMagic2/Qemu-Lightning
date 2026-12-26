@@ -36,6 +36,9 @@ pub fn fill(app: &App, page: &WidgetBox) -> UiResult {
             "Applications are available for machines on this computer.",
         );
     }
+    if !view.owned {
+        return note(page, "Guest tools are managed by the Qemu-Lightning window that started this VM.");
+    }
     if !view.machine.file_transfers {
         note(
             page,

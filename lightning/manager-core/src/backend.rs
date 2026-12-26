@@ -6,7 +6,7 @@ use crate::{
     model::*,
     runtime::Runtime,
     storage::{self, Store},
-    transfers::{Bridge, NullPhotoDecoder, PhotoDecoder},
+    transfers::{inbox::Inbox, Bridge, NullPhotoDecoder, PhotoDecoder},
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -30,7 +30,7 @@ pub struct Backend {
     pub host_clipboard: Option<Arc<dyn crate::clipboard::HostClipboard>>,
     pub store: Store,
     pub runtime: Runtime,
-    bridges: std::collections::HashMap<Uuid, Bridge>,
+    bridges: std::collections::HashMap<Uuid, Weak<Bridge>>,
 }
 
 impl Backend {
@@ -64,36 +64,60 @@ impl Backend {
         self.runtime.binaries.join("bin/qemu-img")
     }
 
-    fn try_bridge(&mut self, machine: &Machine) -> Result<Option<&Bridge>> {
-        if !self.bridges.contains_key(&machine.id) {
-            let root = self.directory(machine).join("transfers");
-            let opened = match &self.host_clipboard {
-                Some(clipboard) => {
-                    Bridge::open_with_backends(root, self.photo_decoder.clone(), clipboard.clone())
+    // Serialize the stopped check, media preparation and launch for this VM
+    // only. A second window must not rewrite the CD or unlink active sockets.
+    fn reserve_vm(&self, machine: &Machine) -> Result<fs::File> {
+        let directory = self.directory(machine);
+        fs::create_dir_all(&directory)?;
+        let file = fs::File::options().read(true).write(true).create(true)
+            .truncate(false).open(directory.join("session.lock"))?;
+        // QEMU may already have exited while its reaper is still closing
+        // helper sockets. Allow a brief handoff without ever stealing a lock.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    ensure!(
+                        Instant::now() < deadline && !self.runtime.alive(machine)?,
+                        "This VM is starting or running in another window. Wait for it to stop and try again."
+                    );
+                    thread::sleep(STOP_POLL);
                 }
-                None => Bridge::open_with_decoder(root, self.photo_decoder.clone()),
-            };
-            let bridge = match opened {
-                Ok(bridge) => bridge,
-                Err(error) if is_addr_in_use(&error) => return Ok(None),
-                Err(error) => return Err(error),
-            };
-            self.drag_registry
-                .lock()
-                .map_err(|_| anyhow::anyhow!("Drag registry unavailable"))?
-                .insert(machine.id, std::sync::Arc::downgrade(&bridge.drag));
-            self.bridges.insert(machine.id, bridge);
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
         }
-        let bridge = self.bridges.get(&machine.id).unwrap();
-        *bridge.drag.console.lock().unwrap() =
-            (machine.file_transfers && self.runtime.accelerated_display())
-                .then(|| self.runtime.socket(machine, "qmp"));
-        bridge.set_clipboard_enabled(machine.clipboard_sharing && machine.file_transfers);
-        Ok(Some(bridge))
     }
 
-    fn bridge(&mut self, machine: &Machine) -> Result<&Bridge> {
-        self.try_bridge(machine)?.context(
+    // Only Start creates a live bridge. Observers, including application
+    // polling and console connections, cannot take a stopped VM's port.
+    fn start_bridge(&mut self, machine: &Machine) -> Result<Arc<Bridge>> {
+        let root = self.directory(machine).join("transfers");
+        let opened = match &self.host_clipboard {
+            Some(clipboard) => Bridge::open_with_backends(root, self.photo_decoder.clone(), clipboard.clone()),
+            None => Bridge::open_with_decoder(root, self.photo_decoder.clone()),
+        };
+        let bridge = match opened {
+            Ok(bridge) => Arc::new(bridge),
+            Err(error) if is_addr_in_use(&error) => {
+                bail!("The Guest Tools port is busy. Close idle Qemu Lightning windows from older versions and try again.")
+            }
+            Err(error) => return Err(error),
+        };
+        self.drag_registry
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Drag registry unavailable"))?
+            .insert(machine.id, Arc::downgrade(&bridge.drag));
+        *bridge.drag.console.lock().unwrap() = self.runtime.accelerated_display()
+            .then(|| self.runtime.socket(machine, "qmp"));
+        bridge.set_clipboard_enabled(machine.clipboard_sharing);
+        self.bridges.insert(machine.id, Arc::downgrade(&bridge));
+        Ok(bridge)
+    }
+
+    fn bridge(&self, machine: &Machine) -> Result<Arc<Bridge>> {
+        ensure!(self.runtime.alive(machine)?, "Start Windows and install guest tools first.");
+        self.bridges.get(&machine.id).and_then(Weak::upgrade).context(
             "Guest tools are managed by the Qemu-Lightning window that started this VM.",
         )
     }
@@ -122,14 +146,17 @@ impl Backend {
         Ok(label)
     }
 
-    fn prepare_transfer_cd(&mut self, machine: &Machine, force: bool) -> Result<()> {
+    fn prepare_transfer_cd(&self, machine: &Machine, live: Option<&Bridge>, force: bool) -> Result<()> {
         ensure!(
             matches!(machine.network, Network::Nat { .. }),
             "Guest tools require shared NAT networking."
         );
         let tools = self.runtime.binaries.join("share/qemu-lightning");
         let root = self.directory(machine).join("transfers");
-        let config = self.bridge(machine)?.configuration();
+        let config = match live {
+            Some(bridge) => bridge.configuration(),
+            None => Bridge::setup_configuration(&root)?,
+        };
         crate::transfer_cd::prepare(&tools, &root, config, force)
     }
 
@@ -234,7 +261,7 @@ impl Backend {
                 let mut machine = self.machine(id)?;
                 machine.clipboard_sharing = enabled;
                 self.store.save(machine.clone())?;
-                if let Some(bridge) = self.bridges.get(&machine.id) {
+                if let Some(bridge) = self.bridges.get(&machine.id).and_then(Weak::upgrade) {
                     bridge
                         .set_clipboard_enabled(machine.clipboard_sharing && machine.file_transfers);
                 }
@@ -317,7 +344,9 @@ impl Backend {
             Request::SetupTransfers(id) => {
                 let mut machine = self.machine(id)?;
                 let running = self.runtime.alive(&machine)?;
-                self.prepare_transfer_cd(&machine, true)?;
+                let _reservation = if running { None } else { Some(self.reserve_vm(&machine)?) };
+                let bridge = if running { Some(self.bridge(&machine)?) } else { None };
+                self.prepare_transfer_cd(&machine, bridge.as_deref(), true)?;
                 if running {
                     let iso = self.directory(&machine).join("transfers/helper.iso");
                     self.runtime
@@ -341,11 +370,16 @@ impl Backend {
             }
             Request::Transfers(id) => {
                 let machine = self.machine(id)?;
-                let bridge = if machine.file_transfers { self.try_bridge(&machine)? } else { None };
-                let managed_elsewhere = machine.file_transfers && bridge.is_none();
+                let running = machine.file_transfers && self.runtime.alive(&machine)?;
+                let bridge = self.bridges.get(&id).and_then(Weak::upgrade);
+                let managed_elsewhere = running && bridge.is_none();
                 let (connected, received, queued) = match bridge {
-                    Some(bridge) => bridge.status()?,
-                    None => (false, Vec::new(), 0),
+                    Some(bridge) if running => bridge.status()?,
+                    _ if machine.file_transfers && !running => {
+                        let inbox = Inbox::queue_only(self.directory(&machine).join("transfers"))?;
+                        (false, inbox.list_received()?, inbox.pending_count()?)
+                    }
+                    _ => (false, Vec::new(), 0),
                 };
                 Ok(Reply::Transfers {
                     id,
@@ -372,11 +406,16 @@ impl Backend {
             Request::SendFiles { id, paths } => {
                 let machine = self.machine(id)?;
                 ensure!(machine.file_transfers, "Set up guest file transfers first.");
-                let bridge = self.bridge(&machine)?;
+                // Offline queueing needs only the on-disk inbox. Keep the
+                // existing owner check for deliveries to a live guest.
+                if self.runtime.alive(&machine)? {
+                    self.bridge(&machine)?;
+                }
+                let inbox = Inbox::queue_only(self.directory(&machine).join("transfers"))?;
                 let mut sent = 0;
 
                 for path in paths {
-                    if let Err(error) = bridge.queue(&path) {
+                    if let Err(error) = inbox.queue_file(&path) {
                         anyhow::bail!(
                             "{sent} files queued; stopped at {}: {error:#}",
                             path.display()
@@ -481,13 +520,7 @@ impl Backend {
                     self.runtime.stopped(&old)?;
                 }
                 machine.validate()?;
-                let release = machine.guest_tools_disabled || !matches!(machine.network, Network::Nat { .. });
-                let id = machine.id;
                 self.store.save(machine)?;
-                if release {
-                    self.bridges.remove(&id);
-                    if let Ok(mut registry) = self.drag_registry.lock() { registry.remove(&id); }
-                }
                 Ok(Reply::Done(
                     "Settings saved. They apply at the next start.".into(),
                 ))
@@ -536,13 +569,16 @@ impl Backend {
                 let mut machine = self.machine(id)?;
 
                 if matches!(action, Action::Start) {
+                    let reservation = self.reserve_vm(&machine)?;
                     self.runtime.stopped(&machine)?;
+                    let mut bridge = None;
                     // Bundle the tools on a private, per-VM CD for NAT guests.
                     // Explicitly enabled guests must never fall back to an old helper.iso
                     // when the current installation is missing either Windows binary.
                     let available = self.runtime.binaries.join("share/qemu-lightning/QemuGuestSetup.exe").is_file();
                     if machine.attach_guest_tools(available) {
-                        self.prepare_transfer_cd(&machine, false)?;
+                        bridge = Some(self.start_bridge(&machine)?);
+                        self.prepare_transfer_cd(&machine, bridge.as_deref(), false)?;
                         if !machine.file_transfers {
                             machine.file_transfers = true;
                             self.store.save(machine.clone())?;
@@ -555,10 +591,9 @@ impl Backend {
                     if !machine.guest_packages.is_empty() {
                         self.prepare_guest_packages(&machine, &machine.guest_packages)?;
                     }
-                    if machine.file_transfers {
-                        self.bridge(&machine)?;
-                    }
-                    self.runtime.launch(&machine, &self.directory(&machine))?;
+                    // Tuple fields drop in order: release the listener before
+                    // permitting a subsequent start in another manager.
+                    self.runtime.launch_with_guard(&machine, &self.directory(&machine), (bridge, reservation))?;
                 } else {
                     let command = match action {
                         Action::Pause => "stop",
@@ -688,9 +723,6 @@ impl Backend {
                     self.runtime.alive(&machine)?,
                     "Start the VM to open its console."
                 );
-                if machine.file_transfers {
-                    let _ = self.try_bridge(&machine)?;
-                }
                 if self.runtime.has_accelerated_console(&machine)? {
                     Ok(Reply::AcceleratedConsole(
                         self.runtime.viewer_socket(&machine),
@@ -1143,7 +1175,57 @@ mod hyperv_tests {
     }
 
     #[test]
-    fn multiple_backend_sessions_share_library_and_tolerate_busy_transfer_bridge() {
+    fn transfer_session_reservation_is_per_vm_and_released_after_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = Backend::new(dir.path(), dir.path().into()).unwrap();
+        let mut second = Backend::new(dir.path(), dir.path().into()).unwrap();
+        let machine = Machine::new("One".into());
+        let other = Machine::new("Two".into());
+        let lock = first.reserve_vm(&machine).unwrap();
+        let independent = second.reserve_vm(&other).unwrap();
+        drop(independent);
+        let released = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(lock);
+        });
+        let next = second.reserve_vm(&machine).unwrap();
+        released.join().unwrap();
+        drop(next);
+        let mut offline = machine.clone();
+        offline.firmware = Firmware::Bios;
+        offline.network = Network::None;
+        offline.tpm = false;
+        first.store.save(offline).unwrap();
+        for backend in [&mut first, &mut second] {
+            let error = backend.handle(Request::Action {
+                id: machine.id, action: Action::Start,
+            }).err().expect("no emulator in temporary directory");
+            assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::NotFound);
+        }
+    }
+
+    #[test]
+    fn transfer_bridge_returns_to_another_window_after_failed_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = Backend::new(dir.path(), dir.path().into()).unwrap();
+        let mut second = Backend::new(dir.path(), dir.path().into()).unwrap();
+        let mut vm = Machine::new("Missing tools".into());
+        vm.network = Network::Nat { forwards: vec![] };
+        vm.file_transfers = true;
+        first.store.save(vm.clone()).unwrap();
+        let bridge = first.start_bridge(&vm).unwrap();
+        let config = bridge.configuration();
+        assert!(second.start_bridge(&vm).is_err());
+        drop(bridge);
+        let error = first.handle(Request::Action {
+            id: vm.id, action: Action::Start,
+        }).err().unwrap();
+        assert!(error.to_string().contains("Build the Windows transfer helper"), "{error}");
+        assert_eq!(second.start_bridge(&vm).unwrap().configuration(), config);
+    }
+
+    #[test]
+    fn multiple_backend_sessions_share_library_without_claiming_offline_transfers() {
         let dir = tempfile::tempdir().unwrap();
         let mut first = Backend::new(dir.path(), dir.path().to_path_buf()).unwrap();
         let mut second = Backend::new(dir.path(), dir.path().to_path_buf()).unwrap();
@@ -1161,17 +1243,25 @@ mod hyperv_tests {
         assert_eq!(views[0].machine.id, id);
         assert!(!views[0].owned);
 
-        // First session binds the per-VM transfer TCP bridge; second session tolerates AddrInUse.
-        assert!(first.try_bridge(&machine).unwrap().is_some());
-        assert!(second.try_bridge(&machine).unwrap().is_none());
+        // A stopped guest has no owner. Status, queueing, and a delayed
+        // application poll from the previous run must never open a port.
+        let path = dir.path().join("queued.txt");
+        fs::write(&path, b"offline").unwrap();
+        first.handle(Request::SendFiles { id, paths: vec![path] }).unwrap();
+        assert!(first.handle(Request::Applications {
+            id, change: None, inputs: Vec::new(),
+        }).is_err());
         assert!(matches!(
             second.handle(Request::Transfers(id)).unwrap(),
             Reply::Transfers {
-                managed_elsewhere: true,
+                managed_elsewhere: false,
                 connected: false,
+                queued: 1,
                 ..
             }
         ));
+        assert!(!first.directory(&machine).join("transfers/connection.json").exists());
+        assert!(first.bridges.is_empty() && second.bridges.is_empty());
         assert!(matches!(
             second
                 .handle(Request::CloseWorkspace { force: true })

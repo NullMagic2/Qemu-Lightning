@@ -22,10 +22,15 @@ pub struct Inbox {
 
 impl Inbox {
     pub fn open(root: PathBuf) -> Result<Self> {
+        let inbox = Self::queue_only(root)?;
+        fs::create_dir_all(inbox.clipboard_dir())?;
+        wire::prune_batches(&inbox.clipboard_dir(), 2);
+        Ok(inbox)
+    }
+
+    pub(crate) fn queue_only(root: PathBuf) -> Result<Self> {
         fs::create_dir_all(root.join("pending"))?;
         fs::create_dir_all(root.join("received"))?;
-        fs::create_dir_all(root.join("clipboard"))?;
-        wire::prune_batches(&root.join("clipboard"), 2);
         Ok(Self { root })
     }
 

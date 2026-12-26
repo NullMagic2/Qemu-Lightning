@@ -54,6 +54,36 @@ struct Credentials {
     token: String,
 }
 
+impl Credentials {
+    fn load(root: &Path) -> Result<Option<Self>> {
+        let config = root.join("connection.json");
+        if !config.try_exists()? {
+            return Ok(None);
+        }
+        let saved: Self = serde_json::from_slice(&fs::read(config)?)?;
+        ensure!(
+            saved.port != 0 && wire::valid_token_id(&saved.token),
+            "Invalid saved transfer credentials"
+        );
+        Ok(Some(saved))
+    }
+
+    fn create(root: &Path, listener: &TcpListener) -> Result<Self> {
+        let credentials = Self {
+            port: listener.local_addr()?.port(),
+            token: uuid::Uuid::new_v4().simple().to_string(),
+        };
+        let mut file = tempfile::NamedTempFile::new_in(root)?;
+        serde_json::to_writer(&mut file, &credentials)?;
+        file.persist_noclobber(root.join("connection.json"))?;
+        Ok(credentials)
+    }
+
+    fn configuration(&self) -> String {
+        format!("10.0.2.2:{}\n{}\n", self.port, self.token)
+    }
+}
+
 struct ServerContext {
     inbox: Inbox,
     token: String,
@@ -74,6 +104,7 @@ pub struct Bridge {
     qmp: Arc<QmpPool>,
     credentials: Credentials,
     alive: Arc<AtomicBool>,
+    listener: Option<thread::JoinHandle<()>>,
     seen: Arc<AtomicU64>,
 }
 
@@ -81,11 +112,26 @@ impl Drop for Bridge {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
         self.drag.set_armed(false);
+        self.clipboard.set_enabled(false);
         self.qmp.reset();
+        // Return the port before another manager can start the same VM.
+        if let Some(listener) = self.listener.take() {
+            let _ = listener.join();
+        }
     }
 }
 
 impl Bridge {
+    /// Preparing installation media for a stopped VM must not start a server.
+    pub(crate) fn setup_configuration(root: &Path) -> Result<String> {
+        fs::create_dir_all(root)?;
+        let credentials = match Credentials::load(root)? {
+            Some(saved) => saved,
+            None => Credentials::create(root, &TcpListener::bind(("127.0.0.1", 0))?)?,
+        };
+        Ok(credentials.configuration())
+    }
+
     pub fn open(root: PathBuf) -> Result<Self> {
         Self::open_with_decoder(root, Arc::new(NullPhotoDecoder))
     }
@@ -101,24 +147,13 @@ impl Bridge {
         host_clipboard: Arc<dyn crate::clipboard::HostClipboard>,
     ) -> Result<Self> {
         let inbox = Inbox::open(root)?;
-        let config = inbox.root().join("connection.json");
-        let old: Option<Credentials> = if config.exists() {
-            Some(serde_json::from_slice(&fs::read(&config)?)?)
-        } else {
-            None
+        let old = Credentials::load(inbox.root())?;
+        let port = old.as_ref().map_or(0, |saved| saved.port);
+        let listener = TcpListener::bind(("127.0.0.1", port))?;
+        let credentials = match old {
+            Some(saved) => saved,
+            None => Credentials::create(inbox.root(), &listener)?,
         };
-        if let Some(c) = &old {
-            ensure!(
-                c.port != 0 && wire::valid_token_id(&c.token),
-                "Invalid saved transfer credentials"
-            );
-        }
-        let listener = TcpListener::bind(("127.0.0.1", old.as_ref().map(|c| c.port).unwrap_or(0)))?;
-        let credentials = old.unwrap_or(Credentials {
-            port: listener.local_addr()?.port(),
-            token: uuid::Uuid::new_v4().simple().to_string(),
-        });
-        fs::write(&config, serde_json::to_vec(&credentials)?)?;
         listener.set_nonblocking(true)?;
 
         let alive = Arc::new(AtomicBool::new(true));
@@ -141,7 +176,7 @@ impl Bridge {
             decoder,
         });
         let serving = alive.clone();
-        thread::spawn(move || accept_loop(listener, serving, count, context));
+        let listener = thread::spawn(move || accept_loop(listener, serving, count, context));
 
         Ok(Self {
             drag,
@@ -151,6 +186,7 @@ impl Bridge {
             qmp,
             credentials,
             alive,
+            listener: Some(listener),
             seen,
         })
     }
@@ -177,10 +213,7 @@ impl Bridge {
     }
 
     pub fn configuration(&self) -> String {
-        format!(
-            "10.0.2.2:{}\n{}\n",
-            self.credentials.port, self.credentials.token
-        )
+        self.credentials.configuration()
     }
 
     #[cfg(test)]
@@ -216,7 +249,7 @@ fn accept_loop(
         if ready <= 0 {
             continue;
         }
-        loop {
+        while serving.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((stream, _)) => {
                     if count.load(Ordering::Acquire) >= MAX_CONNECTIONS {

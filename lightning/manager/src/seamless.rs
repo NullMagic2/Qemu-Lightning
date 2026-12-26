@@ -119,6 +119,10 @@ impl Seamless {
         }
     }
 
+    pub fn machine(&self) -> Option<Uuid> {
+        self.0.id.get()
+    }
+
     pub fn next_request(&self) -> Option<Request> {
         self.0.id.get().map(|id| Request::Applications {
             id,
