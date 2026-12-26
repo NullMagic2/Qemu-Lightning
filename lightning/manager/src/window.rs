@@ -121,13 +121,14 @@ impl Shell {
         self.render_expanded(app, expanded)?;
         app.display().render(app, power, expanded)?;
 
-        if tab != Tab::Display {
-            self.render_page(app, tab)?;
-        }
         let [display, page] = &self.shown;
         app.display().set_visible(tab == Tab::Display);
         widgets::set_shown(display, tab == Tab::Display)?;
-        widgets::set_shown(page, tab != Tab::Display)
+        widgets::set_shown(page, tab != Tab::Display)?;
+        if tab != Tab::Display {
+            self.render_page(app, tab)?;
+        }
+        Ok(())
     }
 
     fn render_controls(&self, app: &App, power: Option<Power>, text: bool) -> UiResult {
@@ -166,12 +167,15 @@ impl Shell {
     fn render_page(&self, app: &App, tab: Tab) -> UiResult {
         let key = app.read(|state| page_key(app, state, tab));
 
-        if self.page_key.replace(key.clone()) == key {
+        if *self.page_key.borrow() == key {
             return Ok(());
         }
         widgets::clear(&self.page)?;
         pages::fill(app, &self.page, tab)?;
         OwnedWidget::new(self.page.clone()).show_all()?;
+        self.shown[1].queue_resize()?;
+        self.shown[1].queue_draw()?;
+        self.page_key.replace(key);
         Ok(())
     }
 }
@@ -214,6 +218,11 @@ fn page_key(app: &App, state: &State, tab: Tab) -> String {
         .current()
         .map(|view| format!("{:?}{}{}", view.machine, view.state, view.details));
     match tab {
+        Tab::Settings => format!(
+            "{tab:?}{machine:?}{:?}",
+            (state.remote, state.audio_open, state.advanced_audio_open,
+             crate::shortcut::current(), crate::shortcut::release())
+        ),
         Tab::Usb => format!("{tab:?}{machine:?}{:?}", state.usb),
         Tab::Snapshots => format!("{tab:?}{machine:?}{:?}", state.snapshots),
         Tab::Applications => format!("{tab:?}{machine:?}{}", app.seamless().signature()),

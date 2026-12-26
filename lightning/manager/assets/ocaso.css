@@ -134,8 +134,7 @@ window.ql.filled buttonbox.ql-off.expanded { border-radius: 0; }
 
 /* Inline audio preferences */
 .ql buttonbox.ql-audio-line { padding: 7px 0; border-bottom-width: 0; }
-.ql .ql-audio expander title { padding: 2px 0; color: @ql_ink; }
-.ql .ql-audio expander arrow { min-width: 14px; min-height: 14px; color: @ql_accent; }
+.ql button.ql-disclosure { padding: 6px 0; min-height: 22px; }
 .ql .ql-audio scale { padding: 4px 8px; }
 .ql .ql-audio scale trough { min-height: 6px; border-radius: 4px; background-color: alpha(@ql_dim, .24); }
 .ql .ql-audio scale highlight { min-height: 6px; border-radius: 4px; background-color: @ql_accent; }

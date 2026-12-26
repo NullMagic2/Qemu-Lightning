@@ -20,7 +20,7 @@ const MAX_WAITING: usize = BYTES_PER_SECOND / 4;
 /// The system's default pipe alone would add a third of a second of delay.
 const PIPE_BYTES: libc::c_int = 16 * 1024;
 
-/// PulseAudio's and ALSA's players; PipeWire serves both. Each keeps a tenth of a second.
+/// PulseAudio's and ALSA's players; PipeWire serves both.
 const PLAYERS: [(&str, &[&str]); 2] = [
     (
         "paplay",
@@ -29,27 +29,24 @@ const PLAYERS: [(&str, &[&str]); 2] = [
             "--format=s16le",
             "--rate=48000",
             "--channels=2",
-            "--latency-msec=100",
             "--client-name=Qemu Lightning",
         ],
     ),
     (
         "aplay",
-        &[
-            "-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2", "-B", "100000",
-        ],
+        &["-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2"],
     ),
 ];
 
 pub struct Speaker(mpsc::Sender<Vec<u8>>);
 
 impl Speaker {
-    pub fn open() -> Self {
+    pub fn open(latency_ms: u32) -> Self {
         let (samples, inbox) = mpsc::channel();
         let started = std::thread::Builder::new()
             .name("vm-sound".into())
             .spawn(move || {
-                if let Err(error) = run(&inbox) {
+                if let Err(error) = run(&inbox, latency_ms) {
                     eprintln!("Qemu sound: {error}");
                 }
             });
@@ -66,10 +63,31 @@ impl Speaker {
     }
 }
 
-fn player() -> io::Result<Child> {
+/// A nested Wayland session can expose just the Pulse socket. The ALSA
+/// default may be a PipeWire device with no native PipeWire socket in it.
+pub(crate) fn pulse_pcm_available() -> bool {
+    use std::path::Path;
+    Path::new("/etc/alsa/conf.d/50-pulseaudio.conf").is_file()
+        && (std::env::var_os("PULSE_SERVER").is_some()
+            || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|root| {
+                let root = Path::new(&root);
+                root.join("pulse/native").exists() && !root.join("pipewire-0").exists()
+            }))
+}
+
+fn player(latency_ms: u32) -> io::Result<Child> {
     for (program, arguments) in PLAYERS {
-        let started = Command::new(program)
-            .args(arguments)
+        let mut command = Command::new(program);
+        command.args(arguments);
+        if program == "paplay" {
+            command.arg(format!("--latency-msec={latency_ms}"));
+        } else {
+            if pulse_pcm_available() {
+                command.args(["-D", "pulse"]);
+            }
+            command.arg("-B").arg((latency_ms * 1000).to_string());
+        }
+        let started = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -85,8 +103,8 @@ fn player() -> io::Result<Child> {
     ))
 }
 
-fn run(inbox: &mpsc::Receiver<Vec<u8>>) -> io::Result<()> {
-    let mut player = player()?;
+fn run(inbox: &mpsc::Receiver<Vec<u8>>, latency_ms: u32) -> io::Result<()> {
+    let mut player = player(latency_ms)?;
     let input = player.stdin.take().map(OwnedFd::from).map(File::from);
     let played = match input {
         Some(input) => feed(inbox, input),

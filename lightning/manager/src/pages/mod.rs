@@ -4,7 +4,7 @@
 //! Architecture: Each page is a function that adds rows to an empty column. Pages hold no state;
 //! they read it from the App and send requests back through it.
 mod applications;
-mod audio;
+pub(crate) mod audio;
 pub mod controls;
 mod settings;
 mod snapshots;

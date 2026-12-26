@@ -243,13 +243,15 @@ impl Display {
         let app = self.0.app.borrow().clone();
         let compress = app.as_ref().is_some_and(|app| app.read(|state| state.remote));
         // Do not play the same local stream through both QEMU and VNC.
-        let audio = app.and_then(|a| a.current()).is_some_and(|view| {
-            view.machine.audio.output && (compress || view.machine.console_audio(false))
+        let latency_ms = app.and_then(|a| a.current()).and_then(|view| {
+            let machine = view.machine;
+            (machine.audio.output && (compress || machine.console_audio(false)))
+                .then_some(machine.audio.latency_ms)
         });
         self.connect(Address::Vnc {
             path: path.to_owned(),
             compress,
-            audio,
+            latency_ms,
         });
     }
 

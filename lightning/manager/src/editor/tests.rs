@@ -186,7 +186,7 @@ fn settings_theme_and_localized_tabs_load() -> UiResult {
 
 #[test]
 fn inline_audio_controls_and_expansion_survive_refresh() -> UiResult {
-    use hextk::{Expander, ExpanderSlot, scale::Scale};
+    use hextk::{Button, scale::Scale};
     let (app, _dir) = fixture()?;
     let mut m = Machine::new("Audio".into());
     m.audio.volume = 65;
@@ -195,41 +195,45 @@ fn inline_audio_controls_and_expansion_survive_refresh() -> UiResult {
             machine: m.clone(), state: "stopped".into(), details: String::new(), owned: true,
         }]);
     });
-    let build = || -> UiResult<Expander> {
-        let page = widgets::column(0);
-        crate::pages::fill(&app, &page, crate::state::Tab::Settings)?;
-        let root = OwnedWidget::new(page);
+    let build = || -> UiResult<OwnedWidget> {
+        let stopped = app.current().unwrap().state == "stopped";
+        let root = OwnedWidget::new(crate::pages::audio::panel(&app, &m, stopped)?);
         root.show_all()?;
-        Ok(controls::<Expander>(&root)[0].clone())
+        Ok(root)
     };
-    let audio = build()?;
-    assert!(!audio.expanded());
-    audio.emit_activate()?;
-    let content = audio.child(ExpanderSlot::Content).unwrap();
-    let advanced = controls::<Expander>(&content)[0].clone();
-    advanced.emit_activate()?;
+    let toggle = |root: &OwnedWidget, i: usize| -> UiResult {
+        let buttons: Vec<_> = controls::<Button>(root).into_iter()
+            .filter(|b| b.widget().get_style_context().unwrap().has_class("ql-disclosure"))
+            .collect();
+        buttons[i].clicked()?;
+        Ok(())
+    };
+    let closed = build()?;
+    assert!(controls::<Scale>(&closed).is_empty());
+    toggle(&closed, 0)?;
+    let content = build()?;
+    assert_eq!(controls::<ComboBoxText>(&content).len(), 2);
+    toggle(&content, 1)?;
     let switches = controls::<Switch>(&content);
     let scale = controls::<Scale>(&content)[0].clone();
     let inputs = controls::<ComboBoxText>(&content);
     assert_eq!(scale.value(),65.);
-    assert!(switches[0].is_active());
-    assert!(!switches[1].is_active());
+    assert_eq!(switches.len(), 1, "only microphone access belongs here");
+    assert!(!switches[0].is_active());
     assert!(!inputs[1].widget().is_sensitive());
-    switches[1].set_active(true)?;
+    assert!(inputs[0].widget().is_sensitive());
+    assert!(scale.widget().is_sensitive());
+    switches[0].set_active(true)?;
     assert!(inputs[1].widget().is_sensitive());
     switches[0].set_active(false)?;
-    assert!(!scale.widget().is_sensitive());
-    assert!(!inputs[0].widget().is_sensitive());
-    switches[0].set_active(true)?;
+    assert!(!inputs[1].widget().is_sensitive());
     scale.set_value(72.)?;
     assert!(app.top_layer(|_| ()).is_none());
     let refreshed = build()?;
-    assert!(refreshed.expanded());
-    let inner = refreshed.child(ExpanderSlot::Content).unwrap();
-    assert!(controls::<Expander>(&inner)[0].expanded());
-    assert_eq!(controls::<ComboBoxText>(&inner).len(),8);
+    assert_eq!(controls::<ComboBoxText>(&refreshed).len(), 8);
     app.update(|s| s.views[0].state = "running".into());
-    let live = build()?.child(ExpanderSlot::Content).unwrap();
+    let live = build()?;
+    assert!(controls::<Scale>(&live).iter().all(|x| !x.widget().is_sensitive()));
     assert!(controls::<Switch>(&live).iter().all(|x| !x.widget().is_sensitive()));
     assert!(controls::<ComboBoxText>(&live).iter().all(|x| !x.widget().is_sensitive()));
     Ok(())

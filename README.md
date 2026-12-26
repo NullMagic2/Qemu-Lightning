@@ -17,6 +17,10 @@ On Linux, install the downloaded package with `sudo apt install ./qemu-lightning
 
 On Linux, press **Ctrl+Alt+F** to release the mouse and keyboard and leave fullscreen. Click inside the VM to resume input. **F11** toggles fullscreen. Change either shortcut in **Settings → Workspace**. BIOS, DOS and VGA text fill the display automatically. Graphics retain their aspect ratio. The manager uses HexTk for GPU scaling when DMA-BUF import is available and falls back to software scaling otherwise. Enlarged text uses nearest-neighbor filtering to keep character edges sharp.
 
+With the VM shut down, expand **Settings → Audio** to choose an output device, play a short test sound, or adjust that VM’s volume. Microphone access is off by default. **Advanced audio** controls the virtual sound card, host backend, sample rate, channels, buffer size and target latency. Changes are saved for the next start.
+
+Multiple manager windows can share one VM library. Closing a window leaves guests started by other sessions running.
+
 The manager builds against the local HexTk checkout specified in `lightning/manager/Cargo.toml`. The GUI build refreshes the HexTk lock entry offline before building. Update that checkout to select a newer release.
 
 Windows Guest Tools run in the background after sign-in. With clipboard sharing enabled, use Ctrl+C and Ctrl+V directly between Ubuntu and Windows for files, folders, photos, and formatted text. You can also drag files and folders between the file managers. Choose shared Windows applications in Qemu on the host.

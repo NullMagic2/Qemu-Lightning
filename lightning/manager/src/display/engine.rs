@@ -155,7 +155,7 @@ pub enum Address {
     Vnc {
         path: PathBuf,
         compress: bool,
-        audio: bool,
+        latency_ms: Option<u32>,
     },
 }
 
@@ -215,6 +215,7 @@ impl Engine {
             pending: false,
             unseen: None,
             speaker: None,
+            latency_ms: None,
             muted: false,
         };
         let worker = std::thread::Builder::new()
@@ -320,6 +321,7 @@ struct Worker {
     pending: bool,
     unseen: Option<Instant>,
     speaker: Option<Speaker>,
+    latency_ms: Option<u32>,
     muted: bool,
 }
 
@@ -330,6 +332,9 @@ impl Worker {
     }
 
     fn run(&mut self, address: Address) -> Result<()> {
+        if let Address::Vnc { latency_ms, .. } = &address {
+            self.latency_ms = *latency_ms;
+        }
         let mut guest = self.connect(&address)?;
         guest.set_direct(self.direct)?;
         guest.resize(self.target.width, self.target.height)?;
@@ -368,8 +373,8 @@ impl Worker {
         loop {
             let guest: Result<Box<dyn Guest>> = match address {
                 Address::Viewer(path) => Viewer::connect(path).map(|guest| Box::new(guest) as _),
-                Address::Vnc { path, compress, audio } => {
-                    Vnc::connect(path, *compress, *audio).map(|guest| Box::new(guest) as _)
+                Address::Vnc { path, compress, latency_ms } => {
+                    Vnc::connect(path, *compress, latency_ms.is_some()).map(|guest| Box::new(guest) as _)
                 }
             };
 
@@ -511,8 +516,11 @@ impl Worker {
         if self.muted {
             return;
         }
+        let Some(latency_ms) = self.latency_ms else {
+            return;
+        };
         if self.speaker.is_none() {
-            self.speaker = Some(Speaker::open());
+            self.speaker = Some(Speaker::open(latency_ms));
             self.publish(|outbox| outbox.sound = true);
         }
         if let Some(speaker) = &self.speaker {
@@ -701,6 +709,7 @@ mod tests {
             pending: false,
             unseen: None,
             speaker: None,
+            latency_ms: None,
             muted: false,
         };
         (worker, tx, outbox)

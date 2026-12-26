@@ -1,13 +1,8 @@
 {
-  "Sound output": [
-    "Saída de som",
-    "Έξοδος ήχου",
-    "Salida de sonido"
-  ],
   "Output device": [
-    "Dispositivo de saída",
+    "Saída de áudio",
     "Συσκευή εξόδου",
-    "Dispositivo de salida"
+    "Salida de audio"
   ],
   "Test sound": [
     "Testar som",
@@ -30,9 +25,9 @@
     "Permitir que esta máquina virtual use el micrófono."
   ],
   "Input device": [
-    "Dispositivo de entrada",
+    "Entrada de áudio",
     "Συσκευή εισόδου",
-    "Dispositivo de entrada"
+    "Entrada de audio"
   ],
   "Advanced audio": [
     "Áudio avançado",
