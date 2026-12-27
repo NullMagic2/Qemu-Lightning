@@ -81,5 +81,14 @@
     "implementation": "Idle native queues retire during unrelated or reentrant pump activity without a public BUSY retry. Each last-worker generation owns its cleanup;replacement queues may start before the old worker exits.",
     "qualification": "Real Win32 worker threads and runtime status callbacks under Wine;Vulkan/Windows allocation services modeled. Full system-runtime lifecycle and pending/failed cleanup integration remain incomplete.",
     "testing_credit": 0
+  },
+  "wddm_monitored_fence_unification": {
+    "status": "unified across DIRECT, COMPUTE, and COPY queues",
+    "implementation": [
+      "FenceQueueIdentity carries QueueKind (Direct/Compute/Copy) and the queue's WDDM owner handle into native_fence_queues.",
+      "WDDM 2.0 GPU sync callbacks (pfnSignalSynchronizationObjectFromGpu2Cb and pfnWaitForSynchronizationObjectFromGpuCb) are captured optionally in QLDX12_NATIVE_SUBMIT_CALLBACKS and routed through native_wddm.c/native_submit.c using the fence's KMT handle (ql_dx12_os_fence_sync_handle), falling back cleanly to D3DKMTSignalSynchronizationObjectFromCpu / async KMT CPU waits when absent or cross-device, while propagating DXGI_ERROR_DEVICE_REMOVED.",
+      "GPU-side Queue::Signal waits for prior Vulkan timeline semaphore completion on the queue, advances the WDDM monitored fence, immediately calls Schedule::observe_fence so waiting DIRECT/COMPUTE/COPY queues progress in the same pump pass, and pumps armed SetEventOnCompletion waiters.",
+      "CPU-side Fence::Signal (ql_dx12_native_fence_cpu_signal) and deferred SetEventOnCompletion immediately notify the queue scheduler and pump completion events so CPU and GPU views remain strictly coherent."
+    ]
   }
 }

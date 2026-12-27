@@ -307,4 +307,288 @@ mod tests {
         assert!(!schedule.empty(PRODUCER));
         assert!(schedule.empty(CONSUMER));
     }
+
+    #[test]
+    fn cross_queue_direct_compute_copy_pipeline_unification() {
+        const DIRECT: u64 = 101;
+        const COMPUTE: u64 = 102;
+        const COPY: u64 = 103;
+        const FENCE_DC: u64 = 201;
+        const FENCE_CC: u64 = 202;
+        const FENCE_DONE: u64 = 203;
+
+        let mut schedule = Schedule::new();
+        // DIRECT: Execute(1) -> Signal(FENCE_DC, 1)
+        schedule
+            .enqueue(DIRECT, Operation::Execute { list: 1, cookie: 1 })
+            .unwrap();
+        schedule
+            .enqueue(
+                DIRECT,
+                Operation::Signal {
+                    fence: FENCE_DC,
+                    value: 1,
+                },
+            )
+            .unwrap();
+        // COMPUTE: Wait(FENCE_DC, 1) -> Execute(2) -> Signal(FENCE_CC, 1)
+        schedule
+            .enqueue(
+                COMPUTE,
+                Operation::Wait {
+                    fence: FENCE_DC,
+                    value: 1,
+                },
+            )
+            .unwrap();
+        schedule
+            .enqueue(COMPUTE, Operation::Execute { list: 2, cookie: 2 })
+            .unwrap();
+        schedule
+            .enqueue(
+                COMPUTE,
+                Operation::Signal {
+                    fence: FENCE_CC,
+                    value: 1,
+                },
+            )
+            .unwrap();
+        // COPY: Wait(FENCE_CC, 1) -> Execute(3) -> Signal(FENCE_DONE, 1)
+        schedule
+            .enqueue(
+                COPY,
+                Operation::Wait {
+                    fence: FENCE_CC,
+                    value: 1,
+                },
+            )
+            .unwrap();
+        schedule
+            .enqueue(COPY, Operation::Execute { list: 3, cookie: 3 })
+            .unwrap();
+        schedule
+            .enqueue(
+                COPY,
+                Operation::Signal {
+                    fence: FENCE_DONE,
+                    value: 1,
+                },
+            )
+            .unwrap();
+
+        // Only DIRECT can execute initially; COMPUTE and COPY are blocked on fences.
+        let t1 = schedule.next(|_, _| true).unwrap();
+        assert_eq!(t1.queue, DIRECT);
+        assert_eq!(t1.operation, Operation::Execute { list: 1, cookie: 1 });
+        schedule.finish(t1, true).unwrap();
+
+        // While DIRECT's Vulkan work is still pending, Signal(FENCE_DC, 1) cannot run.
+        assert!(schedule.next(|q, _| q != DIRECT).is_none());
+
+        // Once DIRECT's Vulkan timeline completes, Signal(FENCE_DC, 1) runs and immediately unblocks COMPUTE.
+        let t2 = schedule.next(|_, _| true).unwrap();
+        assert_eq!(t2.queue, DIRECT);
+        assert_eq!(
+            t2.operation,
+            Operation::Signal {
+                fence: FENCE_DC,
+                value: 1,
+            }
+        );
+        schedule.finish(t2, true).unwrap();
+        schedule.observe_fence(FENCE_DC, 1);
+
+        let t3 = schedule.next(|_, _| true).unwrap();
+        assert_eq!(t3.queue, COMPUTE);
+        assert_eq!(
+            t3.operation,
+            Operation::Wait {
+                fence: FENCE_DC,
+                value: 1,
+            }
+        );
+        schedule.finish(t3, true).unwrap();
+
+        let t4 = schedule.next(|_, _| true).unwrap();
+        assert_eq!(t4.queue, COMPUTE);
+        assert_eq!(t4.operation, Operation::Execute { list: 2, cookie: 2 });
+        schedule.finish(t4, true).unwrap();
+
+        let t5 = schedule.next(|_, _| true).unwrap();
+        assert_eq!(t5.queue, COMPUTE);
+        assert_eq!(
+            t5.operation,
+            Operation::Signal {
+                fence: FENCE_CC,
+                value: 1,
+            }
+        );
+        schedule.finish(t5, true).unwrap();
+        schedule.observe_fence(FENCE_CC, 1);
+
+        // COPY now unblocks, executes, and signals FENCE_DONE.
+        let t6 = schedule.next(|_, _| true).unwrap();
+        assert_eq!(t6.queue, COPY);
+        assert_eq!(
+            t6.operation,
+            Operation::Wait {
+                fence: FENCE_CC,
+                value: 1,
+            }
+        );
+        schedule.finish(t6, true).unwrap();
+
+        let t7 = schedule.next(|_, _| true).unwrap();
+        assert_eq!(t7.queue, COPY);
+        assert_eq!(t7.operation, Operation::Execute { list: 3, cookie: 3 });
+        schedule.finish(t7, true).unwrap();
+
+        let t8 = schedule.next(|_, _| true).unwrap();
+        assert_eq!(t8.queue, COPY);
+        assert_eq!(
+            t8.operation,
+            Operation::Signal {
+                fence: FENCE_DONE,
+                value: 1,
+            }
+        );
+        schedule.finish(t8, true).unwrap();
+        assert!(schedule.empty(DIRECT) && schedule.empty(COMPUTE) && schedule.empty(COPY));
+    }
+
+    #[test]
+    fn shared_nt_fence_external_signal_and_rewind_across_all_three_queues() {
+        const DIRECT: u64 = 11;
+        const COMPUTE: u64 = 12;
+        const COPY: u64 = 13;
+        const SHARED_FENCE: u64 = 99;
+
+        let mut schedule = Schedule::new();
+        let seq_direct = schedule
+            .enqueue(
+                DIRECT,
+                Operation::Wait {
+                    fence: SHARED_FENCE,
+                    value: 5,
+                },
+            )
+            .unwrap();
+        let seq_compute = schedule
+            .enqueue(
+                COMPUTE,
+                Operation::Wait {
+                    fence: SHARED_FENCE,
+                    value: 10,
+                },
+            )
+            .unwrap();
+        let seq_copy = schedule
+            .enqueue(
+                COPY,
+                Operation::Wait {
+                    fence: SHARED_FENCE,
+                    value: 5,
+                },
+            )
+            .unwrap();
+
+        // External process signals 5; OS async waiters fire for DIRECT and COPY.
+        schedule.observe_wait(seq_direct);
+        schedule.observe_wait(seq_copy);
+        // External process rewinds shared fence to 2 before pump runs; latched waits stay satisfied.
+        schedule.observe_fence(SHARED_FENCE, 2);
+
+        let w1 = schedule.next(|_, _| true).unwrap();
+        let w2 = schedule.next(|_, _| true).unwrap();
+        assert!(
+            (w1.queue == DIRECT && w2.queue == COPY) || (w1.queue == COPY && w2.queue == DIRECT)
+        );
+        schedule.finish(w1, true).unwrap();
+        schedule.finish(w2, true).unwrap();
+        // COMPUTE still waits for 10.
+        assert!(schedule.next(|_, _| true).is_none());
+
+        schedule.observe_wait(seq_compute);
+        let w3 = schedule.next(|_, _| true).unwrap();
+        assert_eq!(w3.queue, COMPUTE);
+        schedule.finish(w3, true).unwrap();
+        assert!(schedule.empty(DIRECT) && schedule.empty(COMPUTE) && schedule.empty(COPY));
+    }
+
+    #[test]
+    fn cpu_signal_unblocks_matching_thresholds_and_removal_cancels_unsent_signals() {
+        const DIRECT: u64 = 21;
+        const COMPUTE: u64 = 22;
+        const COPY: u64 = 23;
+        const FENCE_CPU: u64 = 301;
+        const FENCE_LOST: u64 = 302;
+
+        let mut schedule = Schedule::new();
+        schedule
+            .enqueue(
+                DIRECT,
+                Operation::Wait {
+                    fence: FENCE_CPU,
+                    value: 3,
+                },
+            )
+            .unwrap();
+        schedule
+            .enqueue(
+                COMPUTE,
+                Operation::Wait {
+                    fence: FENCE_CPU,
+                    value: 4,
+                },
+            )
+            .unwrap();
+        schedule
+            .enqueue(
+                COPY,
+                Operation::Wait {
+                    fence: FENCE_CPU,
+                    value: 5,
+                },
+            )
+            .unwrap();
+
+        // CPU Fence::Signal(4) unblocks DIRECT (3) and COMPUTE (4), leaving COPY (5) blocked.
+        schedule.observe_fence(FENCE_CPU, 4);
+        let a = schedule.next(|_, _| true).unwrap();
+        let b = schedule.next(|_, _| true).unwrap();
+        assert!((a.queue == DIRECT && b.queue == COMPUTE) || (a.queue == COMPUTE && b.queue == DIRECT));
+        schedule.finish(a, true).unwrap();
+        schedule.finish(b, true).unwrap();
+        assert!(schedule.next(|_, _| true).is_none());
+
+        // Queue a signal behind an execute on DIRECT and a wait on COMPUTE, then simulate removal.
+        schedule
+            .enqueue(
+                DIRECT,
+                Operation::Signal {
+                    fence: FENCE_LOST,
+                    value: 1,
+                },
+            )
+            .unwrap();
+        schedule
+            .enqueue(
+                COMPUTE,
+                Operation::Wait {
+                    fence: FENCE_LOST,
+                    value: 1,
+                },
+            )
+            .unwrap();
+        // Cancel unsent signal on DIRECT due to device removal: FENCE_LOST must not advance.
+        let canceled = schedule.cancel_head(DIRECT).unwrap().unwrap();
+        assert_eq!(
+            canceled.operation,
+            Operation::Signal {
+                fence: FENCE_LOST,
+                value: 1,
+            }
+        );
+        assert!(schedule.next(|_, _| true).is_none());
+    }
 }

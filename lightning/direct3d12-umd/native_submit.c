@@ -71,7 +71,7 @@ static HRESULT prepare_history(void *owner,UINT blob,UINT64 bytes,UINT *sequence
 {return ql_dx12_native_history_prepare((uintptr_t)owner,blob,bytes,sequence,binding);}
 
 _Static_assert(sizeof(QLV_NATIVE_LAUNCH_PACKET)==32,"resident native launch ABI");
-_Static_assert(sizeof(QLDX12_NATIVE_SUBMIT_CALLBACKS)==11*sizeof(uintptr_t),"copied native submit callbacks");
+_Static_assert(sizeof(QLDX12_NATIVE_SUBMIT_CALLBACKS)==13*sizeof(uintptr_t),"copied native submit callbacks");
 static SRWLOCK scopes_lock=SRWLOCK_INIT;
 static NATIVE_SUBMIT *scopes;
 static VkResult submit_native(void*,VkQueue,uint32_t,const VkSubmitInfo2*,VkFence);
@@ -373,6 +373,48 @@ static HRESULT drain_native(void *cookie)
     const D3DDDICB_DESTROYCONTEXT args={*owner->context};
     HRESULT status=((PFND3D12DDI_DESTROYCONTEXT_CB)owner->callbacks.destroy_context)(owner->runtime,&args);
     if(status==S_OK)*owner->context=NULL;
+    return acknowledged(status);
+}
+HRESULT ql_dx12_native_submit_signal_gpu(uintptr_t storage,uint32_t sync_object,uint64_t value)
+{
+    NATIVE_SUBMIT *owner=(void*)storage;
+    if(!owner || !sync_object || !owner->callbacks.submit.signal_gpu || !owner->callbacks.submit.runtime_device)
+        return S_FALSE;
+    if(owner->faulted || !owner->runtime.handle)return DXGI_ERROR_DEVICE_REMOVED;
+    if(!*owner->context)return S_FALSE;
+    const D3DKMT_HANDLE object=(D3DKMT_HANDLE)sync_object;
+    const HANDLE context=*owner->context;
+    D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 args={0};
+    args.ObjectCount=1;
+    args.ObjectHandleArray=&object;
+    args.BroadcastContextCount=1;
+    args.BroadcastContextArray=&context;
+    args.MonitoredFenceValueArray=&value;
+    HRESULT status=((PFND3DDDI_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2CB)owner->callbacks.submit.signal_gpu)(
+        (HANDLE)owner->callbacks.submit.runtime_device,&args);
+    if(status==S_OK)return S_OK;
+    if(status==E_INVALIDARG || status==E_NOTIMPL || status==E_NOINTERFACE)return S_FALSE;
+    if(status==DXGI_ERROR_DEVICE_REMOVED)owner->faulted=TRUE;
+    return acknowledged(status);
+}
+HRESULT ql_dx12_native_submit_wait_gpu(uintptr_t storage,uint32_t sync_object,uint64_t value)
+{
+    NATIVE_SUBMIT *owner=(void*)storage;
+    if(!owner || !sync_object || !owner->callbacks.submit.wait_gpu || !owner->callbacks.submit.runtime_device)
+        return S_FALSE;
+    if(owner->faulted || !owner->runtime.handle)return DXGI_ERROR_DEVICE_REMOVED;
+    if(!*owner->context)return S_FALSE;
+    const D3DKMT_HANDLE object=(D3DKMT_HANDLE)sync_object;
+    D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU args={0};
+    args.hContext=*owner->context;
+    args.ObjectCount=1;
+    args.ObjectHandleArray=&object;
+    args.MonitoredFenceValueArray=&value;
+    HRESULT status=((PFND3DDDI_WAITFORSYNCHRONIZATIONOBJECTFROMGPUCB)owner->callbacks.submit.wait_gpu)(
+        (HANDLE)owner->callbacks.submit.runtime_device,&args);
+    if(status==S_OK)return S_OK;
+    if(status==E_INVALIDARG || status==E_NOTIMPL || status==E_NOINTERFACE)return S_FALSE;
+    if(status==DXGI_ERROR_DEVICE_REMOVED)owner->faulted=TRUE;
     return acknowledged(status);
 }
 HRESULT ql_dx12_native_submit_detach_runtime(uintptr_t storage)

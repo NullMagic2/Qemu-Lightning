@@ -75,6 +75,7 @@ pub struct NativeSubmitCallbacks {
     pub runtime_device:usize,pub submit_command:usize,pub allocate:usize,pub deallocate2:usize,
     pub lock2:usize,pub unlock2:usize,pub create_paging:usize,pub destroy_paging:usize,
     pub map_gpuva:usize,pub free_gpuva:usize,pub make_resident:usize,
+    pub signal_gpu:usize,pub wait_gpu:usize,
 }
 /// Immutable runtime queue callbacks copied by the WDK shim for profile v2.
 #[repr(C)]
@@ -86,6 +87,12 @@ pub struct WddmQueueCallbacks {
     pub destroy_paging_queue: usize,
     pub submit:NativeSubmitCallbacks,
 }
+const _: () = assert!(
+    core::mem::size_of::<NativeSubmitCallbacks>() == 13 * core::mem::size_of::<usize>()
+);
+const _: () = assert!(
+    core::mem::size_of::<WddmQueueCallbacks>() == 17 * core::mem::size_of::<usize>()
+);
 
 /// Copied device callbacks for opt-in shared native image/resource profiles.
 #[repr(C)]

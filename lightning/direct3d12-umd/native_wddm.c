@@ -7,7 +7,7 @@
  */
 #include "native_wddm.h"
 
-_Static_assert(sizeof(QLDX12_WDDM_QUEUE_CALLBACKS) == 15 * sizeof(uintptr_t),
+_Static_assert(sizeof(QLDX12_WDDM_QUEUE_CALLBACKS) == 17 * sizeof(uintptr_t),
     "scalar Rust and WDK callback layouts agree");
 
 typedef struct WDDM_QUEUE {
@@ -98,6 +98,20 @@ void ql_dx12_wddm_submission_end(uintptr_t storage)
 {
     WDDM_QUEUE *queue=(void*)storage;
     if(queue && queue->submit_owner)ql_dx12_native_submit_end(queue->submit_owner);
+}
+
+HRESULT ql_dx12_wddm_fence_signal_gpu(uintptr_t storage,uint32_t sync_object,uint64_t value)
+{
+    WDDM_QUEUE *queue=(void*)storage;
+    if(!queue || queue->runtime_detached || !queue->submit_owner)return S_FALSE;
+    return ql_dx12_native_submit_signal_gpu(queue->submit_owner,sync_object,value);
+}
+
+HRESULT ql_dx12_wddm_fence_wait_gpu(uintptr_t storage,uint32_t sync_object,uint64_t value)
+{
+    WDDM_QUEUE *queue=(void*)storage;
+    if(!queue || queue->runtime_detached || !queue->submit_owner)return S_FALSE;
+    return ql_dx12_native_submit_wait_gpu(queue->submit_owner,sync_object,value);
 }
 
 static HRESULT close_paging(WDDM_QUEUE *queue)

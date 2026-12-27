@@ -451,6 +451,9 @@ pub extern "C" fn ql_dx12_native_fence_cpu_signal(
     let status = unsafe { ql_dx12_os_fence_signal(lease.owner, value) };
     note_removal(lease.adapter, status);
     release_fence(lease);
+    if status >= 0 {
+        crate::native_fence_queues::notify_fence_signal(cookie, value);
+    }
     status
 }
 #[unsafe(no_mangle)]
@@ -597,6 +600,7 @@ fn defer_completion(lease: FenceLease, value: u64, event: usize) -> i32 {
     match result {
         Ok(()) => {
             unsafe { ql_dx12_fence_worker_wake() };
+            crate::native_fence_queues::ql_dx12_native_fences_pump();
             0
         }
         Err(status) => {

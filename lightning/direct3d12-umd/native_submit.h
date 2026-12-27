@@ -19,8 +19,11 @@ typedef struct QLDX12_NATIVE_QUEUE_EXPORTS {
 typedef struct QLDX12_NATIVE_SUBMIT_CALLBACKS {
     uintptr_t runtime_device,submit_command,allocate,deallocate2,lock2,unlock2;
     uintptr_t create_paging,destroy_paging,map_gpuva,free_gpuva,make_resident;
+    uintptr_t signal_gpu,wait_gpu;
 } QLDX12_NATIVE_SUBMIT_CALLBACKS;
 HRESULT ql_dx12_native_submit_ensure_context(uintptr_t owner);
+HRESULT ql_dx12_native_submit_signal_gpu(uintptr_t owner,uint32_t sync_object,uint64_t value);
+HRESULT ql_dx12_native_submit_wait_gpu(uintptr_t owner,uint32_t sync_object,uint64_t value);
 HRESULT ql_dx12_native_history_prepare(uintptr_t owner,UINT blob,UINT64 bytes,UINT *sequence,uintptr_t *binding);
 HRESULT ql_dx12_native_history_release(uintptr_t binding,BOOL completed);
 

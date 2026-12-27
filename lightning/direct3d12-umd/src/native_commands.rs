@@ -7920,6 +7920,14 @@ pub unsafe extern "C" fn ql_dx12_native_image_upload_record(
     }
 }
 
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueKind {
+    Direct = 0,
+    Compute = 1,
+    Copy = 2,
+}
+
 #[derive(Clone, Copy)]
 pub struct FenceQueueIdentity {
     pub storage: usize,
@@ -7927,14 +7935,23 @@ pub struct FenceQueueIdentity {
     pub device: usize,
     pub device_cookie: u64,
     pub adapter: usize,
+    pub kind: QueueKind,
+    pub wddm_owner: usize,
 }
 fn fence_identity(queue: &Queue) -> FenceQueueIdentity {
+    let kind = match queue.kind {
+        Kind::Direct => QueueKind::Direct,
+        Kind::Compute => QueueKind::Compute,
+        Kind::Copy => QueueKind::Copy,
+    };
     FenceQueueIdentity {
         storage: queue.storage,
         cookie: queue.cookie,
         device: queue.device,
         device_cookie: queue.device_cookie,
         adapter: queue.adapter,
+        kind,
+        wddm_owner: queue.wddm_owner,
     }
 }
 /// Reserve the real DIRECT queue while the selected Vulkan device presents

@@ -196,6 +196,8 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
             COPY_SUBMIT(create_paging,pfnCreatePagingQueueCb);COPY_SUBMIT(destroy_paging,pfnDestroyPagingQueueCb);
             COPY_SUBMIT(map_gpuva,pfnMapGpuVirtualAddressCb);COPY_SUBMIT(free_gpuva,pfnFreeGpuVirtualAddressCb);
             COPY_SUBMIT(make_resident,pfnMakeResidentCb);
+            COPY_SUBMIT(signal_gpu,pfnSignalSynchronizationObjectFromGpu2Cb);
+            COPY_SUBMIT(wait_gpu,pfnWaitForSynchronizationObjectFromGpuCb);
 #undef COPY_SUBMIT
             if(!submit->submit_command || !submit->allocate || !submit->deallocate2 || !submit->lock2 ||
                !submit->unlock2 || !submit->create_paging || !submit->destroy_paging || !submit->map_gpuva ||

@@ -31,10 +31,72 @@ unsafe extern "C" {
     fn ql_dx12_os_fence_wait_arm(owner: usize, value: u64, waiter: *mut usize) -> i32;
     fn ql_dx12_os_fence_wait_release(waiter: usize);
     fn ql_dx12_os_fence_signal(owner: usize, value: u64) -> i32;
+    fn ql_dx12_os_fence_sync_handle(owner: usize) -> u32;
+    fn ql_dx12_wddm_fence_signal_gpu(wddm_owner: usize, sync_object: u32, value: u64) -> i32;
+    fn ql_dx12_wddm_fence_wait_gpu(wddm_owner: usize, sync_object: u32, value: u64) -> i32;
     fn ql_dx12_native_error_with_lease(
         lease: *mut crate::native_objects::CallbackLease,
         status: i32,
     );
+}
+
+const S_FALSE: i32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuSyncDisposition {
+    Completed,
+    FallbackToKmtCpu,
+    Error(i32),
+}
+
+/// Classify a WDDM GPU synchronization callback result (`S_OK`, `S_FALSE` for
+/// unavailable/cross-device fallback to KMT CPU sync, or a fatal `HRESULT`).
+pub fn resolve_gpu_sync_result(status: i32) -> GpuSyncDisposition {
+    if status == 0 {
+        GpuSyncDisposition::Completed
+    } else if status == S_FALSE {
+        GpuSyncDisposition::FallbackToKmtCpu
+    } else {
+        GpuSyncDisposition::Error(status)
+    }
+}
+
+fn unified_signal_fence(queue: FenceQueueIdentity, owner: usize, value: u64) -> i32 {
+    if queue.wddm_owner != 0 && owner != 0 {
+        let sync_handle = unsafe { ql_dx12_os_fence_sync_handle(owner) };
+        if sync_handle != 0 {
+            let gpu_status =
+                unsafe { ql_dx12_wddm_fence_signal_gpu(queue.wddm_owner, sync_handle, value) };
+            match resolve_gpu_sync_result(gpu_status) {
+                GpuSyncDisposition::Completed => return 0,
+                GpuSyncDisposition::FallbackToKmtCpu => {}
+                GpuSyncDisposition::Error(status) => return status,
+            }
+        }
+    }
+    unsafe { ql_dx12_os_fence_signal(owner, value) }
+}
+
+fn unified_wait_fence(queue: FenceQueueIdentity, owner: usize, value: u64) -> i32 {
+    if queue.wddm_owner != 0 && owner != 0 {
+        let sync_handle = unsafe { ql_dx12_os_fence_sync_handle(owner) };
+        if sync_handle != 0 {
+            let gpu_status =
+                unsafe { ql_dx12_wddm_fence_wait_gpu(queue.wddm_owner, sync_handle, value) };
+            if let GpuSyncDisposition::Error(status) = resolve_gpu_sync_result(gpu_status) {
+                return status;
+            }
+        }
+    }
+    0
+}
+
+/// Propagate a CPU-side monitored fence signal immediately to all waiting
+/// DIRECT, COMPUTE, and COPY queues and armed CPU completion events.
+pub fn notify_fence_signal(fence_cookie: u64, value: u64) {
+    with_registry(|registry| registry.schedule.observe_fence(fence_cookie, value));
+    unsafe { ql_dx12_fence_worker_wake() };
+    ql_dx12_native_fences_pump();
 }
 #[derive(Clone, Copy)]
 struct Queue {
@@ -724,8 +786,8 @@ pub extern "C" fn ql_dx12_native_fences_pump() {
                 .mapping.as_mut().map(|m|m as *mut PlacementLease)
         });
         let status = match ticket.operation {
-            Operation::Wait { .. } => 0,
-            Operation::Signal { value, .. } => unsafe { ql_dx12_os_fence_signal(owner, value) },
+            Operation::Wait { value, .. } => unified_wait_fence(queue, owner, value),
+            Operation::Signal { value, .. } => unified_signal_fence(queue, owner, value),
             Operation::Execute { .. } => native_commands::execute_scheduled(list.unwrap()),
             Operation::Map{..}=>match native_commands::begin_mapping_operation(queue){
                 Err(e)=>e,
@@ -752,6 +814,11 @@ pub extern "C" fn ql_dx12_native_fences_pump() {
         if let Some(owners) = complete(ticket, accepted) {
             release(owners);
         }
+        if accepted {
+            if let Operation::Signal { fence, value } = ticket.operation {
+                with_registry(|registry| registry.schedule.observe_fence(fence, value));
+            }
+        }
         if status < 0 {
             if status != BUSY {
                 if matches!(ticket.operation,Operation::Execute{..}) && native_commands::public_queue_pre_attempt_error(queue){
@@ -767,6 +834,7 @@ pub extern "C" fn ql_dx12_native_fences_pump() {
         }
     }
     cancel_removed_queues(&queues);
+    native_fences::pump_completion_events();
     with_registry(|registry| registry.pumping = false);
     native_objects::notify_removed_devices();
 }
@@ -808,4 +876,43 @@ pub extern "C" fn ql_dx12_fence_queue_empty(storage: usize, cookie: u64) -> u8 {
  let status=native_commands::ensure_public_queue_managed(storage,cookie);if status<0{return status;}if !native_commands::queue_managed(storage,cookie){let status=ql_dx12_fence_queue_attach(storage,cookie);if status<0{return status;}}let queue=match admit(storage,cookie){Ok(q)=>q,Err(e)=>return e};
  let mapping=match unsafe{native_images::sparse_images::retain_copy_tiles(queue.device,queue.device_cookie,destination,generation,source,source_generation,count,updates)}{Ok(m)=>PlacementLease::Image(m),Err(e)=>{abandon(queue);return e;}};
  enqueue(queue,Operation::Map{resource:destination,cookie:generation},Owners{sequence:0,queue_cookie:0,fence:None,list:None,mapping:Some(mapping),waiter:0})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_commands::QueueKind;
+    use crate::native_objects::{NativeSubmitCallbacks, WddmQueueCallbacks};
+
+    #[test]
+    fn gpu_sync_disposition_routes_ok_fallback_and_device_removal() {
+        assert_eq!(resolve_gpu_sync_result(0), GpuSyncDisposition::Completed);
+        assert_eq!(
+            resolve_gpu_sync_result(S_FALSE),
+            GpuSyncDisposition::FallbackToKmtCpu
+        );
+        assert_eq!(
+            resolve_gpu_sync_result(DEVICE_REMOVED),
+            GpuSyncDisposition::Error(DEVICE_REMOVED)
+        );
+        assert_eq!(
+            resolve_gpu_sync_result(INVALID),
+            GpuSyncDisposition::Error(INVALID)
+        );
+    }
+
+    #[test]
+    fn wddm_callback_layouts_and_queue_kinds_match_c_abi() {
+        assert_eq!(
+            core::mem::size_of::<NativeSubmitCallbacks>(),
+            13 * core::mem::size_of::<usize>()
+        );
+        assert_eq!(
+            core::mem::size_of::<WddmQueueCallbacks>(),
+            17 * core::mem::size_of::<usize>()
+        );
+        assert_eq!(QueueKind::Direct as u32, 0);
+        assert_eq!(QueueKind::Compute as u32, 1);
+        assert_eq!(QueueKind::Copy as u32, 2);
+    }
 }

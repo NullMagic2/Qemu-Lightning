@@ -47,6 +47,8 @@ HRESULT ql_dx12_native_submit_create(const QLDX12_WDDM_QUEUE_CALLBACKS*,
 HRESULT ql_dx12_wddm_submission_begin(uintptr_t queue);
 HRESULT ql_dx12_wddm_submission_begin_history(uintptr_t queue,UINT count,const QLDX12_NATIVE_HISTORY_MARKER *markers);
 void ql_dx12_wddm_submission_end(uintptr_t queue);
+HRESULT ql_dx12_wddm_fence_signal_gpu(uintptr_t queue,uint32_t sync_object,uint64_t value);
+HRESULT ql_dx12_wddm_fence_wait_gpu(uintptr_t queue,uint32_t sync_object,uint64_t value);
 HRESULT ql_dx12_wddm_paging_prepare(uintptr_t queue, QLDX12_WDDM_QUEUE_INFO *output);
 HRESULT ql_dx12_wddm_queue_close(uintptr_t queue);
 

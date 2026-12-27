@@ -270,6 +270,13 @@ HRESULT ql_dx12_os_fence_signal(uintptr_t handle, uint64_t value)
     return nt_result(owner->signal(&args));
 }
 
+uint32_t ql_dx12_os_fence_sync_handle(uintptr_t handle)
+{
+    const struct fence_owner *owner = (const void *)handle;
+
+    return owner ? (uint32_t)owner->fence : 0;
+}
+
 HRESULT ql_dx12_os_fence_export(uintptr_t handle, uintptr_t *output)
 {
     struct fence_owner *owner = (void *)handle;

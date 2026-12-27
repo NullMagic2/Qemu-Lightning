@@ -12,6 +12,7 @@ HRESULT ql_dx12_os_fence_destroy(uintptr_t owner);
 HRESULT ql_dx12_os_fence_check_execution(uintptr_t owner, unsigned char urgent);
 HRESULT ql_dx12_os_fence_read(uintptr_t owner, uint64_t *value);
 HRESULT ql_dx12_os_fence_signal(uintptr_t owner, uint64_t value);
+uint32_t ql_dx12_os_fence_sync_handle(uintptr_t owner);
 HRESULT ql_dx12_os_fence_export(uintptr_t owner, uintptr_t *shared_handle);
 HRESULT ql_dx12_os_fence_wait_arm(uintptr_t owner, uint64_t value, uintptr_t *waiter);
 HRESULT ql_dx12_os_fence_wait_poll(uintptr_t waiter, unsigned char *ready);
