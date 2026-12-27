@@ -720,6 +720,18 @@ fn report_error(identity: FenceQueueIdentity, status: i32) {
         }
     }
 }
+fn take_owner_by_sequence(registry: &mut Registry, sequence: u64) -> Option<Owners> {
+    let index = registry
+        .owners
+        .iter()
+        .position(|owners| {
+            owners
+                .as_ref()
+                .is_some_and(|owners| owners.sequence == sequence)
+        })
+        .unwrap();
+    registry.owners[index].take()
+}
 fn complete(ticket: Ticket, accepted: bool) -> Option<Owners> {
     with_registry(|registry| {
         registry
@@ -727,16 +739,10 @@ fn complete(ticket: Ticket, accepted: bool) -> Option<Owners> {
             .finish(ticket, accepted)
             .expect("pump owns exact selected ticket");
         if accepted {
-            let index = registry
-                .owners
-                .iter()
-                .position(|owners| {
-                    owners
-                        .as_ref()
-                        .is_some_and(|owners| owners.sequence == ticket.sequence)
-                })
-                .unwrap();
-            registry.owners[index].take()
+            if let Operation::Signal { fence, value } = ticket.operation {
+                registry.schedule.observe_fence(fence, value);
+            }
+            take_owner_by_sequence(registry, ticket.sequence)
         } else {
             None
         }
@@ -750,16 +756,7 @@ fn cancel_queued(cookie: u64) {
     loop {
         let owners = with_registry(|registry| {
             let ticket = registry.schedule.cancel_head(cookie).unwrap()?;
-            let index = registry
-                .owners
-                .iter()
-                .position(|owners| {
-                    owners
-                        .as_ref()
-                        .is_some_and(|owners| owners.sequence == ticket.sequence)
-                })
-                .unwrap();
-            registry.owners[index].take()
+            take_owner_by_sequence(registry, ticket.sequence)
         });
 
         let Some(owners) = owners else { break };
@@ -855,6 +852,9 @@ pub extern "C" fn ql_dx12_native_fences_pump() {
         }
     }
     for _ in 0..OPERATION_CAPACITY {
+        if with_registry(|registry| registry.schedule.is_empty_all()) {
+            break;
+        }
         let ready: [bool; QUEUE_CAPACITY] = core::array::from_fn(|index| {
             queues[index].is_some_and(|queue| {
                 native_commands::fence_queue_status(queue.storage, queue.cookie).is_ok()
@@ -886,10 +886,10 @@ pub extern "C" fn ql_dx12_native_fences_pump() {
             .copied()
             .unwrap();
         // The selected owner cannot move until finish commits this ticket.
-        let (owner, binding, list) = with_registry(|registry| {
+        let (owner, binding, list, mapping) = with_registry(|registry| {
             let owners = registry
                 .owners
-                .iter()
+                .iter_mut()
                 .flatten()
                 .find(|owners| owners.sequence == ticket.sequence)
                 .unwrap();
@@ -904,11 +904,8 @@ pub extern "C" fn ql_dx12_native_fences_pump() {
                     .list
                     .as_ref()
                     .map(native_commands::scheduled_list_key),
+                owners.mapping.as_mut().map(|m| m as *mut PlacementLease),
             )
-        });
-        let mapping=with_registry(|r|{
-            r.owners.iter_mut().flatten().find(|o|o.sequence==ticket.sequence).unwrap()
-                .mapping.as_mut().map(|m|m as *mut PlacementLease)
         });
         let status = match ticket.operation {
             Operation::Wait { value, .. } => unified_wait_fence(queue, binding, owner, value),
@@ -938,11 +935,6 @@ pub extern "C" fn ql_dx12_native_fences_pump() {
         };
         if let Some(owners) = complete(ticket, accepted) {
             release(owners);
-        }
-        if accepted {
-            if let Operation::Signal { fence, value } = ticket.operation {
-                with_registry(|registry| registry.schedule.observe_fence(fence, value));
-            }
         }
         if status < 0 {
             if status != BUSY {

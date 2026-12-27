@@ -51,7 +51,7 @@ struct NativePoolOwner {
     destroy: VkDestroyCommandPool,
 }
 
-fn result_status(result: i32) -> i32 {
+pub(crate) const fn vk_result_to_hresult(result: i32) -> i32 {
     match result {
         VK_SUCCESS => S_OK,
         VK_ERROR_OUT_OF_HOST_MEMORY | VK_ERROR_OUT_OF_DEVICE_MEMORY => E_OUTOFMEMORY,
@@ -61,17 +61,20 @@ fn result_status(result: i32) -> i32 {
 }
 
 #[cfg(windows)]
-unsafe fn alloc_zeroed<T>() -> *mut T {
+pub(crate) unsafe fn alloc_zeroed_bytes(bytes: usize) -> *mut u8 {
     const HEAP_ZERO_MEMORY: u32 = 0x0000_0008;
     unsafe extern "system" {
         fn GetProcessHeap() -> *mut c_void;
         fn HeapAlloc(heap: *mut c_void, flags: u32, bytes: usize) -> *mut c_void;
     }
-    unsafe { HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, core::mem::size_of::<T>()).cast() }
+    unsafe { HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes).cast() }
 }
 
 #[cfg(windows)]
-unsafe fn free_mem<T>(ptr: *mut T) {
+pub(crate) unsafe fn free_bytes(ptr: *mut u8, _bytes: usize) {
+    if ptr.is_null() {
+        return;
+    }
     unsafe extern "system" {
         fn GetProcessHeap() -> *mut c_void;
         fn HeapFree(heap: *mut c_void, flags: u32, mem: *mut c_void) -> i32;
@@ -82,24 +85,63 @@ unsafe fn free_mem<T>(ptr: *mut T) {
 }
 
 #[cfg(all(not(windows), feature = "std"))]
-unsafe fn alloc_zeroed<T>() -> *mut T {
+pub(crate) unsafe fn alloc_zeroed_bytes(bytes: usize) -> *mut u8 {
+    let Ok(layout) = core::alloc::Layout::from_size_align(bytes.max(1), 8) else {
+        return ptr::null_mut();
+    };
+    unsafe { std::alloc::alloc_zeroed(layout) }
+}
+
+#[cfg(all(not(windows), feature = "std"))]
+pub(crate) unsafe fn free_bytes(ptr: *mut u8, bytes: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    if let Ok(layout) = core::alloc::Layout::from_size_align(bytes.max(1), 8) {
+        unsafe { std::alloc::dealloc(ptr, layout) };
+    }
+}
+
+#[cfg(all(not(windows), not(feature = "std")))]
+pub(crate) unsafe fn alloc_zeroed_bytes(_bytes: usize) -> *mut u8 {
+    ptr::null_mut()
+}
+
+#[cfg(all(not(windows), not(feature = "std")))]
+pub(crate) unsafe fn free_bytes(_ptr: *mut u8, _bytes: usize) {}
+
+#[cfg(windows)]
+pub(crate) unsafe fn alloc_zeroed<T>() -> *mut T {
+    unsafe { alloc_zeroed_bytes(core::mem::size_of::<T>()).cast() }
+}
+
+#[cfg(windows)]
+pub(crate) unsafe fn free_mem<T>(ptr: *mut T) {
+    unsafe { free_bytes(ptr.cast(), core::mem::size_of::<T>()) };
+}
+
+#[cfg(all(not(windows), feature = "std"))]
+pub(crate) unsafe fn alloc_zeroed<T>() -> *mut T {
     let layout = core::alloc::Layout::new::<T>();
     unsafe { std::alloc::alloc_zeroed(layout).cast() }
 }
 
 #[cfg(all(not(windows), feature = "std"))]
-unsafe fn free_mem<T>(ptr: *mut T) {
+pub(crate) unsafe fn free_mem<T>(ptr: *mut T) {
+    if ptr.is_null() {
+        return;
+    }
     let layout = core::alloc::Layout::new::<T>();
     unsafe { std::alloc::dealloc(ptr.cast(), layout) };
 }
 
 #[cfg(all(not(windows), not(feature = "std")))]
-unsafe fn alloc_zeroed<T>() -> *mut T {
+pub(crate) unsafe fn alloc_zeroed<T>() -> *mut T {
     ptr::null_mut()
 }
 
 #[cfg(all(not(windows), not(feature = "std")))]
-unsafe fn free_mem<T>(_ptr: *mut T) {}
+pub(crate) unsafe fn free_mem<T>(_ptr: *mut T) {}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ql_dx12_native_pool_construct(
@@ -145,7 +187,7 @@ pub unsafe extern "C" fn ql_dx12_native_pool_construct(
         return if result == VK_SUCCESS {
             E_FAIL
         } else {
-            result_status(result)
+            vk_result_to_hresult(result)
         };
     }
 
@@ -168,7 +210,7 @@ pub unsafe extern "C" fn ql_dx12_native_pool_reset(opaque: usize) -> i32 {
         return E_INVALIDARG;
     }
     let owner = unsafe { &*owner };
-    result_status(unsafe { (owner.reset)(owner.device, owner.pool, 0) })
+    vk_result_to_hresult(unsafe { (owner.reset)(owner.device, owner.pool, 0) })
 }
 
 #[unsafe(no_mangle)]

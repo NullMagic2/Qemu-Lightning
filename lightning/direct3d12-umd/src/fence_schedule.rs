@@ -35,6 +35,7 @@ pub struct Ticket {
 
 pub struct Schedule {
     entries: [Option<Entry>; OPERATION_CAPACITY],
+    active_count: usize,
     next_sequence: u64,
     /// A stable round-robin cursor avoids starvation of ready queues.
     cursor: usize,
@@ -48,28 +49,40 @@ impl Schedule {
     pub const fn new() -> Self {
         Self {
             entries: [None; OPERATION_CAPACITY],
+            active_count: 0,
             next_sequence: 1,
             cursor: 0,
         }
     }
+    #[inline]
+    pub fn is_empty_all(&self) -> bool {
+        self.active_count == 0
+    }
     pub fn empty(&self, queue: u64) -> bool {
-        !self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.queue == queue)
+        self.active_count == 0
+            || !self
+                .entries
+                .iter()
+                .flatten()
+                .any(|entry| entry.queue == queue)
     }
     /// Immutable ownership query while the outer shared policy lock is held.
     /// An in-progress ticket's caller may mutate its owned payload unlocked.
     #[allow(dead_code)]
-    pub fn in_progress(&self, sequence:u64)->bool {
-        self.entries.iter().flatten().any(|e|e.sequence==sequence && e.in_progress)
+    pub fn in_progress(&self, sequence: u64) -> bool {
+        self.active_count != 0
+            && self
+                .entries
+                .iter()
+                .flatten()
+                .any(|e| e.sequence == sequence && e.in_progress)
     }
     pub fn contains_fence(&self, fence: u64) -> bool {
-        self.entries.iter().flatten().any(|entry| {
-            matches!(entry.operation, Operation::Wait { fence: target, .. } |
-                Operation::Signal { fence: target, .. } if target == fence)
-        })
+        self.active_count != 0
+            && self.entries.iter().flatten().any(|entry| {
+                matches!(entry.operation, Operation::Wait { fence: target, .. } |
+                    Operation::Signal { fence: target, .. } if target == fence)
+            })
     }
     /// Ownership must be acquired before enqueue and released only after commit
     /// or explicit cancellation. Admission failure changes no pending operation.
@@ -87,6 +100,9 @@ impl Schedule {
         {
             return Err(INVALID);
         }
+        if self.active_count >= OPERATION_CAPACITY {
+            return Err(NO_MEMORY);
+        }
         let index = self
             .entries
             .iter()
@@ -101,6 +117,7 @@ impl Schedule {
             satisfied: false,
             in_progress: false,
         });
+        self.active_count += 1;
         self.next_sequence = next;
         Ok(sequence)
     }
@@ -108,6 +125,9 @@ impl Schedule {
     /// was reached is never forgotten when a subsequent signal rewinds it.
     /// Reads are performed outside ownership locks by the outer pump.
     pub fn observe_fence(&mut self, fence: u64, completed: u64) {
+        if self.active_count == 0 {
+            return;
+        }
         for entry in self.entries.iter_mut().flatten() {
             if let Operation::Wait {
                 fence: target,
@@ -123,6 +143,9 @@ impl Schedule {
     /// An OS asynchronous waiter captures intermediate values across processes.
     /// Its one-shot event remains signaled even if the shared fence rewinds.
     pub fn observe_wait(&mut self, sequence: u64) {
+        if self.active_count == 0 {
+            return;
+        }
         if let Some(entry) = self.entries.iter_mut().flatten().find(|entry| {
             entry.sequence == sequence && matches!(entry.operation, Operation::Wait { .. })
         }) {
@@ -133,6 +156,9 @@ impl Schedule {
     /// failure or explicit cancellation. The returned operation still owns its
     /// external references until the caller releases them.
     pub fn cancel_head(&mut self, queue: u64) -> Result<Option<Ticket>, i32> {
+        if self.active_count == 0 {
+            return Ok(None);
+        }
         let Some(head) = self.head(queue) else {
             return Ok(None);
         };
@@ -145,9 +171,13 @@ impl Schedule {
             return Err(BUSY);
         }
         self.entries[index] = None;
+        self.active_count -= 1;
         Ok(Some(head))
     }
     pub fn head(&self, queue: u64) -> Option<Ticket> {
+        if self.active_count == 0 {
+            return None;
+        }
         self.entries
             .iter()
             .flatten()
@@ -159,20 +189,30 @@ impl Schedule {
                 operation: entry.operation,
             })
     }
+    #[inline]
+    fn is_queue_head(&self, queue: u64, sequence: u64) -> bool {
+        !self
+            .entries
+            .iter()
+            .flatten()
+            .any(|other| other.queue == queue && other.sequence < sequence)
+    }
     /// Select only per-queue heads. Blocked waits do not block other queues.
     /// One ticket remains reserved until the caller commits or returns it.
     pub fn next(&mut self, queue_ready: impl Fn(u64, Operation) -> bool) -> Option<Ticket> {
+        if self.active_count == 0 {
+            return None;
+        }
         for step in 0..OPERATION_CAPACITY {
             let index = (self.cursor + step) % OPERATION_CAPACITY;
             let Some(entry) = self.entries[index] else {
                 continue;
             };
+            // Check cheap O(1) entry state before queue readiness or head scan.
             if entry.in_progress
+                || (matches!(entry.operation, Operation::Wait { .. }) && !entry.satisfied)
                 || !queue_ready(entry.queue, entry.operation)
-                || self
-                    .head(entry.queue)
-                    .is_none_or(|head| head.sequence != entry.sequence)
-                || matches!(entry.operation, Operation::Wait { .. }) && !entry.satisfied
+                || !self.is_queue_head(entry.queue, entry.sequence)
             {
                 continue;
             }
@@ -203,6 +243,7 @@ impl Schedule {
             .ok_or(INVALID)?;
         if accepted {
             *entry = None;
+            self.active_count -= 1;
         } else {
             entry.as_mut().unwrap().in_progress = false;
         }

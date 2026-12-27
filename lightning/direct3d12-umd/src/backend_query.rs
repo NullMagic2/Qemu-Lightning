@@ -118,55 +118,7 @@ unsafe fn ql_dx12_buffer_memory_allocation(
     1
 }
 
-#[cfg(windows)]
-unsafe fn alloc_zeroed_bytes(bytes: usize) -> *mut u8 {
-    const HEAP_ZERO_MEMORY: u32 = 0x0000_0008;
-    unsafe extern "system" {
-        fn GetProcessHeap() -> *mut c_void;
-        fn HeapAlloc(heap: *mut c_void, flags: u32, bytes: usize) -> *mut c_void;
-    }
-    unsafe { HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes).cast() }
-}
-
-#[cfg(windows)]
-unsafe fn free_bytes(ptr: *mut u8, _bytes: usize) {
-    if ptr.is_null() {
-        return;
-    }
-    unsafe extern "system" {
-        fn GetProcessHeap() -> *mut c_void;
-        fn HeapFree(heap: *mut c_void, flags: u32, mem: *mut c_void) -> i32;
-    }
-    unsafe {
-        HeapFree(GetProcessHeap(), 0, ptr.cast());
-    }
-}
-
-#[cfg(all(not(windows), feature = "std"))]
-unsafe fn alloc_zeroed_bytes(bytes: usize) -> *mut u8 {
-    let Ok(layout) = core::alloc::Layout::from_size_align(bytes.max(1), 8) else {
-        return ptr::null_mut();
-    };
-    unsafe { std::alloc::alloc_zeroed(layout) }
-}
-
-#[cfg(all(not(windows), feature = "std"))]
-unsafe fn free_bytes(ptr: *mut u8, bytes: usize) {
-    if ptr.is_null() {
-        return;
-    }
-    if let Ok(layout) = core::alloc::Layout::from_size_align(bytes.max(1), 8) {
-        unsafe { std::alloc::dealloc(ptr, layout) };
-    }
-}
-
-#[cfg(all(not(windows), not(feature = "std")))]
-unsafe fn alloc_zeroed_bytes(_bytes: usize) -> *mut u8 {
-    ptr::null_mut()
-}
-
-#[cfg(all(not(windows), not(feature = "std")))]
-unsafe fn free_bytes(_ptr: *mut u8, _bytes: usize) {}
+use crate::native_pool::{alloc_zeroed_bytes, free_bytes};
 
 pub const fn query_stride(kind: u32) -> u32 {
     match kind {

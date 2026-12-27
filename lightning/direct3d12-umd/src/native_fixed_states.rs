@@ -8,10 +8,7 @@ use crate::native_objects::{
     self, KIND_BLEND_STATE, KIND_DEPTH_STENCIL_STATE, KIND_ELEMENT_LAYOUT, KIND_RASTERIZER_STATE,
 };
 use core::cell::UnsafeCell;
-// This module also builds alone for the fixed-state header generator.
-#[path = "native_formats.rs"]
-#[allow(dead_code)]
-mod formats;
+use crate::native_images::formats;
 
 pub const BUNDLE_VERSION: u32 = 1;
 pub const RGBA_WRITE_MASK: u32 = 15;

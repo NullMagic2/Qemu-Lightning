@@ -340,20 +340,50 @@ impl Registry {
         })
     }
 
-    fn slot(&self, device: usize, cookie: u64, address: usize) -> Option<(usize, usize)> {
-        self.heaps.iter().enumerate().find_map(|(index, heap)| {
-            if heap.state != State::Live || heap.device != device || heap.device_cookie != cookie {
-                return None;
-            }
-            let arena = heap.arena.as_ref()?;
-            let offset = address.checked_sub(arena.address)?;
+    #[inline]
+    fn slot_in_heap(
+        &self,
+        index: usize,
+        device: usize,
+        cookie: u64,
+        address: usize,
+    ) -> Option<usize> {
+        let heap = self.heaps.get(index)?;
+        if heap.state != State::Live || heap.device != device || heap.device_cookie != cookie {
+            return None;
+        }
+        let arena = heap.arena.as_ref()?;
+        let offset = address.checked_sub(arena.address)?;
+        if offset >= arena.bytes || !offset.is_multiple_of(DESCRIPTOR_BYTES as usize) {
+            return None;
+        }
+        let slot = offset / DESCRIPTOR_BYTES as usize;
+        (slot < heap.count).then_some(slot)
+    }
 
-            if offset >= arena.bytes || !offset.is_multiple_of(DESCRIPTOR_BYTES as usize) {
-                return None;
-            }
-            let slot = offset / DESCRIPTOR_BYTES as usize;
-            (slot < heap.count).then_some((index, slot))
+    fn slot(&self, device: usize, cookie: u64, address: usize) -> Option<(usize, usize)> {
+        (0..self.heaps.len()).find_map(|index| {
+            self.slot_in_heap(index, device, cookie, address)
+                .map(|slot| (index, slot))
         })
+    }
+
+    #[inline]
+    fn slot_hinted(
+        &self,
+        device: usize,
+        cookie: u64,
+        address: usize,
+        hint: &mut Option<usize>,
+    ) -> Option<(usize, usize)> {
+        if let Some(index) = *hint {
+            if let Some(slot) = self.slot_in_heap(index, device, cookie, address) {
+                return Some((index, slot));
+            }
+        }
+        let found = self.slot(device, cookie, address)?;
+        *hint = Some(found.0);
+        Some(found)
     }
 }
 struct Shared(UnsafeCell<Registry>);
@@ -1177,71 +1207,51 @@ impl<S: Default, V> CopyScratch<S, V> {
     }
 }
 /// A descriptor copy owns every participating heap across unlocked Vulkan view
-/// construction. Validate the entire flattened request before any mutation;
-/// commit all slots together, retaining old views until replacement is complete.
-/// CPU handles are opaque range keys and are never dereferenced as foreign data.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ql_dx12_native_descriptor_copy(
+unsafe fn copy_descriptors_generic<S: Copy + Default, V>(
     device: usize,
     device_cookie: u64,
     heap_type: u32,
-    count: u32,
+    require_cpu_visible_non_shader_src: bool,
+    count: usize,
     destinations: *const usize,
     sources: *const usize,
+    validate_and_extract: impl Fn(&Heap, usize, &Heap, usize) -> Result<S, i32>,
+    prepare: impl Fn(S, usize, u64) -> Result<V, i32>,
+    commit_slot: impl Fn(&mut Heap, usize, V, u64) -> Option<V>,
+    release: impl Fn(V),
 ) -> i32 {
-    if count != 0 {
-        if destinations.is_null() || sources.is_null() {
-            return INVALID;
-        }
-        let dst = unsafe { core::slice::from_raw_parts(destinations, count as usize) };
-        let src = unsafe { core::slice::from_raw_parts(sources, count as usize) };
-        let mut ordered = match HeapArray::new(dst.len()) {
-            Ok(slots) => slots, Err(status) => return status,
-        };
-        ordered.copy_from_slice(dst);
-        ordered.sort_unstable();
-        if ordered.windows(2).any(|pair| pair[0] == pair[1])
-            || src.iter().any(|address| ordered.binary_search(address).is_ok()) {
-            return INVALID;
-        }
-    }
-    if heap_type == HEAP_TYPE_SAMPLER {
-        return unsafe {
-            copy_sampler_descriptors(device, device_cookie, count as usize, destinations, sources)
-        };
-    }
-    if heap_type == HEAP_TYPE_RESOURCE {
-        return unsafe {
-            copy_buffer_descriptors(device, device_cookie, count as usize, destinations, sources)
-        };
-    }
-    let count = count as usize;
-    if !matches!(heap_type, HEAP_TYPE_RTV | HEAP_TYPE_DSV)
-        || (count != 0 && (destinations.is_null() || sources.is_null()))
-    {
-        return INVALID;
-    }
-    let CopyScratch { mut locations, mut shapes, mut candidates, mut previous } =
-        match CopyScratch::<RtvShape, View>::new(count) {
-            Ok(scratch) => scratch, Err(status) => return status,
-        };
-    let mut touched=HeapArray::<bool>::empty();
-    let mut cookies=HeapArray::<u64>::empty();
+    let CopyScratch {
+        mut locations,
+        mut shapes,
+        mut candidates,
+        mut previous,
+    } = match CopyScratch::<S, V>::new(count) {
+        Ok(scratch) => scratch,
+        Err(status) => return status,
+    };
+    let mut touched = HeapArray::<bool>::empty();
+    let mut cookies = HeapArray::<u64>::empty();
     let validation = native_objects::with_device_admission(device, device_cookie, || {
         let registry = unsafe { &mut *REGISTRY.0.get() };
-        let heaps=if count==0{0}else{registry.heaps.len()};touched=HeapArray::new(heaps)?;cookies=HeapArray::new(heaps)?;
+        let heaps = if count == 0 { 0 } else { registry.heaps.len() };
+        touched = HeapArray::new(heaps)?;
+        cookies = HeapArray::new(heaps)?;
+        let mut dst_hint = None;
+        let mut src_hint = None;
         for i in 0..count {
             let destination = unsafe { destinations.add(i).read() };
             let source = unsafe { sources.add(i).read() };
             let (dst_heap, dst_slot) = registry
-                .slot(device, device_cookie, destination)
+                .slot_hinted(device, device_cookie, destination, &mut dst_hint)
                 .ok_or(INVALID)?;
             let (src_heap, src_slot) = registry
-                .slot(device, device_cookie, source)
+                .slot_hinted(device, device_cookie, source, &mut src_hint)
                 .ok_or(INVALID)?;
             for h in [dst_heap, src_heap] {
                 let heap = &registry.heaps[h];
-                if heap.heap_type != heap_type {
+                if heap.heap_type != heap_type
+                    || (require_cpu_visible_non_shader_src && heap.flags & HEAP_CPU_VISIBLE == 0)
+                {
                     return Err(INVALID);
                 }
                 if heap.operating {
@@ -1250,16 +1260,17 @@ pub unsafe extern "C" fn ql_dx12_native_descriptor_copy(
                 touched[h] = true;
                 cookies[h] = heap.cookie;
             }
-            if registry.heaps[dst_heap].slots[dst_slot]
-                .as_ref()
-                .is_some_and(|v| v.references != 0)
+            if require_cpu_visible_non_shader_src
+                && registry.heaps[src_heap].flags & HEAP_SHADER_VISIBLE != 0
             {
-                return Err(BUSY);
+                return Err(INVALID);
             }
-            let view = registry.heaps[src_heap].slots[src_slot]
-                .as_ref()
-                .ok_or(INVALID)?;
-            shapes[i] = view.shape;
+            shapes[i] = validate_and_extract(
+                &registry.heaps[dst_heap],
+                dst_slot,
+                &registry.heaps[src_heap],
+                src_slot,
+            )?;
             locations[i] = (dst_heap, dst_slot);
         }
         registry
@@ -1276,28 +1287,15 @@ pub unsafe extern "C" fn ql_dx12_native_descriptor_copy(
     if let Err(status) = validation {
         return status;
     }
-    let finish = || {
-        with_registry(|registry| {
-            for (h, used) in touched.iter().enumerate() {
-                if *used {
-                    assert!(
-                        registry.heaps[h].state == State::Live
-                            && registry.heaps[h].cookie == cookies[h]
-                            && registry.heaps[h].operating,
-                        "descriptor transaction retains exact heap generations"
-                    );
-                    registry.heaps[h].operating = false;
-                }
-            }
-        })
-    };
     let mut status = 0;
     for i in 0..count {
-        let shape = shapes[i];
-        match prepare_attachment_view(device,device_cookie,shape){
-            Ok(view)=>candidates[i]=Some(view),Err(error)=>{status=error;break;}
+        match prepare(shapes[i], device, device_cookie) {
+            Ok(view) => candidates[i] = Some(view),
+            Err(error) => {
+                status = error;
+                break;
+            }
         }
-
     }
     if status >= 0 {
         status = query_status(device, device_cookie);
@@ -1311,20 +1309,16 @@ pub unsafe extern "C" fn ql_dx12_native_descriptor_copy(
                 let (h, slot) = locations[i];
                 let heap = &mut registry.heaps[h];
                 assert!(heap.state == State::Live && heap.cookie == cookies[h] && heap.operating);
-                let mut view = candidates[i]
+                let view = candidates[i]
                     .take()
                     .expect("prepared descriptor owns cloned view");
-                view.generation = start + i as u64;
-                previous[i] = heap.slots[slot].replace(view);
+                let generation = start + i as u64;
+                previous[i] = commit_slot(heap, slot, view, generation);
                 let arena = heap
                     .arena
                     .as_ref()
                     .expect("live heap owns CPU descriptor arena");
-                unsafe {
-                    (arena.address as *mut u64)
-                        .add(slot)
-                        .write(start + i as u64)
-                };
+                unsafe { (arena.address as *mut u64).add(slot).write(generation) };
             }
             registry.next_generation = next;
             Ok(())
@@ -1332,11 +1326,168 @@ pub unsafe extern "C" fn ql_dx12_native_descriptor_copy(
         .map(|_| 0)
         .unwrap_or_else(|error| error);
     }
-    for view in previous.iter_mut().chain(candidates.iter_mut()).filter_map(Option::take) {
-        release_view(view);
+    for view in previous
+        .iter_mut()
+        .chain(candidates.iter_mut())
+        .filter_map(Option::take)
+    {
+        release(view);
     }
-    finish();
+    with_registry(|registry| {
+        for (h, used) in touched.iter().enumerate() {
+            if *used {
+                assert!(
+                    registry.heaps[h].state == State::Live
+                        && registry.heaps[h].cookie == cookies[h]
+                        && registry.heaps[h].operating,
+                    "descriptor transaction retains exact heap generations"
+                );
+                registry.heaps[h].operating = false;
+            }
+        }
+    });
     status
+}
+
+/// construction. Validate the entire flattened request before any mutation;
+/// commit all slots together, retaining old views until replacement is complete.
+/// CPU handles are opaque range keys and are never dereferenced as foreign data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ql_dx12_native_descriptor_copy(
+    device: usize,
+    device_cookie: u64,
+    heap_type: u32,
+    count: u32,
+    destinations: *const usize,
+    sources: *const usize,
+) -> i32 {
+    let count = count as usize;
+    if count != 0 {
+        if destinations.is_null() || sources.is_null() {
+            return INVALID;
+        }
+        let dst = unsafe { core::slice::from_raw_parts(destinations, count) };
+        let src = unsafe { core::slice::from_raw_parts(sources, count) };
+        if count == 1 {
+            if dst[0] == src[0] {
+                return INVALID;
+            }
+        } else {
+            let mut ordered = match HeapArray::new(dst.len()) {
+                Ok(slots) => slots,
+                Err(status) => return status,
+            };
+            ordered.copy_from_slice(dst);
+            ordered.sort_unstable();
+            if ordered.windows(2).any(|pair| pair[0] == pair[1])
+                || src
+                    .iter()
+                    .any(|address| ordered.binary_search(address).is_ok())
+            {
+                return INVALID;
+            }
+        }
+    }
+    match heap_type {
+        HEAP_TYPE_SAMPLER => unsafe {
+            copy_descriptors_generic::<SamplerShape, SamplerView>(
+                device,
+                device_cookie,
+                HEAP_TYPE_SAMPLER,
+                true,
+                count,
+                destinations,
+                sources,
+                |dst_heap, ds, src_heap, ss| {
+                    if dst_heap.samplers[ds]
+                        .as_ref()
+                        .is_some_and(|v| v.references != 0)
+                    {
+                        return Err(BUSY);
+                    }
+                    Ok(src_heap.samplers[ss].as_ref().ok_or(INVALID)?.shape)
+                },
+                prepare_sampler_view,
+                |heap, slot, mut view, generation| {
+                    view.generation = generation;
+                    heap.samplers[slot].replace(view)
+                },
+                release_sampler_view,
+            )
+        },
+        HEAP_TYPE_RESOURCE => unsafe {
+            copy_descriptors_generic::<ResourceDescriptorShape, BufferView>(
+                device,
+                device_cookie,
+                HEAP_TYPE_RESOURCE,
+                true,
+                count,
+                destinations,
+                sources,
+                |dst_heap, ds, src_heap, ss| {
+                    if dst_heap.buffers[ds]
+                        .as_ref()
+                        .is_some_and(|v| v.references != 0)
+                    {
+                        return Err(BUSY);
+                    }
+                    let source = src_heap.buffers[ss].as_ref().ok_or(INVALID)?;
+                    Ok(source.sampled_image.as_ref().map_or(
+                        source.counter.as_ref().map_or(
+                            ResourceDescriptorShape::Buffer(source.shape, source.mapping),
+                            |counter| {
+                                ResourceDescriptorShape::CounterBuffer(source.shape, counter.shape)
+                            },
+                        ),
+                        |sampled| {
+                            if source.shape.kind == 7 {
+                                ResourceDescriptorShape::StorageImage(sampled.shape)
+                            } else {
+                                ResourceDescriptorShape::Image(
+                                    sampled.shape,
+                                    sampled.component_mapping,
+                                    sampled.min_lod_bits,
+                                )
+                            }
+                        },
+                    ))
+                },
+                prepare_resource_view,
+                |heap, slot, mut view, generation| {
+                    view.generation = generation;
+                    heap.buffers[slot].replace(view)
+                },
+                release_buffer_view,
+            )
+        },
+        HEAP_TYPE_RTV | HEAP_TYPE_DSV => unsafe {
+            copy_descriptors_generic::<RtvShape, View>(
+                device,
+                device_cookie,
+                heap_type,
+                false,
+                count,
+                destinations,
+                sources,
+                |dst_heap, ds, src_heap, ss| {
+                    if dst_heap.slots[ds]
+                        .as_ref()
+                        .is_some_and(|v| v.references != 0)
+                    {
+                        return Err(BUSY);
+                    }
+                    Ok(src_heap.slots[ss].as_ref().ok_or(INVALID)?.shape)
+                },
+                |shape, dev, dev_cookie| prepare_attachment_view(dev, dev_cookie, shape),
+                |heap, slot, mut view, generation| {
+                    view.generation = generation;
+                    heap.slots[slot].replace(view)
+                },
+                release_view,
+            )
+        },
+        _ => INVALID,
+    }
 }
 
 /// Metadata for CPU-produced descriptors. Execution consumers must separately
@@ -1842,119 +1993,6 @@ pub unsafe extern "C" fn ql_dx12_native_descriptor_gpu_start(
 /// Atomic resource-descriptor copies retain each source's exact buffer owner.
 /// Shader-visible heaps are destinations only; all overlap is rejected before
 /// mutation and allocation/owner failure leaves every prior destination intact.
-unsafe fn copy_buffer_descriptors(
-    device: usize,
-    cookie: u64,
-    count: usize,
-    destinations: *const usize,
-    sources: *const usize,
-) -> i32 {
-    let CopyScratch { mut locations, mut shapes, mut candidates, mut previous } =
-        match CopyScratch::<ResourceDescriptorShape, BufferView>::new(count) {
-            Ok(scratch) => scratch, Err(status) => return status,
-        };
-    let mut touched=HeapArray::<bool>::empty();
-    let mut cookies=HeapArray::<u64>::empty();
-    let validation = native_objects::with_device_admission(device, cookie, || {
-        let registry = unsafe { &mut *REGISTRY.0.get() };
-        let heaps=if count==0{0}else{registry.heaps.len()};touched=HeapArray::new(heaps)?;cookies=HeapArray::new(heaps)?;
-        for i in 0..count {
-            let dst = unsafe { destinations.add(i).read() };
-            let src = unsafe { sources.add(i).read() };
-            let (dh, ds) = registry.slot(device, cookie, dst).ok_or(INVALID)?;
-            let (sh, ss) = registry.slot(device, cookie, src).ok_or(INVALID)?;
-            for h in [dh, sh] {
-                let heap = &registry.heaps[h];
-                if heap.heap_type != HEAP_TYPE_RESOURCE || heap.flags & HEAP_CPU_VISIBLE == 0 {
-                    return Err(INVALID);
-                }
-                if heap.operating {
-                    return Err(BUSY);
-                }
-                touched[h] = true;
-                cookies[h] = heap.cookie;
-            }
-            if registry.heaps[sh].flags & HEAP_SHADER_VISIBLE != 0 {
-                return Err(INVALID);
-            }
-            if registry.heaps[dh].buffers[ds]
-                .as_ref()
-                .is_some_and(|v| v.references != 0)
-            {
-                return Err(BUSY);
-            }
-            let source = registry.heaps[sh].buffers[ss].as_ref().ok_or(INVALID)?;
-            shapes[i] = source.sampled_image.as_ref().map_or(
-                source.counter.as_ref().map_or(ResourceDescriptorShape::Buffer(source.shape,source.mapping),
-                    |counter| ResourceDescriptorShape::CounterBuffer(source.shape, counter.shape)),
-                |sampled| if source.shape.kind==7{ResourceDescriptorShape::StorageImage(sampled.shape)}else{ResourceDescriptorShape::Image(sampled.shape,sampled.component_mapping,sampled.min_lod_bits)});
-
-            locations[i] = (dh, ds);
-        }
-        for (h, used) in touched.iter().enumerate() {
-            if *used {
-                registry.heaps[h].operating = true;
-            }
-        }
-        Ok(())
-    });
-    if let Err(e) = validation {
-        return e;
-    }
-    let mut status = 0;
-    for i in 0..count {
-        match prepare_resource_view(shapes[i], device, cookie) {
-            Ok(v) => candidates[i] = Some(v),
-            Err(e) => {
-                status = e;
-                break;
-            }
-        }
-    }
-    if status >= 0 {
-        status = query_status(device, cookie);
-    }
-    if status >= 0 {
-        status = native_objects::with_device_admission(device, cookie, || {
-            let registry = unsafe { &mut *REGISTRY.0.get() };
-            let start = registry.next_generation;
-            let next = start.checked_add(count as u64).ok_or(NO_MEMORY)?;
-            for i in 0..count {
-                let (h, s) = locations[i];
-                let heap = &mut registry.heaps[h];
-                assert!(heap.state == State::Live && heap.cookie == cookies[h] && heap.operating);
-                let mut view = candidates[i].take().unwrap();
-                view.generation = start + i as u64;
-                previous[i] = heap.buffers[s].replace(view);
-                unsafe {
-                    (heap.arena.as_ref().unwrap().address as *mut u64)
-                        .add(s)
-                        .write(start + i as u64)
-                };
-            }
-            registry.next_generation = next;
-            Ok(())
-        })
-        .map(|_| 0)
-        .unwrap_or_else(|e| e);
-    }
-    for v in previous.iter_mut().chain(candidates.iter_mut()).filter_map(Option::take) {
-        release_buffer_view(v);
-    }
-    with_registry(|registry| {
-        for (h, used) in touched.iter().enumerate() {
-            if *used {
-                assert!(
-                    registry.heaps[h].state == State::Live
-                        && registry.heaps[h].cookie == cookies[h]
-                        && registry.heaps[h].operating
-                );
-                registry.heaps[h].operating = false;
-            }
-        }
-    });
-    status
-}
 /// An additive exact-size inspection contract is useful to command consumers;
 /// it never reveals a raw native pointer or supplies an execution lease.
 #[unsafe(no_mangle)]
@@ -2891,117 +2929,6 @@ pub unsafe extern "C" fn ql_dx12_native_descriptor_create_sampler(
     status
 }
 
-unsafe fn copy_sampler_descriptors(
-    device: usize,
-    cookie: u64,
-    count: usize,
-    destinations: *const usize,
-    sources: *const usize,
-) -> i32 {
-    let CopyScratch { mut locations, mut shapes, mut candidates, mut previous } =
-        match CopyScratch::<SamplerShape, SamplerView>::new(count) {
-            Ok(scratch) => scratch, Err(status) => return status,
-        };
-    let mut touched=HeapArray::<bool>::empty();
-    let mut cookies=HeapArray::<u64>::empty();
-    let validation = native_objects::with_device_admission(device, cookie, || {
-        let registry = unsafe { &mut *REGISTRY.0.get() };
-        let heaps=if count==0{0}else{registry.heaps.len()};touched=HeapArray::new(heaps)?;cookies=HeapArray::new(heaps)?;
-        for i in 0..count {
-            let dst = unsafe { destinations.add(i).read() };
-            let src = unsafe { sources.add(i).read() };
-            let (dh, ds) = registry.slot(device, cookie, dst).ok_or(INVALID)?;
-            let (sh, ss) = registry.slot(device, cookie, src).ok_or(INVALID)?;
-            for h in [dh, sh] {
-                let heap = &registry.heaps[h];
-                if heap.heap_type != HEAP_TYPE_SAMPLER || heap.flags & HEAP_CPU_VISIBLE == 0 {
-                    return Err(INVALID);
-                }
-                if heap.operating {
-                    return Err(BUSY);
-                }
-                touched[h] = true;
-                cookies[h] = heap.cookie;
-            }
-            if registry.heaps[sh].flags & HEAP_SHADER_VISIBLE != 0 {
-                return Err(INVALID);
-            }
-            if registry.heaps[dh].samplers[ds]
-                .as_ref()
-                .is_some_and(|v| v.references != 0)
-            {
-                return Err(BUSY);
-            }
-            shapes[i] = registry.heaps[sh].samplers[ss]
-                .as_ref()
-                .ok_or(INVALID)?
-                .shape;
-            locations[i] = (dh, ds);
-        }
-        for (h, used) in touched.iter().enumerate() {
-            if *used {
-                registry.heaps[h].operating = true;
-            }
-        }
-        Ok(())
-    });
-    if let Err(e) = validation {
-        return e;
-    }
-    let mut status = 0;
-    for i in 0..count {
-        match prepare_sampler_view(shapes[i], device, cookie) {
-            Ok(v) => candidates[i] = Some(v),
-            Err(e) => {
-                status = e;
-                break;
-            }
-        }
-    }
-    if status >= 0 {
-        status = query_status(device, cookie);
-    }
-    if status >= 0 {
-        status = native_objects::with_device_admission(device, cookie, || {
-            let registry = unsafe { &mut *REGISTRY.0.get() };
-            let start = registry.next_generation;
-            let next = start.checked_add(count as u64).ok_or(NO_MEMORY)?;
-            for i in 0..count {
-                let (h, s) = locations[i];
-                let heap = &mut registry.heaps[h];
-                assert!(heap.state == State::Live && heap.cookie == cookies[h] && heap.operating);
-                let mut view = candidates[i].take().unwrap();
-                view.generation = start + i as u64;
-                previous[i] = heap.samplers[s].replace(view);
-                unsafe {
-                    (heap.arena.as_ref().unwrap().address as *mut u64)
-                        .add(s)
-                        .write(start + i as u64)
-                };
-            }
-            registry.next_generation = next;
-            Ok(())
-        })
-        .map(|_| 0)
-        .unwrap_or_else(|e| e);
-    }
-    for v in previous.iter_mut().chain(candidates.iter_mut()).filter_map(Option::take) {
-        release_sampler_view(v);
-    }
-    with_registry(|registry| {
-        for (h, used) in touched.iter().enumerate() {
-            if *used {
-                assert!(
-                    registry.heaps[h].state == State::Live
-                        && registry.heaps[h].cookie == cookies[h]
-                        && registry.heaps[h].operating
-                );
-                registry.heaps[h].operating = false;
-            }
-        }
-    });
-    status
-}
 /// An additive exact-size inspection contract is useful to command consumers;
 /// it never reveals a raw native pointer or supplies an execution lease.
 #[unsafe(no_mangle)]

@@ -139,6 +139,13 @@ pub const fn is_promotable_from_common(state: u32) -> bool {
         || (state != 0 && (state & !STATE_GENERIC_READ) == 0)
 }
 
+/// Returns true if `current` is coherent with a subsequent transition's `before` state
+/// (exact match, or implicit promotion from `COMMON`).
+#[inline]
+const fn state_matches_before(current: u32, before: u32) -> bool {
+    current == before || (current == STATE_COMMON && is_promotable_from_common(before))
+}
+
 /// Returns true if two subresource selectors overlap (either equal or one is `ALL_SUBRESOURCES`).
 #[inline]
 pub const fn subresources_overlap(a: u32, b: u32) -> bool {
@@ -157,6 +164,17 @@ pub struct SubresourceTransitionEntry {
     pub requires_incoming_state: bool,
 }
 
+impl SubresourceTransitionEntry {
+    const EMPTY: Self = Self {
+        resource: 0,
+        cookie: 0,
+        subresource: 0,
+        first_before: 0,
+        current: 0,
+        requires_incoming_state: false,
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SplitBarrierEntry {
     pub resource: usize,
@@ -166,12 +184,31 @@ pub struct SplitBarrierEntry {
     pub after: u32,
 }
 
+impl SplitBarrierEntry {
+    const EMPTY: Self = Self {
+        resource: 0,
+        cookie: 0,
+        subresource: 0,
+        before: 0,
+        after: 0,
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AliasingBarrierEntry {
     pub before_resource: usize,
     pub before_cookie: u64,
     pub after_resource: usize,
     pub after_cookie: u64,
+}
+
+impl AliasingBarrierEntry {
+    const EMPTY: Self = Self {
+        before_resource: 0,
+        before_cookie: 0,
+        after_resource: 0,
+        after_cookie: 0,
+    };
 }
 
 /// Outcome of recording a barrier into a `SubresourceStateLedger`.
@@ -187,17 +224,18 @@ pub struct BarrierRecordOutcome {
 }
 
 /// Per-command-list subresource state, split-barrier, and aliasing-barrier ledger.
-/// Tracks:
-/// - First required incoming state & latest outgoing state per `(resource, subresource)`
-/// - Open `BEGIN_ONLY` split transitions (may be closed in the same list or a later list)
-/// - Unmatched `END_ONLY` split transitions (expecting a `BEGIN_ONLY` from a prior list)
-/// - Aliasing barriers (`before -> after`)
+/// Uses dense length-tracked arrays so common-case queries (e.g. zero open splits)
+/// execute in O(1) and scans touch only active entries.
 #[derive(Clone)]
 pub struct SubresourceStateLedger {
-    transitions: [Option<SubresourceTransitionEntry>; LEDGER_STATE_CAPACITY],
-    open_splits: [Option<SplitBarrierEntry>; LEDGER_SPLIT_CAPACITY],
-    incoming_end_splits: [Option<SplitBarrierEntry>; LEDGER_SPLIT_CAPACITY],
-    aliasing: [Option<AliasingBarrierEntry>; LEDGER_ALIAS_CAPACITY],
+    transitions: [SubresourceTransitionEntry; LEDGER_STATE_CAPACITY],
+    transitions_len: usize,
+    open_splits: [SplitBarrierEntry; LEDGER_SPLIT_CAPACITY],
+    open_splits_len: usize,
+    incoming_end_splits: [SplitBarrierEntry; LEDGER_SPLIT_CAPACITY],
+    incoming_end_splits_len: usize,
+    aliasing: [AliasingBarrierEntry; LEDGER_ALIAS_CAPACITY],
+    aliasing_stored: usize,
     aliasing_count: usize,
 }
 
@@ -210,35 +248,47 @@ impl Default for SubresourceStateLedger {
 impl SubresourceStateLedger {
     pub const fn new() -> Self {
         Self {
-            transitions: [None; LEDGER_STATE_CAPACITY],
-            open_splits: [None; LEDGER_SPLIT_CAPACITY],
-            incoming_end_splits: [None; LEDGER_SPLIT_CAPACITY],
-            aliasing: [None; LEDGER_ALIAS_CAPACITY],
+            transitions: [SubresourceTransitionEntry::EMPTY; LEDGER_STATE_CAPACITY],
+            transitions_len: 0,
+            open_splits: [SplitBarrierEntry::EMPTY; LEDGER_SPLIT_CAPACITY],
+            open_splits_len: 0,
+            incoming_end_splits: [SplitBarrierEntry::EMPTY; LEDGER_SPLIT_CAPACITY],
+            incoming_end_splits_len: 0,
+            aliasing: [AliasingBarrierEntry::EMPTY; LEDGER_ALIAS_CAPACITY],
+            aliasing_stored: 0,
             aliasing_count: 0,
         }
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
-        self.transitions.iter().all(Option::is_none)
-            && self.open_splits.iter().all(Option::is_none)
-            && self.incoming_end_splits.iter().all(Option::is_none)
+        self.transitions_len == 0
+            && self.open_splits_len == 0
+            && self.incoming_end_splits_len == 0
             && self.aliasing_count == 0
     }
 
+    #[inline]
     pub fn open_split_count(&self) -> usize {
-        self.open_splits.iter().flatten().count()
+        self.open_splits_len
     }
 
+    #[inline]
     pub fn incoming_end_split_count(&self) -> usize {
-        self.incoming_end_splits.iter().flatten().count()
+        self.incoming_end_splits_len
     }
 
+    #[inline]
     pub fn aliasing_count(&self) -> usize {
         self.aliasing_count
     }
 
+    #[inline]
     pub fn has_open_split(&self, resource: usize, cookie: u64, subresource: u32) -> bool {
-        self.open_splits.iter().flatten().any(|split| {
+        if self.open_splits_len == 0 {
+            return false;
+        }
+        self.open_splits[..self.open_splits_len].iter().any(|split| {
             split.resource == resource
                 && split.cookie == cookie
                 && subresources_overlap(split.subresource, subresource)
@@ -246,21 +296,19 @@ impl SubresourceStateLedger {
     }
 
     pub fn current_state(&self, resource: usize, cookie: u64, subresource: u32) -> Option<u32> {
-        // Exact subresource match takes precedence; otherwise fall back to ALL_SUBRESOURCES.
-        if let Some(entry) = self.transitions.iter().flatten().find(|entry| {
-            entry.resource == resource && entry.cookie == cookie && entry.subresource == subresource
-        }) {
-            return Some(entry.current);
+        // Single pass: exact subresource match returns immediately; track ALL_SUBRESOURCES fallback.
+        let mut all_subresources_state = None;
+        for entry in &self.transitions[..self.transitions_len] {
+            if entry.resource == resource && entry.cookie == cookie {
+                if entry.subresource == subresource {
+                    return Some(entry.current);
+                }
+                if entry.subresource == ALL_SUBRESOURCES {
+                    all_subresources_state = Some(entry.current);
+                }
+            }
         }
-        self.transitions
-            .iter()
-            .flatten()
-            .find(|entry| {
-                entry.resource == resource
-                    && entry.cookie == cookie
-                    && entry.subresource == ALL_SUBRESOURCES
-            })
-            .map(|entry| entry.current)
+        all_subresources_state
     }
 
     /// Record a transition barrier (`NONE`, `BEGIN_ONLY`, or `END_ONLY`) into this list's ledger.
@@ -285,24 +333,21 @@ impl SubresourceStateLedger {
                 }
                 // If this list already knows the subresource's state, `before` must match (or promote from COMMON).
                 if let Some(current) = self.current_state(resource, cookie, subresource) {
-                    if current != before
-                        && !(current == STATE_COMMON && is_promotable_from_common(before))
-                    {
+                    if !state_matches_before(current, before) {
                         return Err(INVALID);
                     }
                 }
-                let slot = self
-                    .open_splits
-                    .iter_mut()
-                    .find(|entry| entry.is_none())
-                    .ok_or(NO_MEMORY)?;
-                *slot = Some(SplitBarrierEntry {
+                if self.open_splits_len >= LEDGER_SPLIT_CAPACITY {
+                    return Err(NO_MEMORY);
+                }
+                self.open_splits[self.open_splits_len] = SplitBarrierEntry {
                     resource,
                     cookie,
                     subresource,
                     before,
                     after,
-                });
+                };
+                self.open_splits_len += 1;
                 Ok(BarrierRecordOutcome {
                     emit_vulkan_barrier: true,
                     commit_state_transition: false,
@@ -311,19 +356,20 @@ impl SubresourceStateLedger {
             }
             BARRIER_FLAG_END_ONLY => {
                 // Check if there is a matching local BEGIN_ONLY split barrier.
-                let local_index = self.open_splits.iter().position(|entry| {
-                    entry.is_some_and(|split| {
+                let local_index = self.open_splits[..self.open_splits_len]
+                    .iter()
+                    .position(|split| {
                         split.resource == resource
                             && split.cookie == cookie
                             && split.subresource == subresource
-                    })
-                });
+                    });
                 let matched_local_begin = if let Some(index) = local_index {
-                    let open = self.open_splits[index].unwrap();
+                    let open = self.open_splits[index];
                     if open.before != before || open.after != after {
                         return Err(INVALID);
                     }
-                    self.open_splits[index] = None;
+                    self.open_splits_len -= 1;
+                    self.open_splits[index] = self.open_splits[self.open_splits_len];
                     true
                 } else {
                     // Reject partial overlap with a different open split on the same resource.
@@ -331,21 +377,27 @@ impl SubresourceStateLedger {
                         return Err(INVALID);
                     }
                     // Record as an incoming END_ONLY to be paired with a predecessor list's BEGIN_ONLY.
-                    let slot = self
-                        .incoming_end_splits
-                        .iter_mut()
-                        .find(|entry| entry.is_none())
-                        .ok_or(NO_MEMORY)?;
-                    *slot = Some(SplitBarrierEntry {
+                    if self.incoming_end_splits_len >= LEDGER_SPLIT_CAPACITY {
+                        return Err(NO_MEMORY);
+                    }
+                    self.incoming_end_splits[self.incoming_end_splits_len] = SplitBarrierEntry {
                         resource,
                         cookie,
                         subresource,
                         before,
                         after,
-                    });
+                    };
+                    self.incoming_end_splits_len += 1;
                     false
                 };
-                self.upsert_transition(resource, cookie, subresource, before, after, !matched_local_begin)?;
+                self.upsert_transition(
+                    resource,
+                    cookie,
+                    subresource,
+                    before,
+                    after,
+                    !matched_local_begin,
+                )?;
                 Ok(BarrierRecordOutcome {
                     emit_vulkan_barrier: true,
                     commit_state_transition: true,
@@ -358,9 +410,7 @@ impl SubresourceStateLedger {
                     return Err(INVALID);
                 }
                 if let Some(current) = self.current_state(resource, cookie, subresource) {
-                    if current != before
-                        && !(current == STATE_COMMON && is_promotable_from_common(before))
-                    {
+                    if !state_matches_before(current, before) {
                         return Err(INVALID);
                     }
                 }
@@ -402,13 +452,14 @@ impl SubresourceStateLedger {
         {
             return Err(INVALID);
         }
-        if let Some(slot) = self.aliasing.iter_mut().find(|entry| entry.is_none()) {
-            *slot = Some(AliasingBarrierEntry {
+        if self.aliasing_stored < LEDGER_ALIAS_CAPACITY {
+            self.aliasing[self.aliasing_stored] = AliasingBarrierEntry {
                 before_resource,
                 before_cookie,
                 after_resource,
                 after_cookie,
-            });
+            };
+            self.aliasing_stored += 1;
         }
         self.aliasing_count = self.aliasing_count.saturating_add(1);
         Ok(BarrierRecordOutcome {
@@ -427,46 +478,51 @@ impl SubresourceStateLedger {
         after: u32,
         require_incoming: bool,
     ) -> Result<(), i32> {
-        if let Some(entry) = self.transitions.iter_mut().flatten().find(|entry| {
-            entry.resource == resource && entry.cookie == cookie && entry.subresource == subresource
-        }) {
-            entry.current = after;
-            return Ok(());
-        }
-        // If transitioning ALL_SUBRESOURCES, update any existing per-subresource entries for this resource.
-        if subresource == ALL_SUBRESOURCES {
-            for entry in self.transitions.iter_mut().flatten() {
-                if entry.resource == resource && entry.cookie == cookie {
+        let mut exact_found = false;
+        for entry in &mut self.transitions[..self.transitions_len] {
+            if entry.resource == resource && entry.cookie == cookie {
+                if entry.subresource == subresource {
+                    entry.current = after;
+                    exact_found = true;
+                    if subresource != ALL_SUBRESOURCES {
+                        return Ok(());
+                    }
+                } else if subresource == ALL_SUBRESOURCES {
                     entry.current = after;
                 }
             }
         }
-        let slot = self
-            .transitions
-            .iter_mut()
-            .find(|entry| entry.is_none())
-            .ok_or(NO_MEMORY)?;
-        *slot = Some(SubresourceTransitionEntry {
+        if exact_found {
+            return Ok(());
+        }
+        if self.transitions_len >= LEDGER_STATE_CAPACITY {
+            return Err(NO_MEMORY);
+        }
+        self.transitions[self.transitions_len] = SubresourceTransitionEntry {
             resource,
             cookie,
             subresource,
             first_before: before,
             current: after,
             requires_incoming_state: require_incoming,
-        });
+        };
+        self.transitions_len += 1;
         Ok(())
     }
 
-    pub fn transitions(&self) -> impl Iterator<Item = &SubresourceTransitionEntry> {
-        self.transitions.iter().flatten()
+    #[inline]
+    pub fn transitions(&self) -> core::slice::Iter<'_, SubresourceTransitionEntry> {
+        self.transitions[..self.transitions_len].iter()
     }
 
-    pub fn open_splits(&self) -> impl Iterator<Item = &SplitBarrierEntry> {
-        self.open_splits.iter().flatten()
+    #[inline]
+    pub fn open_splits(&self) -> core::slice::Iter<'_, SplitBarrierEntry> {
+        self.open_splits[..self.open_splits_len].iter()
     }
 
-    pub fn incoming_end_splits(&self) -> impl Iterator<Item = &SplitBarrierEntry> {
-        self.incoming_end_splits.iter().flatten()
+    #[inline]
+    pub fn incoming_end_splits(&self) -> core::slice::Iter<'_, SplitBarrierEntry> {
+        self.incoming_end_splits[..self.incoming_end_splits_len].iter()
     }
 }
 
@@ -493,10 +549,12 @@ pub struct BatchHandoffSummary {
 pub fn validate_batch_handoff(
     ledgers: &[Option<&SubresourceStateLedger>],
 ) -> Result<BatchHandoffSummary, i32> {
-    let mut running_states: [Option<(usize, u64, u32, u32)>; LEDGER_STATE_CAPACITY] =
-        [None; LEDGER_STATE_CAPACITY];
-    let mut running_splits: [Option<SplitBarrierEntry>; LEDGER_SPLIT_CAPACITY] =
-        [None; LEDGER_SPLIT_CAPACITY];
+    let mut running_states: [(usize, u64, u32, u32); LEDGER_STATE_CAPACITY] =
+        [(0, 0, 0, 0); LEDGER_STATE_CAPACITY];
+    let mut running_states_len = 0usize;
+    let mut running_splits: [SplitBarrierEntry; LEDGER_SPLIT_CAPACITY] =
+        [SplitBarrierEntry::EMPTY; LEDGER_SPLIT_CAPACITY];
+    let mut running_splits_len = 0usize;
     let mut cross_list_transitions = 0usize;
     let mut cross_list_splits_completed = 0usize;
     let mut total_aliasing_barriers = 0usize;
@@ -505,111 +563,121 @@ pub fn validate_batch_handoff(
         total_aliasing_barriers = total_aliasing_barriers.saturating_add(ledger.aliasing_count());
 
         // 1. Match incoming END_ONLY splits against open splits carried from earlier lists.
-        for end_split in ledger.incoming_end_splits() {
-            if let Some(pos) = running_splits.iter().position(|entry| {
-                entry.is_some_and(|open| {
+        if ledger.incoming_end_splits_len != 0 && running_splits_len != 0 {
+            for end_split in ledger.incoming_end_splits() {
+                if let Some(pos) = running_splits[..running_splits_len].iter().position(|open| {
                     open.resource == end_split.resource
                         && open.cookie == end_split.cookie
                         && subresources_overlap(open.subresource, end_split.subresource)
-                })
-            }) {
-                let open = running_splits[pos].unwrap();
-                if open.subresource != end_split.subresource
-                    || open.before != end_split.before
-                    || open.after != end_split.after
-                {
-                    return Err(INVALID);
+                }) {
+                    let open = running_splits[pos];
+                    if open.subresource != end_split.subresource
+                        || open.before != end_split.before
+                        || open.after != end_split.after
+                    {
+                        return Err(INVALID);
+                    }
+                    running_splits_len -= 1;
+                    running_splits[pos] = running_splits[running_splits_len];
+                    cross_list_splits_completed += 1;
                 }
-                running_splits[pos] = None;
-                cross_list_splits_completed += 1;
             }
         }
 
         // 2. Check that ordinary transitions in this list are coherent with carried states
         //    and do not violate any still-open split barriers from earlier lists.
         for transition in ledger.transitions() {
-            let was_incoming_end = ledger.incoming_end_splits().any(|s| {
-                s.resource == transition.resource
-                    && s.cookie == transition.cookie
-                    && s.subresource == transition.subresource
-            });
-            if !was_incoming_end
-                && running_splits.iter().flatten().any(|open| {
-                    open.resource == transition.resource
-                        && open.cookie == transition.cookie
-                        && subresources_overlap(open.subresource, transition.subresource)
-                })
-            {
-                return Err(INVALID);
-            }
-            if let Some(prev) = running_states.iter().flatten().find(|&&(r, c, s, _)| {
-                r == transition.resource
-                    && c == transition.cookie
-                    && subresources_overlap(s, transition.subresource)
-            }) {
-                let prev_state = prev.3;
-                if transition.requires_incoming_state
-                    && prev_state != transition.first_before
-                    && !(prev_state == STATE_COMMON
-                        && is_promotable_from_common(transition.first_before))
+            if running_splits_len != 0 {
+                let was_incoming_end = ledger.incoming_end_splits_len != 0
+                    && ledger.incoming_end_splits().any(|s| {
+                        s.resource == transition.resource
+                            && s.cookie == transition.cookie
+                            && s.subresource == transition.subresource
+                    });
+                if !was_incoming_end
+                    && running_splits[..running_splits_len].iter().any(|open| {
+                        open.resource == transition.resource
+                            && open.cookie == transition.cookie
+                            && subresources_overlap(open.subresource, transition.subresource)
+                    })
                 {
                     return Err(INVALID);
                 }
-                cross_list_transitions += 1;
+            }
+            if running_states_len != 0 {
+                if let Some(&(_, _, _, prev_state)) =
+                    running_states[..running_states_len]
+                        .iter()
+                        .find(|&&(r, c, s, _)| {
+                            r == transition.resource
+                                && c == transition.cookie
+                                && subresources_overlap(s, transition.subresource)
+                        })
+                {
+                    if transition.requires_incoming_state
+                        && !state_matches_before(prev_state, transition.first_before)
+                    {
+                        return Err(INVALID);
+                    }
+                    cross_list_transitions += 1;
+                }
             }
         }
 
         // 3. Merge this list's outgoing states into running_states.
         for transition in ledger.transitions() {
-            if let Some(slot) = running_states.iter_mut().find(|entry| {
-                entry.is_some_and(|(r, c, s, _)| {
-                    r == transition.resource
-                        && c == transition.cookie
-                        && s == transition.subresource
+            if let Some(slot) = running_states[..running_states_len]
+                .iter_mut()
+                .find(|(r, c, s, _)| {
+                    *r == transition.resource
+                        && *c == transition.cookie
+                        && *s == transition.subresource
                 })
-            }) {
-                *slot = Some((
+            {
+                slot.3 = transition.current;
+            } else if running_states_len < LEDGER_STATE_CAPACITY {
+                running_states[running_states_len] = (
                     transition.resource,
                     transition.cookie,
                     transition.subresource,
                     transition.current,
-                ));
-            } else if let Some(slot) = running_states.iter_mut().find(|entry| entry.is_none()) {
-                *slot = Some((
-                    transition.resource,
-                    transition.cookie,
-                    transition.subresource,
-                    transition.current,
-                ));
+                );
+                running_states_len += 1;
             }
         }
 
         // 4. Carry forward any trailing BEGIN_ONLY splits opened by this list.
         for open_split in ledger.open_splits() {
-            if running_splits.iter().flatten().any(|existing| {
-                existing.resource == open_split.resource
-                    && existing.cookie == open_split.cookie
-                    && subresources_overlap(existing.subresource, open_split.subresource)
-            }) {
+            if running_splits_len != 0
+                && running_splits[..running_splits_len].iter().any(|existing| {
+                    existing.resource == open_split.resource
+                        && existing.cookie == open_split.cookie
+                        && subresources_overlap(existing.subresource, open_split.subresource)
+                })
+            {
                 return Err(INVALID);
             }
             // Validate open_split.before against carried state if known.
-            if let Some(prev) = running_states.iter().flatten().find(|&&(r, c, s, _)| {
-                r == open_split.resource
-                    && c == open_split.cookie
-                    && subresources_overlap(s, open_split.subresource)
-            }) {
-                if prev.3 != open_split.before
-                    && !(prev.3 == STATE_COMMON && is_promotable_from_common(open_split.before))
+            if running_states_len != 0 {
+                if let Some(&(_, _, _, prev_state)) =
+                    running_states[..running_states_len]
+                        .iter()
+                        .find(|&&(r, c, s, _)| {
+                            r == open_split.resource
+                                && c == open_split.cookie
+                                && subresources_overlap(s, open_split.subresource)
+                        })
                 {
-                    return Err(INVALID);
+                    if !state_matches_before(prev_state, open_split.before) {
+                        return Err(INVALID);
+                    }
                 }
             }
-            let slot = running_splits
-                .iter_mut()
-                .find(|entry| entry.is_none())
-                .ok_or(NO_MEMORY)?;
-            *slot = Some(*open_split);
+            if running_splits_len >= LEDGER_SPLIT_CAPACITY {
+                return Err(NO_MEMORY);
+            }
+            running_splits[running_splits_len] = *open_split;
+            running_splits_len += 1;
         }
     }
 
@@ -617,7 +685,7 @@ pub fn validate_batch_handoff(
         lists_validated: ledgers.len(),
         cross_list_transitions,
         cross_list_splits_completed,
-        trailing_open_splits: running_splits.iter().flatten().count(),
+        trailing_open_splits: running_splits_len,
         total_aliasing_barriers,
     })
 }

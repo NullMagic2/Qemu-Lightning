@@ -14,12 +14,12 @@ const E_OUTOFMEMORY: i32 = 0x8007_000Eu32 as i32;
 const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
 const E_FAIL: i32 = 0x8000_4005u32 as i32;
 const DXGI_ERROR_MORE_DATA: i32 = 0x887A_0003u32 as i32;
+#[cfg(all(test, feature = "std"))]
 const DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
 
 const VK_SUCCESS: i32 = 0;
 const VK_INCOMPLETE: i32 = 5;
-const VK_ERROR_OUT_OF_HOST_MEMORY: i32 = -1;
-const VK_ERROR_OUT_OF_DEVICE_MEMORY: i32 = -2;
+#[cfg(all(test, feature = "std"))]
 const VK_ERROR_DEVICE_LOST: i32 = -4;
 
 const VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO: u32 = 17;
@@ -413,54 +413,9 @@ mod host_stubs {
 #[cfg(not(windows))]
 use host_stubs::*;
 
-#[cfg(windows)]
-unsafe fn alloc_owner() -> *mut ComputeOwner {
-    const HEAP_ZERO_MEMORY: u32 = 0x0000_0008;
-    unsafe extern "system" {
-        fn GetProcessHeap() -> *mut c_void;
-        fn HeapAlloc(heap: *mut c_void, flags: u32, bytes: usize) -> *mut c_void;
-    }
-    unsafe { HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size_of::<ComputeOwner>()).cast() }
-}
-
-#[cfg(windows)]
-unsafe fn free_owner(ptr: *mut ComputeOwner) {
-    unsafe extern "system" {
-        fn GetProcessHeap() -> *mut c_void;
-        fn HeapFree(heap: *mut c_void, flags: u32, mem: *mut c_void) -> i32;
-    }
-    unsafe {
-        HeapFree(GetProcessHeap(), 0, ptr.cast());
-    }
-}
-
-#[cfg(all(not(windows), feature = "std"))]
-unsafe fn alloc_owner() -> *mut ComputeOwner {
-    let layout = core::alloc::Layout::new::<ComputeOwner>();
-    unsafe { std::alloc::alloc_zeroed(layout).cast() }
-}
-
-#[cfg(all(not(windows), feature = "std"))]
-unsafe fn free_owner(ptr: *mut ComputeOwner) {
-    let layout = core::alloc::Layout::new::<ComputeOwner>();
-    unsafe { std::alloc::dealloc(ptr.cast(), layout) };
-}
-
-#[cfg(all(not(windows), not(feature = "std")))]
-unsafe fn alloc_owner() -> *mut ComputeOwner {
-    ptr::null_mut()
-}
-
-#[cfg(all(not(windows), not(feature = "std")))]
-unsafe fn free_owner(_ptr: *mut ComputeOwner) {}
-
-fn pipeline_result(status: i32) -> i32 {
-    match status {
-        VK_ERROR_DEVICE_LOST => DXGI_ERROR_DEVICE_REMOVED,
-        VK_ERROR_OUT_OF_HOST_MEMORY | VK_ERROR_OUT_OF_DEVICE_MEMORY => E_OUTOFMEMORY,
-        _ => E_FAIL,
-    }
-}
+use crate::native_pool::{
+    alloc_zeroed as alloc_owner, free_mem as free_owner, vk_result_to_hresult as pipeline_result,
+};
 
 unsafe fn cache_prepare(
     device: usize,
@@ -586,7 +541,7 @@ unsafe fn compute_pipeline_create(
     let create: VkCreateComputePipelines = unsafe { core::mem::transmute(create_p) };
     let destroy: VkDestroyPipeline = unsafe { core::mem::transmute(destroy_p) };
 
-    let owner = unsafe { alloc_owner() };
+    let owner = unsafe { alloc_owner::<ComputeOwner>() };
     if owner.is_null() {
         return E_OUTOFMEMORY;
     }
