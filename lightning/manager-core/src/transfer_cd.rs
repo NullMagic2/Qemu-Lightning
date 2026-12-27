@@ -20,6 +20,10 @@ pub(crate) fn prepare(tools: &Path, root: &Path, configuration: String, force: b
             "autorun.inf",
             b"[autorun]\r\nopen=QemuGuestSetup.exe\r\nlabel=Qemu Guest Setup\r\n".to_vec(),
         ),
+        (
+            "tools.version",
+            format!("{}\n", lightning_protocol::wire::GUEST_TOOLS_VERSION).into_bytes(),
+        ),
     ];
     let catalog_root = tools.join("guest-packages");
     if let Ok(catalog) = lightning_guest_packages::Catalog::load(&catalog_root) {
@@ -129,6 +133,10 @@ mod tests {
                 fs::read(file).unwrap()
             );
         }
+        assert_eq!(
+            fs::read_to_string(out.join("tools.version")).unwrap().trim(),
+            lightning_protocol::wire::GUEST_TOOLS_VERSION
+        );
         fs::remove_file(setup).unwrap();
         assert!(make(false).is_err());
         assert!(make(true).is_err());

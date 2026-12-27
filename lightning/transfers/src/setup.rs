@@ -14,7 +14,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const VERSION: &str = "0.3.0.62";
+const VERSION: &str = super::wire::GUEST_TOOLS_VERSION;
 use super::packages::{self, owned_directory, FILES, MARKER};
 #[cfg(not(test))]
 const GRAPHICS_SETUP: &str = "QemuGraphicsSetup.exe";
@@ -75,7 +75,7 @@ fn config_valid(config: &str) -> io::Result<()> {
 /// Stop the background helper through its Win32 event target.
 /// Use the current user's owned installation path to identify the process.
 #[cfg(not(test))]
-fn close_running_helper(root: &Path, removing: bool) -> io::Result<bool> {
+fn close_running_helper(root: &Path, removing: bool, silent: bool) -> io::Result<bool> {
     const CLOSE_TIMEOUT_MS: u32 = 15_000;
     let retry = || {
         io::Error::other("Guest tools or setup is already starting. Wait a moment and try again.")
@@ -96,7 +96,7 @@ fn close_running_helper(root: &Path, removing: bool) -> io::Result<bool> {
             "End the manually started Guest Tools process in Task Manager, then run setup again.",
         ));
     }
-    if !super::confirm_update(removing) {
+    if !silent && !super::confirm_update(removing) {
         return Ok(false);
     }
 
@@ -113,9 +113,9 @@ fn close_running_helper(root: &Path, removing: bool) -> io::Result<bool> {
 }
 
 /// Stage a complete immutable version before changing either registration key.
-fn install() -> io::Result<Option<String>> {
+fn install(silent: bool) -> io::Result<Option<String>> {
     let source = std::env::current_exe()?.parent().unwrap().to_owned();
-    install_from(&source)
+    install_from_opts(&source, silent)
 }
 
 fn registered_version(root: &Path, startup: &RegistryKey) -> Option<PathBuf> {
@@ -184,7 +184,12 @@ fn offer_cleanup(root: &Path, current: &Path, previous: &Path, source: &Path) {
     }
 }
 
+#[cfg(test)]
 fn install_from(source: &Path) -> io::Result<Option<String>> {
+    install_from_opts(source, false)
+}
+
+fn install_from_opts(source: &Path, silent: bool) -> io::Result<Option<String>> {
     let _setup = process::setup_instance()?;
     for file in &FILES[..2] {
         packages::plain(&source.join(file), false)?;
@@ -196,9 +201,10 @@ fn install_from(source: &Path) -> io::Result<Option<String>> {
     let startup = RegistryKey::open_or_create_hkcu(RUN_KEY)?;
     let uninstall = RegistryKey::open_or_create_hkcu(UNINSTALL_KEY)?;
     let previous = registered_version(&root, &startup);
-    if let Some(have) = uninstall.read_string("DisplayVersion") {
+    let installed_version = uninstall.read_string("DisplayVersion");
+    if let Some(have) = &installed_version {
         if previous.is_some()
-            && compare_versions(&have, VERSION) == Some(std::cmp::Ordering::Greater)
+            && compare_versions(have, VERSION) == Some(std::cmp::Ordering::Greater)
         {
             return Err(io::Error::other(format!(
                 "Guest Tools {have} is newer than {VERSION}. Use newer setup media."
@@ -219,7 +225,17 @@ fn install_from(source: &Path) -> io::Result<Option<String>> {
             .join("transfer.conf");
     }
     packages::plain(&config, false)?;
-    config_valid(&fs::read_to_string(&config)?)?;
+    let config_contents = fs::read_to_string(&config)?;
+    config_valid(&config_contents)?;
+    if silent {
+        if let (Some(prev_dir), Some(have)) = (&previous, &installed_version) {
+            let same_config = fs::read_to_string(prev_dir.join("transfer.conf"))
+                .is_ok_and(|cur| cur == config_contents);
+            if version_at_least(have, VERSION) && same_config {
+                return Ok(None);
+            }
+        }
+    }
     let old_startup = startup.read_raw(RUN_NAME)?;
     let old_uninstall = UNINSTALL_VALUES
         .iter()
@@ -248,7 +264,7 @@ fn install_from(source: &Path) -> io::Result<Option<String>> {
         let instance = match process::instance() {
             #[cfg(not(test))]
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if !close_running_helper(&root, false)? {
+                if !close_running_helper(&root, false, silent)? {
                     return Ok(false);
                 }
                 process::instance()?
@@ -309,6 +325,17 @@ fn install_from(source: &Path) -> io::Result<Option<String>> {
     if !result? {
         return Ok(None);
     }
+    if silent {
+        if let Some(old) = &previous {
+            let keep = [version.as_path(), old.as_path(), source];
+            if let Ok(candidates) = packages::candidates(&root, &keep) {
+                for candidate in &candidates {
+                    let _ = packages::remove_package(&root, candidate, &keep);
+                }
+            }
+        }
+        return Ok(None);
+    }
     #[cfg(not(test))]
     if let Some(old) = &previous {
         offer_cleanup(&root, &version, old, source);
@@ -320,30 +347,8 @@ fn install_from(source: &Path) -> io::Result<Option<String>> {
     Ok(Some(format!("Guest Tools {VERSION} installed for your Windows account. Transfers run in the background now and after sign-in.")))
 }
 
-fn parse_dotted_version(text: &str) -> Option<Vec<u64>> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    trimmed
-        .split('.')
-        .map(|part| part.trim().parse::<u64>().ok())
-        .collect()
-}
-
 fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
-    let a = parse_dotted_version(left)?;
-    let b = parse_dotted_version(right)?;
-    let len = a.len().max(b.len());
-    for i in 0..len {
-        let av = a.get(i).copied().unwrap_or(0);
-        let bv = b.get(i).copied().unwrap_or(0);
-        match av.cmp(&bv) {
-            std::cmp::Ordering::Equal => continue,
-            other => return Some(other),
-        }
-    }
-    Some(std::cmp::Ordering::Equal)
+    super::wire::compare_dotted_versions(left, right)
 }
 
 fn version_at_least(installed: &str, expected: &str) -> bool {
@@ -488,7 +493,7 @@ fn uninstall() -> io::Result<Option<String>> {
     #[cfg(not(test))]
     match process::instance() {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if !close_running_helper(&root, true)? {
+            if !close_running_helper(&root, true, false)? {
                 return Ok(None);
             }
         }
@@ -501,7 +506,8 @@ fn uninstall() -> io::Result<Option<String>> {
 pub fn dispatch(argument: Option<&str>) -> io::Result<Option<String>> {
     match argument {
         Some("--uninstall") => uninstall(),
-        None | Some("--install") => install(),
+        Some("--silent-update") => install(true),
+        None | Some("--install") => install(false),
         _ => Err(io::Error::other("Unknown setup option")),
     }
 }

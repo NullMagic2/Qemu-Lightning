@@ -697,6 +697,10 @@ pub fn ole_set_clipboard(data: &ComPtr) -> io::Result<()> {
     check_hr(unsafe { ffi::OleSetClipboard(data.as_raw()) })
 }
 
+pub fn ole_is_current_clipboard(data: &ComPtr) -> bool {
+    unsafe { ffi::OleIsCurrentClipboard(data.as_raw()) == ffi::S_OK }
+}
+
 #[repr(C)]
 struct IShellFolderVtable {
     base: UnknownVtable,
@@ -813,6 +817,7 @@ pub struct OperationsProgressDialog {
 impl OperationsProgressDialog {
     pub fn start_copy(show_destination: bool) -> io::Result<Self> {
         const CLSCTX_INPROC_SERVER: u32 = 1;
+        const PROGDLG_AUTOTIME: u32 = 0x02;
         const OPPROGDLG_ENABLEPAUSE: u32 = 0x80;
         const OPPROGDLG_DONTDISPLAYSOURCEPATH: u32 = 0x200;
         const OPPROGDLG_DONTDISPLAYDESTPATH: u32 = 0x400;
@@ -828,14 +833,17 @@ impl OperationsProgressDialog {
                 out,
             )
         })?;
-        let mut flags = OPPROGDLG_ENABLEPAUSE | OPPROGDLG_DONTDISPLAYSOURCEPATH;
+        let mut flags = PROGDLG_AUTOTIME | OPPROGDLG_ENABLEPAUSE | OPPROGDLG_DONTDISPLAYSOURCEPATH;
         if !show_destination {
             flags |= OPPROGDLG_DONTDISPLAYDESTPATH;
         }
+        // Own the modeless progress window by the active foreground window (Explorer) so
+        // Windows positions and Z-orders it directly in front of Explorer instead of behind it.
+        let owner = unsafe { ffi::GetForegroundWindow() };
         check_hr(unsafe {
             (inner
                 .vtable::<IOperationsProgressDialogVtable>()
-                .start_progress_dialog)(inner.as_raw(), ptr::null_mut(), flags)
+                .start_progress_dialog)(inner.as_raw(), owner, flags)
         })?;
         let _ = unsafe {
             (inner
@@ -844,6 +852,11 @@ impl OperationsProgressDialog {
         };
         let _ = unsafe {
             (inner.vtable::<IOperationsProgressDialogVtable>().set_mode)(inner.as_raw(), PDM_RUN)
+        };
+        let _ = unsafe {
+            (inner
+                .vtable::<IOperationsProgressDialogVtable>()
+                .reset_timer)(inner.as_raw())
         };
         Ok(Self { inner })
     }
@@ -1062,7 +1075,6 @@ unsafe extern "system" fn stream_copy_to(
         return ffi::E_POINTER;
     }
     let obj = &*(this as *const StreamBox);
-    let mut reader = obj.reader.borrow_mut();
     let dest_vtable = &**(dest as *const *const IStreamVtable);
     let mut remaining = cb;
     let mut buf = vec![0u8; 256 * 1024];
@@ -1070,7 +1082,10 @@ unsafe extern "system" fn stream_copy_to(
     let mut total_written = 0u64;
     while remaining > 0 {
         let want = remaining.min(buf.len() as u64) as usize;
-        let n = match reader.read_bytes(&mut buf[..want]) {
+        // Release RefMut before invoking `dest_vtable.write`, because an outgoing STA COM call
+        // can dispatch incoming re-entrant calls (e.g. `IStream::Stat`) on this same thread.
+        let read_res = obj.reader.borrow_mut().read_bytes(&mut buf[..want]);
+        let n = match read_res {
             Ok(0) => break,
             Ok(n) => n,
             Err(err) if err.raw_os_error() == Some(ffi::HRESULT_ERROR_CANCELLED) => {
@@ -1117,15 +1132,26 @@ unsafe extern "system" fn stream_lock(_this: ffi::Handle, _off: u64, _cb: u64, _
 unsafe extern "system" fn stream_stat(
     this: ffi::Handle,
     out: *mut ffi::StatStg,
-    _flags: u32,
+    flags: u32,
 ) -> Hr {
+    const STATFLAG_NONAME: u32 = 1;
     if out.is_null() {
         return ffi::E_POINTER;
     }
     let obj = &*(this as *const StreamBox);
     let size = obj.reader.borrow().size();
+    let name = if flags & STATFLAG_NONAME != 0 {
+        ptr::null_mut()
+    } else {
+        let mem = ffi::CoTaskMemAlloc(2) as *mut u16;
+        if mem.is_null() {
+            return ffi::E_OUTOFMEMORY;
+        }
+        *mem = 0;
+        mem
+    };
     *out = ffi::StatStg {
-        name: ptr::null_mut(),
+        name,
         kind: ffi::STGTY_STREAM,
         _pad0: 0,
         size,
@@ -1366,6 +1392,20 @@ unsafe extern "system" fn vdata_enum_formats(
             index: -1,
             medium: ffi::TYMED_ISTREAM,
         });
+        // `OleSetClipboard` caches `EnumFormatEtc` into `"Ole Private Data"`, and `ole32`'s
+        // `CClipDataObject::QueryGetData` compares `lindex` by exact equality (`-1 != 0`).
+        // Advertising direct indices as well ensures Explorer's `Ctrl+V` `CanPaste` check
+        // succeeds for `lindex == 0` while `vdata_get` serves all `0..entry_count()`.
+        let advertised = obj.provider.entry_count().min(64);
+        for idx in 0..advertised {
+            formats.push(ffi::FormatEtc {
+                format: fc,
+                target: ptr::null_mut(),
+                aspect: 1,
+                index: idx as i32,
+                medium: ffi::TYMED_ISTREAM,
+            });
+        }
     }
     ffi::SHCreateStdEnumFmtEtc(formats.len() as u32, formats.as_ptr(), out)
 }
@@ -1409,12 +1449,21 @@ unsafe extern "system" fn vasync_set_mode(this: ffi::Handle, is_async: i32) -> H
     ffi::S_OK
 }
 
+// Windows Shell's `IDataObjectAsyncCapability` (`IAsyncOperation`) specifies `VARIANT_TRUE`
+// (`-1`) rather than Win32 `TRUE` (`1`) for `GetAsyncMode` and `InOperation`; returning `1`
+// causes `shell32` (`if (fIsOpAsync == VARIANT_TRUE)`) to fall back to synchronous UI-thread copy.
+const VARIANT_TRUE_BOOL: i32 = -1;
+
 unsafe extern "system" fn vasync_get_mode(this: ffi::Handle, out: *mut i32) -> Hr {
     if out.is_null() {
         return ffi::E_POINTER;
     }
     let obj = &*vdata_from_async(this);
-    *out = i32::from(obj.async_mode.load(Ordering::Acquire));
+    *out = if obj.async_mode.load(Ordering::Acquire) {
+        VARIANT_TRUE_BOOL
+    } else {
+        0
+    };
     ffi::S_OK
 }
 
@@ -1430,7 +1479,11 @@ unsafe extern "system" fn vasync_in_op(this: ffi::Handle, out: *mut i32) -> Hr {
         return ffi::E_POINTER;
     }
     let obj = &*vdata_from_async(this);
-    *out = i32::from(obj.in_operation.load(Ordering::Acquire));
+    *out = if obj.in_operation.load(Ordering::Acquire) {
+        VARIANT_TRUE_BOOL
+    } else {
+        0
+    };
     ffi::S_OK
 }
 

@@ -11,7 +11,7 @@ use crate::clipboard::{
 use anyhow::{ensure, Context, Result};
 use lightning_protocol::wire;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},
     io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
@@ -22,12 +22,15 @@ use std::{
     },
 };
 
+const MAX_RETAINED_SOURCE_REVISIONS: usize = 8;
+
 #[derive(Default)]
 struct ClipboardFiles {
     epoch: String,
     revision: u64,
     entries: Vec<wire::ClipboardFile>,
     sources: HashMap<String, PathBuf>,
+    recent_sources: VecDeque<HashMap<String, PathBuf>>,
 }
 
 pub struct ClipboardBroker {
@@ -67,7 +70,14 @@ impl ClipboardBroker {
         if !self.enabled.load(Ordering::Acquire) {
             return None;
         }
-        self.files.lock().ok()?.sources.get(id).cloned()
+        let guard = self.files.lock().ok()?;
+        guard.sources.get(id).cloned().or_else(|| {
+            guard
+                .recent_sources
+                .iter()
+                .rev()
+                .find_map(|map| map.get(id).cloned())
+        })
     }
 
     pub fn serve_get_file(&self, stream: &mut (impl Read + Write)) -> Result<()> {
@@ -75,12 +85,7 @@ impl ClipboardBroker {
         let id = wire::text_read(stream)?;
         ensure!(wire::valid_token_id(&id), "Invalid clipboard file identity");
         let source = self
-            .files
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Clipboard files unavailable"))?
-            .sources
-            .get(&id)
-            .cloned()
+            .resolve_source(&id)
             .context("Unknown clipboard file identity")?;
         let mut file = OpenOptions::new()
             .read(true)
@@ -281,6 +286,13 @@ impl ClipboardBroker {
             ensure!(cache.revision == revision, "Clipboard selection changed");
             return Ok(cache.entries.clone());
         }
+        if !cache.sources.is_empty() {
+            let prev = std::mem::take(&mut cache.sources);
+            cache.recent_sources.push_back(prev);
+            while cache.recent_sources.len() > MAX_RETAINED_SOURCE_REVISIONS {
+                cache.recent_sources.pop_front();
+            }
+        }
         cache.epoch = epoch.to_owned();
         cache.revision = revision;
         cache.entries = entries.clone();
@@ -374,4 +386,93 @@ pub fn collect_clipboard_files(
         }
     }
     Ok((entries, sources))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transfers::NullPhotoDecoder;
+
+    #[test]
+    fn large_multi_gib_clipboard_files_publish_and_retain_sources_across_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("Ubuntu-26.04.iso");
+        let f = fs::File::create(&big).unwrap();
+        // 3 GiB sparse file (well above the legacy 64 MiB limit).
+        f.set_len(3 * 1024 * 1024 * 1024).unwrap();
+        drop(f);
+        let small = dir.path().join("notes.txt");
+        fs::write(&small, b"hello").unwrap();
+
+        let host_cb = Arc::new(InMemoryClipboard::with_epoch(
+            "11111111-2222-3333-4444-555555555555",
+        ));
+        let broker = ClipboardBroker::new(host_cb.clone());
+        broker.set_enabled(true);
+
+        host_cb.set_host_content(ClipboardContent {
+            files: vec![big.clone()],
+            ..Default::default()
+        });
+        let mut req = Vec::new();
+        (wire::ClipboardVersion {
+            epoch: String::new(),
+            revision: 0,
+        })
+        .write(&mut req)
+        .unwrap();
+        wire::clipboard_bundle_write(&mut req, None).unwrap();
+
+        struct Duplex {
+            r: std::io::Cursor<Vec<u8>>,
+            w: Vec<u8>,
+        }
+        impl Read for Duplex {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.r.read(buf)
+            }
+        }
+        impl Write for Duplex {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.w.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut d1 = Duplex {
+            r: std::io::Cursor::new(req),
+            w: Vec::new(),
+        };
+        broker
+            .serve_formats(&mut d1, &NullPhotoDecoder, true)
+            .unwrap();
+        let mut resp1 = std::io::Cursor::new(d1.w);
+        wire::check_status(&mut resp1).unwrap();
+        let reply1 = wire::ClipboardBundleReply::read(&mut resp1).unwrap();
+        let bundle1 = reply1.bundle.expect("3 GiB file bundle");
+        assert_eq!(bundle1.files.len(), 1);
+        assert_eq!(bundle1.files[0].size, 3 * 1024 * 1024 * 1024);
+        let big_id = bundle1.files[0].id.clone();
+        assert_eq!(broker.resolve_source(&big_id).as_deref(), Some(big.as_path()));
+
+        // A newer file selection on the host must not break an active streaming paste of `big_id`.
+        host_cb.set_host_content(ClipboardContent {
+            files: vec![small.clone()],
+            ..Default::default()
+        });
+        let mut req2 = Vec::new();
+        reply1.version.write(&mut req2).unwrap();
+        wire::clipboard_bundle_write(&mut req2, None).unwrap();
+        let mut d2 = Duplex {
+            r: std::io::Cursor::new(req2),
+            w: Vec::new(),
+        };
+        broker
+            .serve_formats(&mut d2, &NullPhotoDecoder, true)
+            .unwrap();
+        assert_eq!(broker.resolve_source(&big_id).as_deref(), Some(big.as_path()));
+    }
 }

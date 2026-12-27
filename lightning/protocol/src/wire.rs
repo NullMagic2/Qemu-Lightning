@@ -16,6 +16,7 @@ pub use crate::tree::{
 };
 
 pub const MAGIC: [u8; 4] = *b"QLF1";
+pub const GUEST_TOOLS_VERSION: &str = "0.3.0.64";
 pub const TOKEN_BYTES: usize = 32;
 /// Unbounded practical transfer limit (u64::MAX / 2 avoids signed-offset overflow).
 pub const MAX_FILE_BYTES: u64 = u64::MAX / 2;
@@ -107,6 +108,31 @@ pub fn is_reserved_windows_name(name: &str) -> bool {
 
 pub fn valid_token_id(value: &str) -> bool {
     value.len() == TOKEN_BYTES && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn compare_dotted_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    let parse = |text: &str| -> Option<Vec<u64>> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        trimmed
+            .split('.')
+            .map(|part| part.trim().parse::<u64>().ok())
+            .collect()
+    };
+    let a = parse(left)?;
+    let b = parse(right)?;
+    let len = a.len().max(b.len());
+    for i in 0..len {
+        let av = a.get(i).copied().unwrap_or(0);
+        let bv = b.get(i).copied().unwrap_or(0);
+        match av.cmp(&bv) {
+            std::cmp::Ordering::Equal => continue,
+            other => return Some(other),
+        }
+    }
+    Some(std::cmp::Ordering::Equal)
 }
 
 pub fn filename(name: &str) -> io::Result<()> {

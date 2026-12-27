@@ -32,14 +32,20 @@ fn confirm_update(removing: bool) -> bool {
 
 fn main() {
     #[cfg(windows)]
-    match setup::dispatch(std::env::args().nth(1).as_deref()) {
-        Ok(Some(message)) => {
-            message_box(&message, win32::window::MB_OK);
-        }
-        Ok(None) => {}
-        Err(error) => {
-            message_box(&error.to_string(), win32::window::MB_ICONERROR);
-            std::process::exit(1);
+    {
+        let arg = std::env::args().nth(1);
+        let silent = arg.as_deref() == Some("--silent-update");
+        match setup::dispatch(arg.as_deref()) {
+            Ok(Some(message)) if !silent => {
+                message_box(&message, win32::window::MB_OK);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                if !silent {
+                    message_box(&error.to_string(), win32::window::MB_ICONERROR);
+                }
+                std::process::exit(1);
+            }
         }
     }
     #[cfg(not(windows))]

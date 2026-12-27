@@ -7,7 +7,8 @@ use super::{
     virtual_stream::{self, VirtualEntry, VirtualFilesData},
     win32::{
         clipboard::{self, ClipboardSession, CF_DIB, CF_DIBV5, CF_UNICODETEXT},
-        com::{self, CoInitGuard},
+        com::{self, CoInitGuard, ComPtr, OleInitGuard},
+        ffi,
         shell_drop,
         window as w32, GlobalBuffer, Hwnd,
     },
@@ -279,13 +280,191 @@ enum ClipRequest {
         items: Vec<(u32, GlobalBuffer)>,
         reply: mpsc::SyncSender<PublishOutcome>,
     },
-    PublishVirtual {
+}
+
+const WM_OLE_CLIP_CMD: u32 = 0x8010;
+
+enum OleClipCmd {
+    Publish {
         expected: u32,
         client: Client,
         entries: Vec<VirtualEntry>,
         extra_formats: Vec<(u16, Vec<u8>)>,
         reply: mpsc::SyncSender<PublishOutcome>,
     },
+    IsCurrent {
+        reply: mpsc::SyncSender<bool>,
+    },
+    Shutdown,
+}
+
+struct OleClipHandler {
+    rx: mpsc::Receiver<OleClipCmd>,
+    current: Option<ComPtr>,
+}
+
+impl w32::WindowHandler for OleClipHandler {
+    fn on_custom_message(
+        &mut self,
+        window: Hwnd,
+        message: u32,
+        _wparam: usize,
+        _lparam: isize,
+    ) -> bool {
+        if message != WM_OLE_CLIP_CMD {
+            return false;
+        }
+        while let Ok(cmd) = self.rx.try_recv() {
+            match cmd {
+                OleClipCmd::Publish {
+                    expected,
+                    client,
+                    entries,
+                    extra_formats,
+                    reply,
+                } => {
+                    let still_ours = self
+                        .current
+                        .as_ref()
+                        .is_some_and(com::ole_is_current_clipboard);
+                    let outcome = if clipboard::sequence_number() != expected && !still_ours {
+                        PublishOutcome::Stale
+                    } else {
+                        let count = entries.len();
+                        let data = com::create_virtual_data_object(VirtualFilesData::new(
+                            client,
+                            entries,
+                            extra_formats,
+                            Vec::new(),
+                        ));
+                        match com::ole_set_clipboard(&data) {
+                            Ok(()) => {
+                                self.current = Some(data);
+                                super::ole_drag::log_drag(&format!(
+                                    "clipboard virtual published {count} entry(s)"
+                                ));
+                                PublishOutcome::Published(clipboard::sequence_number())
+                            }
+                            Err(err) => {
+                                super::ole_drag::log_drag(&format!(
+                                    "clipboard virtual publish failed: {err}"
+                                ));
+                                PublishOutcome::OpenFailed
+                            }
+                        }
+                    };
+                    let _ = reply.send(outcome);
+                }
+                OleClipCmd::IsCurrent { reply } => {
+                    let cur = self
+                        .current
+                        .as_ref()
+                        .is_some_and(com::ole_is_current_clipboard);
+                    if !cur {
+                        self.current = None;
+                    }
+                    let _ = reply.send(cur);
+                }
+                OleClipCmd::Shutdown => {
+                    self.current = None;
+                    let _ = w32::post_message(window, w32::WM_CLOSE, 0, 0);
+                    return true;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Dedicated OLE STA thread for `OleSetClipboard` virtual file streaming so multi-GB
+/// `Ctrl+V` pastes in Windows Explorer never block `QemuTransferWindow`.
+#[derive(Clone)]
+struct OleClipboard {
+    hwnd: Hwnd,
+    tx: mpsc::Sender<OleClipCmd>,
+}
+
+impl OleClipboard {
+    fn start() -> Option<Self> {
+        let (tx, rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let Ok(_ole) = OleInitGuard::init() else {
+                let _ = ready_tx.send(None);
+                return;
+            };
+            const CLASS: &str = "QemuOleClipboardWindow";
+            let _ = w32::register_class::<OleClipHandler>(CLASS, false);
+            let Ok(hwnd) = w32::create_window(
+                0,
+                CLASS,
+                "",
+                0,
+                0,
+                0,
+                0,
+                0,
+                Hwnd::from_raw(ffi::HWND_MESSAGE),
+                0,
+            ) else {
+                let _ = ready_tx.send(None);
+                return;
+            };
+            w32::attach_handler(
+                hwnd,
+                Box::new(OleClipHandler {
+                    rx,
+                    current: None,
+                }),
+            );
+            let _ = ready_tx.send(Some(hwnd));
+            w32::run_message_loop();
+        });
+        let hwnd = ready_rx.recv().ok().flatten()?;
+        Some(Self { hwnd, tx })
+    }
+
+    fn publish(
+        &self,
+        expected: u32,
+        client: Client,
+        entries: Vec<VirtualEntry>,
+        extra_formats: Vec<(u16, Vec<u8>)>,
+    ) -> io::Result<PublishOutcome> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.tx
+            .send(OleClipCmd::Publish {
+                expected,
+                client,
+                entries,
+                extra_formats,
+                reply,
+            })
+            .map_err(|_| wire::fail("OLE clipboard thread closed"))?;
+        w32::post_message(self.hwnd, WM_OLE_CLIP_CMD, 0, 0)?;
+        rx.recv()
+            .map_err(|_| wire::fail("OLE clipboard thread closed"))
+    }
+
+    /// Returns `Some(true)` when our virtual `IDataObject` currently owns the clipboard,
+    /// `Some(false)` when another app took ownership, or `None` if the OLE STA is actively
+    /// busy serving a streaming `IStream::CopyTo` paste to Windows Explorer.
+    fn check_current(&self) -> Option<bool> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.tx.send(OleClipCmd::IsCurrent { reply }).ok()?;
+        w32::post_message(self.hwnd, WM_OLE_CLIP_CMD, 0, 0).ok()?;
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(cur) => Some(cur),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Some(false),
+        }
+    }
+
+    fn shutdown(&self) {
+        if self.tx.send(OleClipCmd::Shutdown).is_ok() {
+            let _ = w32::post_message(self.hwnd, WM_OLE_CLIP_CMD, 0, 0);
+        }
+    }
 }
 
 struct BridgeState {
@@ -368,29 +547,6 @@ impl UiBridge {
                 reply,
             } => {
                 let _ = reply.send(publish_on_thread(window, expected, items));
-            }
-            ClipRequest::PublishVirtual {
-                expected,
-                client,
-                entries,
-                extra_formats,
-                reply,
-            } => {
-                let outcome = if clipboard::sequence_number() != expected {
-                    PublishOutcome::Stale
-                } else {
-                    let data = com::create_virtual_data_object(VirtualFilesData::new(
-                        client,
-                        entries,
-                        extra_formats,
-                        Vec::new(),
-                    ));
-                    match com::ole_set_clipboard(&data) {
-                        Ok(()) => PublishOutcome::Published(clipboard::sequence_number()),
-                        Err(_) => PublishOutcome::OpenFailed,
-                    }
-                };
-                let _ = reply.send(outcome);
             }
         }
     }
@@ -637,6 +793,7 @@ fn synchronize_guest_files(
 struct Worker {
     client: Client,
     bridge: UiBridge,
+    ole_clipboard: Option<OleClipboard>,
     formats: Arc<Formats>,
     version: wire::ClipboardVersion,
     acknowledged: Arc<AtomicU32>,
@@ -653,15 +810,41 @@ impl Worker {
         if self.version.epoch.is_empty() {
             self.acknowledged.store(observed, Ordering::Release);
         } else if observed != self.acknowledged.load(Ordering::Acquire) {
-            let Ok(snapshot) = snapshot_with_files(
-                &self.bridge,
-                &self.formats,
-                is_rich_op(self.operation),
-            ) else {
-                return POLL_READY;
-            };
-            (observed, bundle, drop_paths) = snapshot;
-            changed = true;
+            if let Some(ole) = &self.ole_clipboard {
+                match ole.check_current() {
+                    Some(true) => {
+                        // Windows incremented the sequence number while lazily rendering one of
+                        // our own `OleSetClipboard` formats (`WM_RENDERFORMAT`); keep ownership.
+                        self.acknowledged.store(observed, Ordering::Release);
+                    }
+                    None if virtual_stream::active_transfer_count() > 0 => {
+                        // An active `Ctrl+V` paste is currently streaming on the OLE STA thread;
+                        // avoid contending on `OpenClipboard` mid-stream.
+                        return POLL_READY;
+                    }
+                    Some(false) | None => {
+                        let Ok(snapshot) = snapshot_with_files(
+                            &self.bridge,
+                            &self.formats,
+                            is_rich_op(self.operation),
+                        ) else {
+                            return POLL_READY;
+                        };
+                        (observed, bundle, drop_paths) = snapshot;
+                        changed = true;
+                    }
+                }
+            } else {
+                let Ok(snapshot) = snapshot_with_files(
+                    &self.bridge,
+                    &self.formats,
+                    is_rich_op(self.operation),
+                ) else {
+                    return POLL_READY;
+                };
+                (observed, bundle, drop_paths) = snapshot;
+                changed = true;
+            }
         }
         let mut uploaded_files = false;
         let mut result = if self.operation == wire::CLIPBOARD_SYNC_FILES
@@ -748,13 +931,15 @@ impl Worker {
                         })
                         .collect();
                     let extra_formats = prepare_raw_formats(&self.formats, incoming);
-                    self.bridge.dispatch(|reply| ClipRequest::PublishVirtual {
-                        expected: observed,
-                        client: self.client.clone(),
-                        entries,
-                        extra_formats,
-                        reply,
-                    })
+                    match &self.ole_clipboard {
+                        Some(ole) => ole.publish(
+                            observed,
+                            self.client.clone(),
+                            entries,
+                            extra_formats,
+                        ),
+                        None => Ok(PublishOutcome::OpenFailed),
+                    }
                 } else {
                     let Ok(items) = prepare(&self.formats, incoming, &[]) else {
                         return POLL_DISABLED;
@@ -811,6 +996,7 @@ fn prepare_raw_formats(formats: &Formats, mut bundle: wire::ClipboardBundle) -> 
 
 pub(super) struct Sync {
     bridge: UiBridge,
+    ole_clipboard: Option<OleClipboard>,
     acknowledged: Arc<AtomicU32>,
     worker: thread::JoinHandle<()>,
 }
@@ -818,6 +1004,8 @@ pub(super) struct Sync {
 impl Sync {
     pub(super) fn start(client: Client, hwnd: Hwnd) -> Self {
         let bridge = UiBridge::new(hwnd);
+        let ole_clipboard = OleClipboard::start();
+        let worker_ole = ole_clipboard.clone();
         let worker_bridge = bridge.clone();
         let acknowledged = Arc::new(AtomicU32::new(clipboard::sequence_number()));
         let worker_acknowledged = acknowledged.clone();
@@ -828,6 +1016,7 @@ impl Sync {
             let mut state = Worker {
                 client,
                 bridge: worker_bridge,
+                ole_clipboard: worker_ole,
                 formats: Arc::new(Formats::new()),
                 version: Default::default(),
                 acknowledged: worker_acknowledged,
@@ -840,6 +1029,7 @@ impl Sync {
         });
         Self {
             bridge,
+            ole_clipboard,
             acknowledged,
             worker,
         }
@@ -859,6 +1049,9 @@ impl Sync {
 impl Drop for Sync {
     fn drop(&mut self) {
         self.bridge.close();
+        if let Some(ole) = &self.ole_clipboard {
+            ole.shutdown();
+        }
         self.worker.thread().unpark();
     }
 }

@@ -496,10 +496,12 @@ extern "system" {
         iid: *const Guid,
         result: OutHandle,
     ) -> Hr;
+    pub fn CoTaskMemAlloc(bytes: usize) -> Handle;
     pub fn CoTaskMemFree(memory: Handle);
     pub fn OleInitialize(reserved: Handle) -> Hr;
     pub fn OleUninitialize();
     pub fn OleSetClipboard(data: Handle) -> Hr;
+    pub fn OleIsCurrentClipboard(data: Handle) -> Hr;
     pub fn OleFlushClipboard() -> Hr;
     pub fn RegisterDragDrop(window: Handle, target: Handle) -> Hr;
     pub fn RevokeDragDrop(window: Handle) -> Hr;

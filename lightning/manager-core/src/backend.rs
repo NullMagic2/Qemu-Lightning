@@ -431,6 +431,9 @@ impl Backend {
                     self.runtime
                         .qmp(&machine)?
                         .set_installer_media("transfer-cd", Some(&iso))?;
+                    if machine.guest_agent {
+                        self.spawn_qga_guest_tools_updater(&machine);
+                    }
                 }
                 machine.file_transfers = true;
                 machine.guest_tools_disabled = false;
@@ -688,6 +691,9 @@ impl Backend {
                     // Tuple fields drop in order: release the listener before
                     // permitting a subsequent start in another manager.
                     self.runtime.launch_with_guard(&machine, &self.directory(&machine), (bridge, reservation))?;
+                    if machine.guest_agent && machine.file_transfers {
+                        self.spawn_qga_guest_tools_updater(&machine);
+                    }
                 } else {
                     let command = match action {
                         Action::Pause => "stop",
@@ -910,6 +916,73 @@ impl Backend {
         let line = String::from_utf8_lossy(&result.stdout).trim().to_owned();
         ensure!(!line.is_empty(), "empty response from guest");
         Ok(line)
+    }
+
+    /// Background helper that silently upgrades an older installed `QemuTransfers.exe`
+    /// (such as pre-`0.3.0.64` installations without built-in CD auto-update) from the
+    /// attached `QEMU_TRANSFERS` drive once the user signs in and QGA comes online.
+    fn spawn_qga_guest_tools_updater(&self, machine: &Machine) {
+        let socket = self.runtime.socket(machine, "qga");
+        thread::spawn(move || {
+            const SCRIPT: &str = concat!(
+                "$ErrorActionPreference = 'Stop'; ",
+                "$vol = Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.FileSystemLabel -eq 'QEMU_TRANSFERS' -and $_.DriveLetter } | Select-Object -First 1; ",
+                "if (-not $vol) { Write-Output 'WAIT'; exit 0 }; ",
+                "$root = \"$($vol.DriveLetter):\\\"; ",
+                "$verPath = Join-Path $root 'tools.version'; ",
+                "$setupPath = Join-Path $root 'QemuGuestSetup.exe'; ",
+                "if (-not (Test-Path $verPath) -or -not (Test-Path $setupPath)) { Write-Output 'DONE'; exit 0 }; ",
+                "$proc = Get-Process QemuTransfers -ErrorAction SilentlyContinue | Select-Object -First 1; ",
+                "if (-not $proc) { ",
+                "  if (Get-Process explorer -ErrorAction SilentlyContinue) { Write-Output 'NO_HELPER' } else { Write-Output 'WAIT' }; ",
+                "  exit 0 ",
+                "}; ",
+                "$runVer = [version]($proc.MainModule.FileVersionInfo.FileVersion.Trim()); ",
+                "$cdVer = [version]((Get-Content $verPath -Raw).Trim()); ",
+                "if ($runVer -ge $cdVer) { Write-Output 'UP_TO_DATE'; exit 0 }; ",
+                "$cim = Get-CimInstance Win32_Process -Filter \"ProcessId=$($proc.Id)\"; ",
+                "$own = Invoke-CimMethod -InputObject $cim -MethodName GetOwner; ",
+                "$uid = if ($own.Domain) { \"$($own.Domain)\\$($own.User)\" } else { $own.User }; ",
+                "$tn = 'QemuGuestToolsSilentUpdate'; ",
+                "$act = New-ScheduledTaskAction -Execute $setupPath -Argument '--silent-update' -WorkingDirectory $root; ",
+                "$pri = New-ScheduledTaskPrincipal -UserId $uid -LogonType Interactive -RunLevel Limited; ",
+                "Register-ScheduledTask -TaskName $tn -Action $act -Principal $pri -Force | Out-Null; ",
+                "try { Start-ScheduledTask -TaskName $tn; Start-Sleep -Seconds 4 } finally { Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue }; ",
+                "Write-Output 'UPDATED'"
+            );
+            let mut no_helper_seen = 0u32;
+            for attempt in 0..36u32 {
+                thread::sleep(Duration::from_secs(3));
+                if attempt > 3 && !socket.exists() {
+                    return;
+                }
+                let Ok(mut qga) = crate::qga::Qga::connect_with_timeout(&socket, Duration::from_secs(2)) else {
+                    continue;
+                };
+                let Ok(res) = qga.exec_with_timeout(
+                    "powershell.exe",
+                    &[
+                        "-NoProfile".into(),
+                        "-NonInteractive".into(),
+                        "-Command".into(),
+                        SCRIPT.into(),
+                    ],
+                    Duration::from_secs(25),
+                ) else {
+                    continue;
+                };
+                match String::from_utf8_lossy(&res.stdout).trim() {
+                    "UP_TO_DATE" | "DONE" | "UPDATED" => return,
+                    "NO_HELPER" => {
+                        no_helper_seen += 1;
+                        if no_helper_seen >= 4 {
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
     }
 
     fn owned_machines(&self) -> Vec<Machine> {

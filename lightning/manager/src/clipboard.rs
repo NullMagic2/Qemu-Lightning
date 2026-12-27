@@ -10,7 +10,7 @@ use hextk::{
     clipboard::{Clipboard, ClipboardError, ClipboardRuntime, ClipboardStreamOpen},
     context::MainLoopHandle,
     gdk_desktop::GdkNativeDisplay,
-    gdk_event::GdkEventPayload,
+    gdk_event::{GdkEventPayload, GdkEventType},
     selection_data::{SelectionTarget, SelectionTargetEntry, SelectionTargetFlags},
     Window,
 };
@@ -133,7 +133,7 @@ impl ToolkitClipboard {
             completed_publish_gen: 0,
             last_refresh: None,
         }));
-        let focused = Arc::new(AtomicBool::new(false));
+        let focused = Arc::new(AtomicBool::new(true));
         let refreshing = Arc::new(AtomicBool::new(false));
 
         // Keep the HexTk Clipboard handle on the UI thread via a thread-local slot.
@@ -213,19 +213,46 @@ impl ToolkitClipboard {
             });
         });
 
-        // Refresh immediately whenever the manager window gains focus (user switched from a host
-        // app after pressing Ctrl+C).
+        // Refresh immediately whenever the manager window gains focus or user pointer/click enters
+        // (user switched from a host app after pressing Ctrl+C).
+        const GDK_WINDOW_STATE_FOCUSED: u32 = 1 << 7;
         let focus_flag = Arc::clone(&focused);
         let focus_refresh = Arc::clone(&trigger_refresh);
         window.widget().connect_event(move |event| {
-            if let GdkEventPayload::Focus { in_ } = event.event.payload() {
-                focus_flag.store(*in_, Ordering::Release);
-                if *in_ {
+            match event.event.payload() {
+                GdkEventPayload::Focus { in_ } => {
+                    focus_flag.store(*in_, Ordering::Release);
+                    if *in_ {
+                        focus_refresh();
+                    }
+                }
+                GdkEventPayload::WindowState {
+                    changed_mask,
+                    new_window_state,
+                } if *changed_mask & GDK_WINDOW_STATE_FOCUSED != 0 => {
+                    let is_focused = *new_window_state & GDK_WINDOW_STATE_FOCUSED != 0;
+                    focus_flag.store(is_focused, Ordering::Release);
+                    if is_focused {
+                        focus_refresh();
+                    }
+                }
+                GdkEventPayload::Crossing { .. }
+                    if event.event.get_event_type() == GdkEventType::EnterNotify =>
+                {
+                    focus_flag.store(true, Ordering::Release);
                     focus_refresh();
                 }
+                GdkEventPayload::Button { .. }
+                    if event.event.get_event_type() == GdkEventType::ButtonPress =>
+                {
+                    focus_flag.store(true, Ordering::Release);
+                    focus_refresh();
+                }
+                _ => {}
             }
             false
         })?;
+        (trigger_refresh)();
 
         Ok(Self {
             shared,
