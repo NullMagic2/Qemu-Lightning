@@ -641,6 +641,8 @@ mod full {
                 ("SHADER_MODEL_6_1", native_caps::SHADER_MODEL_6_1),
                 ("SHADER_MODEL_6_2", native_caps::SHADER_MODEL_6_2),
                 ("SHADER_MODEL_COUNT", native_caps::IMPLEMENTED_SHADER_MODEL_COUNT),
+                ("DDI_OPTIONS_VERSION", native_caps::DDI_OPTIONS_VERSION),
+                ("MAX_SUPPORTED_DDI_VERSIONS", native_caps::MAX_SUPPORTED_DDI_VERSIONS as u32),
             ],
         )
         .unwrap();
@@ -657,6 +659,13 @@ mod full {
             w.assert_offset("QLDX12_NATIVE_CAPABILITY_STATUS", name, offset, name).unwrap();
         });
         w.assert_size("QLDX12_NATIVE_CAPABILITY_STATUS", size_of::<native_caps::CapabilityStatus>(), "native capability status size").unwrap();
+        w.struct_u32s(
+            "QLDX12_NATIVE_D3D12_OPTIONS",
+            size_of::<native_caps::D3D12OptionsCaps>(),
+            "native D3D12 options caps",
+            |f| native_caps::visit_d3d12_options(f),
+        )
+        .unwrap();
         w.into_inner()
     }
 

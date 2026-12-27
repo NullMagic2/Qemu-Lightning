@@ -12,3 +12,7 @@ typedef HRESULT (APIENTRY *QLDX12_QUERY_NATIVE_CAPABILITY_STATUS)(D3D12DDI_HADAP
     UINT version, UINT bytes, QLDX12_NATIVE_CAPABILITY_STATUS *);
 HRESULT ql_dx12_native_capability_status(uintptr_t adapter, UINT bytes,
     QLDX12_NATIVE_CAPABILITY_STATUS *output);
+HRESULT ql_dx12_native_supported_versions(uintptr_t adapter, const UINT64 *available,
+    UINT32 available_count, UINT32 *entries, UINT64 *versions);
+HRESULT ql_dx12_native_d3d12_options(uintptr_t adapter, UINT bytes,
+    QLDX12_NATIVE_D3D12_OPTIONS *output);

@@ -91,6 +91,9 @@ scalars! { Evidence, visit_evidence,
     max_per_stage_update_after_bind_sampled_images, max_per_stage_update_after_bind_storage_images,
     max_per_stage_update_after_bind_storage_buffers, robust_buffer_access_update_after_bind,
     descriptor_buffer_feature,
+    shader_float16, shader_int16,
+    shader_storage_image_read_without_format, shader_storage_image_write_without_format,
+    fragment_shader_pixel_interlock, fragment_shader_sample_interlock,
 }
 scalars! { RequirementResult, visit_result,
     version, size, profile_id, rule_index, rule_count, classification, status,
@@ -156,6 +159,8 @@ impl ExtensionFlags {
     const IMAGE_VIEW_MIN_LOD: u32 = 1 << 2;
     const MUTABLE_DESCRIPTOR: u32 = 1 << 3;
     const DESCRIPTOR_BUFFER: u32 = 1 << 4;
+    pub const SHADER_STENCIL_EXPORT: u32 = 1 << 5;
+    pub const FRAGMENT_SHADER_INTERLOCK: u32 = 1 << 6;
     pub fn observe(&mut self, name: &[u8]) {
         self.0 |= match name {
             b"VK_EXT_robustness2" => Self::ROBUSTNESS2,
@@ -165,11 +170,19 @@ impl ExtensionFlags {
                 Self::MUTABLE_DESCRIPTOR
             }
             b"VK_EXT_descriptor_buffer" => Self::DESCRIPTOR_BUFFER,
+            b"VK_EXT_shader_stencil_export" => Self::SHADER_STENCIL_EXPORT,
+            b"VK_EXT_fragment_shader_interlock" => Self::FRAGMENT_SHADER_INTERLOCK,
             _ => 0,
         };
     }
-    fn has(self, flag: u32) -> u32 {
+    pub fn has(self, flag: u32) -> u32 {
         u32::from(self.0 & flag != 0)
+    }
+    pub fn has_shader_stencil_export(self) -> bool {
+        self.has(Self::SHADER_STENCIL_EXPORT) != 0
+    }
+    pub fn has_fragment_shader_interlock(self) -> bool {
+        self.has(Self::FRAGMENT_SHADER_INTERLOCK) != 0
     }
 }
 

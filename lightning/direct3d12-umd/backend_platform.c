@@ -95,6 +95,7 @@ struct backend_context {
     BOOL image_view_min_lod;
     BOOL unused_attachments;
     BOOL depth_range_unrestricted,native_input_coverage;
+    BOOL shader_float64,shader_float16,shader_int16,shader_stencil_export,fragment_shader_interlock;
     uint32_t indirect_limit;
     uint32_t color_attachment_limit;
 };
@@ -386,6 +387,7 @@ static BOOL physical_snapshot_inner(struct backend_context *backend,
     VkPhysicalDeviceCustomBorderColorFeaturesEXT custom_border={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
     VkPhysicalDeviceImageViewMinLodFeaturesEXT view_min_lod={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_MIN_LOD_FEATURES_EXT};
     VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unused={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT};
+    VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT fragment_interlock={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
     VkPhysicalDeviceDescriptorBufferFeaturesEXT descriptor_buffer = {0};
     VkPhysicalDeviceMaintenance4Properties buffer_limits = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,
@@ -594,8 +596,16 @@ static BOOL physical_snapshot_inner(struct backend_context *backend,
     }
     if(extension_present(backend,VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME)){*tail=&view_min_lod;tail=&view_min_lod.pNext;}
     if(extension_present(backend,VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME)){*tail=&unused;tail=&unused.pNext;}
-    if(extension_present(backend,VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME))*tail=&conditional;
+    if(extension_present(backend,VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME)){*tail=&conditional;tail=&conditional.pNext;}
+    if(extension_present(backend,VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME)){*tail=&fragment_interlock;tail=&fragment_interlock.pNext;}
     features(backend->physical, &core);
+    backend->shader_float64=core.features.shaderFloat64!=VK_FALSE;
+    backend->shader_float16=vk12.shaderFloat16!=VK_FALSE;
+    backend->shader_int16=core.features.shaderInt16!=VK_FALSE;
+    backend->shader_stencil_export=extension_present(backend,VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
+    backend->fragment_shader_interlock=extension_present(backend,VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME) &&
+        fragment_interlock.fragmentShaderPixelInterlock!=VK_FALSE &&
+        fragment_interlock.fragmentShaderSampleInterlock!=VK_FALSE;
     backend->conditional_rendering=conditional.conditionalRendering;
     backend->border_color_swizzle=border_swizzle.borderColorSwizzle && border_swizzle.borderColorSwizzleFromImage;
     backend->custom_border_color=custom_border.customBorderColors && custom_border.customBorderColorWithoutFormat && backend->custom_border_limit;
@@ -658,6 +668,12 @@ static BOOL physical_snapshot_inner(struct backend_context *backend,
     QLDX12_EVIDENCE_BOOL(descriptor_binding_variable_descriptor_count, vk12.descriptorBindingVariableDescriptorCount);
     QLDX12_EVIDENCE_BOOL(robust_buffer_access_update_after_bind, properties12.robustBufferAccessUpdateAfterBind);
     QLDX12_EVIDENCE_BOOL(descriptor_buffer_feature, descriptor_buffer.descriptorBuffer);
+    QLDX12_EVIDENCE_BOOL(shader_float16, vk12.shaderFloat16);
+    QLDX12_EVIDENCE_BOOL(shader_int16, core.features.shaderInt16);
+    QLDX12_EVIDENCE_BOOL(shader_storage_image_read_without_format, core.features.shaderStorageImageReadWithoutFormat);
+    QLDX12_EVIDENCE_BOOL(shader_storage_image_write_without_format, core.features.shaderStorageImageWriteWithoutFormat);
+    QLDX12_EVIDENCE_BOOL(fragment_shader_pixel_interlock, fragment_interlock.fragmentShaderPixelInterlock);
+    QLDX12_EVIDENCE_BOOL(fragment_shader_sample_interlock, fragment_interlock.fragmentShaderSampleInterlock);
 #undef QLDX12_EVIDENCE_BOOL
     evidence->max_per_stage_update_after_bind_sampled_images = properties12.maxPerStageDescriptorUpdateAfterBindSampledImages;
     evidence->max_per_stage_update_after_bind_storage_images = properties12.maxPerStageDescriptorUpdateAfterBindStorageImages;
@@ -926,6 +942,7 @@ struct device_context {
     BOOL image_view_min_lod;
     BOOL unused_attachments;
     BOOL depth_range_unrestricted,native_input_coverage;
+    BOOL shader_float64,shader_float16,shader_int16,shader_stencil_export,fragment_shader_interlock;
     uint32_t indirect_limit;
     uint32_t color_attachment_limit;
     BOOL shared_images;
@@ -1052,9 +1069,10 @@ HRESULT ql_dx12_device_create(uintptr_t handle, uint32_t family, uint32_t shared
     VkPhysicalDeviceCustomBorderColorFeaturesEXT custom_border={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
     VkPhysicalDeviceImageViewMinLodFeaturesEXT view_min_lod={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_MIN_LOD_FEATURES_EXT};
     VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unused={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT};
+    VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT fragment_interlock={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
     VkDeviceQueueCreateInfo queue_info = {0};
     VkDeviceCreateInfo info = {0};
-    const char *extensions[18] = {VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+    const char *extensions[20] = {VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
     const float priority = 1.0f;
     const VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
     HRESULT status;
@@ -1106,11 +1124,14 @@ HRESULT ql_dx12_device_create(uintptr_t handle, uint32_t family, uint32_t shared
     core.features.geometryShader = backend->geometry_shader;
     core.features.multiViewport = backend->multi_viewport;
     core.features.tessellationShader=backend->tessellation_shader;
+    core.features.shaderFloat64 = backend->shader_float64;
+    core.features.shaderInt16 = backend->shader_int16;
     vk11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
     vk11.pNext = &vk12;
     vk11.shaderDrawParameters = VK_TRUE;
     vk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     vk12.pNext = &vk13;
+    vk12.shaderFloat16 = backend->shader_float16;
     vk12.samplerMirrorClampToEdge = VK_TRUE;
     vk12.descriptorIndexing = VK_TRUE;
     vk12.shaderUniformTexelBufferArrayDynamicIndexing=backend->texel_array_indexing;vk12.shaderUniformTexelBufferArrayNonUniformIndexing=backend->texel_array_nonuniform;
@@ -1162,6 +1183,12 @@ HRESULT ql_dx12_device_create(uintptr_t handle, uint32_t family, uint32_t shared
         view_min_lod.minLod=VK_TRUE;VkBaseOutStructure *tail=(void*)&robustness2;
         while(tail->pNext)tail=tail->pNext;tail->pNext=(void*)&view_min_lod;
     }
+    if(backend->fragment_shader_interlock){
+        fragment_interlock.fragmentShaderPixelInterlock=VK_TRUE;
+        fragment_interlock.fragmentShaderSampleInterlock=VK_TRUE;
+        VkBaseOutStructure *tail=(void*)&robustness2;
+        while(tail->pNext)tail=tail->pNext;tail->pNext=(void*)&fragment_interlock;
+    }
     info.enabledExtensionCount = QLDX12_ENABLED_EXTENSION_COUNT;
     if (device->wsi_enabled) {
         extensions[info.enabledExtensionCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -1183,6 +1210,8 @@ HRESULT ql_dx12_device_create(uintptr_t handle, uint32_t family, uint32_t shared
     if(backend->depth_range_unrestricted)extensions[info.enabledExtensionCount++]=VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME;
     if(backend->native_input_coverage)extensions[info.enabledExtensionCount++]="VK_QEMU_native_input_coverage";
     if(backend->unused_attachments)extensions[info.enabledExtensionCount++]=VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME;
+    if(backend->shader_stencil_export)extensions[info.enabledExtensionCount++]=VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME;
+    if(backend->fragment_shader_interlock)extensions[info.enabledExtensionCount++]=VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME;
     info.ppEnabledExtensionNames = extensions;
     device->shared_images = shared_images != 0;
 
@@ -1260,6 +1289,7 @@ HRESULT ql_dx12_device_create(uintptr_t handle, uint32_t family, uint32_t shared
     CopyMemory(device->viewport_dimensions,backend->viewport_dimensions,sizeof(device->viewport_dimensions));
     CopyMemory(device->viewport_bounds,backend->viewport_bounds,sizeof(device->viewport_bounds));
     device->layer_output = backend->layer_output;device->geometry_shader=backend->geometry_shader;device->tessellation_shader=backend->tessellation_shader;
+    device->shader_float64=backend->shader_float64;device->shader_float16=backend->shader_float16;device->shader_int16=backend->shader_int16;device->shader_stencil_export=backend->shader_stencil_export;device->fragment_shader_interlock=backend->fragment_shader_interlock;
     device->full_draw_index_uint32=backend->full_draw_index_uint32;
     status=ql_dx12_queue_history_storage(device->queue_owner,(uintptr_t)device,create_history_storage,device->timestamp_bits);
     if(FAILED(status)){ql_dx12_queue_destroy(device->queue_owner);device->destroy(device->device,NULL);HeapFree(GetProcessHeap(),0,device);return status;}

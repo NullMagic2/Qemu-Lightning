@@ -77,30 +77,45 @@ static HRESULT APIENTRY close_adapter(D3D12DDI_HADAPTER adapter)
     return ql_dx12_adapter_close((uintptr_t)adapter.pDrvPrivate);
 }
 
+/* Thin compile-time WDK version list; all negotiation, sizing, and validation
+ * are owned by Rust (ql_dx12_native_supported_versions / native_objects). */
+const UINT64 *ql_dx12_wdk_supported_versions(UINT32 *count)
+{
+    static const UINT64 versions[] = {
+        D3D12DDI_SUPPORTED_0003,
+#ifdef D3D12DDI_SUPPORTED_0010
+        D3D12DDI_SUPPORTED_0010,
+#endif
+#ifdef D3D12DDI_SUPPORTED_0020
+        D3D12DDI_SUPPORTED_0020,
+#endif
+#ifdef D3D12DDI_SUPPORTED_0030
+        D3D12DDI_SUPPORTED_0030,
+#endif
+#ifdef D3D12DDI_SUPPORTED_0050
+        D3D12DDI_SUPPORTED_0050,
+#endif
+#ifdef D3D12DDI_SUPPORTED_0073
+        D3D12DDI_SUPPORTED_0073,
+#endif
+#ifdef D3D12DDI_SUPPORTED_0080
+        D3D12DDI_SUPPORTED_0080,
+#endif
+    };
+    if (count) {
+        *count = (UINT32)(sizeof(versions) / sizeof(versions[0]));
+    }
+    return versions;
+}
+
 static HRESULT APIENTRY supported_versions(D3D12DDI_HADAPTER adapter,
     UINT32 *entries, UINT64 *versions)
 {
+    UINT32 available_count = 0;
+    const UINT64 *available = ql_dx12_wdk_supported_versions(&available_count);
     trace_negotiation("GetSupportedVersions", versions != NULL);
-    if (!adapter_live(adapter) || entries == NULL) {
-        return E_INVALIDARG;
-    }
-
-    if (!ql_dx12_adapter_native_r0_version((uintptr_t)adapter.pDrvPrivate)) {
-        *entries = 0;
-        return S_OK;
-    }
-    if (versions) {
-        if (!ql_dx12_native_storage_disjoint(entries, sizeof(*entries), versions, sizeof(*versions))) {
-            return E_INVALIDARG;
-        }
-        if (*entries == 0) {
-            *entries = 1;
-            return DXGI_ERROR_MORE_DATA;
-        }
-        *versions = D3D12DDI_SUPPORTED_0003;
-    }
-    *entries = 1;
-    return S_OK;
+    return ql_dx12_native_supported_versions((uintptr_t)adapter.pDrvPrivate,
+        available, available_count, entries, versions);
 }
 
 /* The shader-model descriptor contains caller pointers. Snapshot it before
@@ -166,15 +181,37 @@ static HRESULT APIENTRY get_caps(D3D12DDI_HADAPTER adapter,
         return S_OK;
     }
     case D3D12DDICAPS_TYPE_D3D12_OPTIONS: {
-        if (query.pInfo || query.DataSize != sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0003) ||
-            !disjoint_storage(args,sizeof(*args),query.pData,query.DataSize)) return E_INVALIDARG;
-        QLDX12_NATIVE_CAPABILITY_STATUS caps;
-        status=minimum_runtime_caps(adapter,&caps);if(FAILED(status))return status;
-        const D3D12DDI_D3D12_OPTIONS_DATA_0003 options={
-            .ResourceBindingTier=(D3D12DDI_RESOURCE_BINDING_TIER)caps.resource_binding_tier,
-            .ResourceHeapTier=(D3D12DDI_RESOURCE_HEAP_TIER)caps.resource_heap_tier,
-        };
-        *(D3D12DDI_D3D12_OPTIONS_DATA_0003 *)query.pData=options;
+        if (query.pInfo || !disjoint_storage(args, sizeof(*args), query.pData, query.DataSize)) {
+            return E_INVALIDARG;
+        }
+        BOOL recognized_size = query.DataSize == sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0003);
+#ifdef D3D12DDI_SUPPORTED_0033
+        recognized_size = recognized_size || query.DataSize == sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0033);
+#endif
+#ifdef D3D12DDI_SUPPORTED_0054
+        recognized_size = recognized_size || query.DataSize == sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0054);
+#endif
+#ifdef D3D12DDI_SUPPORTED_0073
+        recognized_size = recognized_size || query.DataSize == sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0073);
+#endif
+#ifdef D3D12DDI_SUPPORTED_0080
+        recognized_size = recognized_size || query.DataSize == sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0080);
+#endif
+        if (!recognized_size) {
+            return E_INVALIDARG;
+        }
+        QLDX12_NATIVE_D3D12_OPTIONS opts = {0};
+        status = ql_dx12_native_d3d12_options((uintptr_t)adapter.pDrvPrivate, sizeof(opts), &opts);
+        if (FAILED(status)) {
+            return status;
+        }
+        /* All extended D3D12_OPTIONS_DATA_00xx structs share the 0003 prefix and
+         * use 0 (NOT_SUPPORTED / FALSE) for unimplemented optional tiers such as
+         * Mesh Shaders, Raytracing Tier 1.0/1.1, Work Graphs, VRS, and Render Passes. */
+        ZeroMemory(query.pData, query.DataSize);
+        D3D12DDI_D3D12_OPTIONS_DATA_0003 *base = (D3D12DDI_D3D12_OPTIONS_DATA_0003 *)query.pData;
+        base->ResourceBindingTier = (D3D12DDI_RESOURCE_BINDING_TIER)opts.resource_binding_tier;
+        base->ResourceHeapTier = (D3D12DDI_RESOURCE_HEAP_TIER)opts.resource_heap_tier;
         return S_OK;
     }
     case D3D12DDICAPS_TYPE_GPUVA_CAPS:

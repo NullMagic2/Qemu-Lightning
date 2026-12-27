@@ -5,6 +5,10 @@
 //! WDK shader capability structures and the runtime shader-model pointer protocol.
 //! Backend creation is independent and cannot grant untranslated D3D capabilities.
 
+use crate::backend_contract::BackendSnapshot;
+use crate::device;
+use crate::requirements::{Evidence, ExtensionFlags};
+
 pub const MIN_PRECISION_10: u32 = 1 << 0;
 pub const MIN_PRECISION_16: u32 = 1 << 1;
 pub const DOUBLES: u32 = 1 << 2;
@@ -33,10 +37,20 @@ pub const IMPLEMENTED_SHADER_MODELS: [u32; 4] = [
 
 // Full SM 5.0/5.1 (DXBC) and SM 6.0/6.1/6.2 (DXIL via dxil-spirv) translation
 // across VS/PS/GS/HS/DS/CS is implemented through the pinned native shader
-// compiler. Optional shader features (doubles, native 10/16-bit min-precision,
-// stencil ref, additional typed UAV load formats, ROVs) remain 0 until their
-// corresponding native paths are implemented.
-pub const IMPLEMENTED_SHADER_FEATURES: u32 = 0;
+// compiler. Optional shader features below are enabled strictly when
+// intersected with verified physical host Vulkan 1.3 / extension support:
+// - DOUBLES: shaderFloat64
+// - MIN_PRECISION_16: shaderFloat16 + shaderInt16
+// - SHADER_STENCIL_REF: VK_EXT_shader_stencil_export
+// - TYPED_UAV_ADDITIONAL_FORMATS: shaderStorageImageReadWithoutFormat +
+//                                 shaderStorageImageWriteWithoutFormat
+// - RASTERIZER_ORDERED_VIEWS: VK_EXT_fragment_shader_interlock
+// MIN_PRECISION_10 remains unimplemented (no dedicated 10-bit SPIR-V type).
+pub const IMPLEMENTED_SHADER_FEATURES: u32 = DOUBLES
+    | MIN_PRECISION_16
+    | SHADER_STENCIL_REF
+    | TYPED_UAV_ADDITIONAL_FORMATS
+    | RASTERIZER_ORDERED_VIEWS;
 pub const IMPLEMENTED_SHADER_MODEL_COUNT: u32 = IMPLEMENTED_SHADER_MODELS.len() as u32;
 
 /// Return the ordered list of advertised D3D12DDI_SHADER_MODEL values for an
@@ -49,22 +63,202 @@ pub fn supported_shader_models(native_r0: u32) -> &'static [u32] {
     }
 }
 
-/// Return only optional native shader features implemented through the complete
-/// native path. Physical evidence is normalized, never a D3D capability mask.
-pub fn shader_features(physical_float64: u32) -> u32 {
-    let physical = if physical_float64 == 1 { DOUBLES } else { 0 };
-    physical & IMPLEMENTED_SHADER_FEATURES & KNOWN_SHADER_FEATURES
+/// Normalize verified physical Vulkan host evidence into a `native_caps`
+/// feature bitmask. Every physical scalar must equal 1; missing or malformed
+/// observations never promote any capability.
+pub fn physical_shader_evidence(
+    snapshot: &BackendSnapshot,
+    evidence: &Evidence,
+    flags: ExtensionFlags,
+) -> u32 {
+    let policy = device::optional_shader_enable_policy(snapshot, evidence, flags);
+    let mut mask = 0;
+    if policy.shader_float64 == 1 {
+        mask |= DOUBLES;
+    }
+    if policy.shader_float16 == 1 && policy.shader_int16 == 1 {
+        mask |= MIN_PRECISION_16;
+    }
+    if policy.shader_stencil_export == 1 {
+        mask |= SHADER_STENCIL_REF;
+    }
+    if policy.typed_uav_additional_formats == 1 {
+        mask |= TYPED_UAV_ADDITIONAL_FORMATS;
+    }
+    if policy.fragment_shader_interlock == 1 {
+        mask |= RASTERIZER_ORDERED_VIEWS;
+    }
+    mask
+}
+
+/// Return only optional native shader features that are both implemented in
+/// the UMD and physically supported by the host Vulkan device.
+pub fn shader_features(physical_evidence: u32) -> u32 {
+    physical_evidence & IMPLEMENTED_SHADER_FEATURES & KNOWN_SHADER_FEATURES
+}
+
+const S_OK: i32 = 0;
+const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
+const DXGI_ERROR_MORE_DATA: i32 = 0x887A_0003u32 as i32;
+
+pub const MAX_SUPPORTED_DDI_VERSIONS: usize = 8;
+pub const DDI_OPTIONS_VERSION: u32 = 1;
+
+/// Pack a WDK D3D12 DDI `(interface, build)` pair into its 64-bit negotiation token.
+pub const fn ddi_version_token(interface: u32, build: u32) -> u64 {
+    ((interface as u64) << 32) | ((build as u64) << 16)
+}
+
+/// Extract the 32-bit DDI interface version (high DWORD) from a 64-bit token.
+pub const fn ddi_token_interface(token: u64) -> u32 {
+    (token >> 32) as u32
+}
+
+/// Extract the 32-bit DDI version field (low DWORD, as passed to CalcPrivateDeviceSize / CreateDevice).
+pub const fn ddi_token_version(token: u64) -> u32 {
+    (token & 0xFFFF_FFFF) as u32
+}
+
+/// Extract the 16-bit unpacked DDI build number from a 64-bit token.
+pub const fn ddi_token_build(token: u64) -> u32 {
+    ((token >> 16) & 0xFFFF) as u32
+}
+
+/// Validate a compile-time WDK DDI version token list: non-empty, bounded,
+/// well-formed (non-zero interface and build), and duplicate-free.
+pub fn validate_ddi_version_list(available: &[u64]) -> bool {
+    if available.is_empty() || available.len() > MAX_SUPPORTED_DDI_VERSIONS {
+        return false;
+    }
+    for (i, &token) in available.iter().enumerate() {
+        if ddi_token_interface(token) == 0 || ddi_token_build(token) == 0 {
+            return false;
+        }
+        for &earlier in &available[..i] {
+            if earlier == token {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Implement the official D3D12DDI `GetSupportedVersions` multi-entry sizing
+/// protocol (`DXGI_ERROR_MORE_DATA` when `output` is provided with insufficient
+/// capacity, preserving caller storage on underflow or error).
+pub fn negotiate_supported_versions(
+    native_r0: u32,
+    available: &[u64],
+    capacity: u32,
+    output: Option<&mut [u64]>,
+) -> (i32, u32) {
+    if native_r0 == 0 {
+        return (S_OK, 0);
+    }
+    if !validate_ddi_version_list(available) {
+        return (E_INVALIDARG, capacity);
+    }
+    let count = available.len() as u32;
+    let Some(dst) = output else {
+        return (S_OK, count);
+    };
+    if capacity < count || dst.len() < available.len() {
+        return (DXGI_ERROR_MORE_DATA, count);
+    }
+    dst[..available.len()].copy_from_slice(available);
+    (S_OK, count)
+}
+
+/// Check whether `(interface, version)` matches any advertised DDI version token.
+/// Accepts both the standard Windows low-DWORD `version` (`build << 16`) and
+/// legacy unpacked 16-bit build numbers.
+pub fn matches_ddi_version(interface: u32, version: u32, available: &[u64]) -> bool {
+    if interface == 0 || version == 0 || !validate_ddi_version_list(available) {
+        return false;
+    }
+    available.iter().any(|&token| {
+        ddi_token_interface(token) == interface
+            && (ddi_token_version(token) == version
+                || (version <= 0xFFFF && ddi_token_build(token) == version))
+    })
+}
+
+/// Rust-owned `D3D12DDICAPS_TYPE_D3D12_OPTIONS` capability snapshot marshalled
+/// by the thin C shim into `D3D12DDI_D3D12_OPTIONS_DATA_0003` and extended
+/// `_0033` / `_0054` / `_0073` / `_0080` structs.
+///
+/// Advanced optional tiers (Mesh Shaders, Raytracing Tier 1.0/1.1, Work Graphs,
+/// Variable Rate Shading, Sampler Feedback, Render Passes, View Instancing) are
+/// explicitly reported as `0` (`NOT_SUPPORTED` / `TIER_0`) until their dedicated
+/// Vulkan extensions (`VK_EXT_mesh_shader`, `VK_KHR_ray_tracing_pipeline`,
+/// `VK_KHR_fragment_shading_rate`) are wired end-to-end.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct D3D12OptionsCaps {
+    pub version: u32,
+    pub bytes: u32,
+    pub resource_binding_tier: u32,
+    pub conservative_rasterization_tier: u32,
+    pub tiled_resources_tier: u32,
+    pub cross_node_sharing_tier: u32,
+    pub vp_and_rt_array_index_without_gs_emulation: u32,
+    pub output_merger_logic_op: u32,
+    pub resource_heap_tier: u32,
+    pub view_instancing_tier: u32,
+    pub barycentrics_supported: u32,
+    pub render_passes_tier: u32,
+    pub raytracing_tier: u32,
+    pub variable_shading_rate_tier: u32,
+    pub mesh_shader_tier: u32,
+    pub sampler_feedback_tier: u32,
+    pub work_graphs_tier: u32,
+    pub driver_managed_shader_cache: u32,
+    pub reserved: u32,
+}
+
+pub fn visit_d3d12_options(mut field: impl FnMut(&str, usize)) {
+    macro_rules! fields {($($name:ident),*$(,)?)=>{$(field(stringify!($name),core::mem::offset_of!(D3D12OptionsCaps,$name));)*}}
+    fields!(
+        version,
+        bytes,
+        resource_binding_tier,
+        conservative_rasterization_tier,
+        tiled_resources_tier,
+        cross_node_sharing_tier,
+        vp_and_rt_array_index_without_gs_emulation,
+        output_merger_logic_op,
+        resource_heap_tier,
+        view_instancing_tier,
+        barycentrics_supported,
+        render_passes_tier,
+        raytracing_tier,
+        variable_shading_rate_tier,
+        mesh_shader_tier,
+        sampler_feedback_tier,
+        work_graphs_tier,
+        driver_managed_shader_cache,
+        reserved
+    );
+}
+
+/// Derive official `D3D12_OPTIONS` capability tiers from a verified
+/// `CapabilityStatus`. Returns `None` when baseline prerequisites are not met.
+pub fn d3d12_options(status: &CapabilityStatus) -> Option<D3D12OptionsCaps> {
+    if status.public_runtime_ready == 0 || status.blockers != 0 {
+        return None;
+    }
+    Some(D3D12OptionsCaps {
+        version: DDI_OPTIONS_VERSION,
+        bytes: core::mem::size_of::<D3D12OptionsCaps>() as u32,
+        resource_binding_tier: status.resource_binding_tier,
+        resource_heap_tier: status.resource_heap_tier,
+        ..D3D12OptionsCaps::default()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn physical_doubles_do_not_enable_an_untranslated_native_feature() {
-        assert_eq!(shader_features(1), 0);
-        assert_eq!(IMPLEMENTED_SHADER_MODEL_COUNT, 4);
-    }
 
     #[test]
     fn shader_models_advertise_sm51_and_sm60_through_62_for_native_r0_only() {
@@ -84,10 +278,149 @@ mod tests {
     }
 
     #[test]
-    fn absent_or_malformed_evidence_never_promotes_capability() {
-        for evidence in [0, 2, u32::MAX] {
-            assert_eq!(shader_features(evidence), 0);
+    fn shader_features_intersects_physical_evidence_with_implemented_mask() {
+        assert_eq!(IMPLEMENTED_SHADER_MODEL_COUNT, 4);
+        assert_eq!(shader_features(0), 0);
+        assert_eq!(shader_features(DOUBLES), DOUBLES);
+        assert_eq!(shader_features(MIN_PRECISION_16), MIN_PRECISION_16);
+        assert_eq!(shader_features(SHADER_STENCIL_REF), SHADER_STENCIL_REF);
+        assert_eq!(
+            shader_features(TYPED_UAV_ADDITIONAL_FORMATS),
+            TYPED_UAV_ADDITIONAL_FORMATS
+        );
+        assert_eq!(
+            shader_features(RASTERIZER_ORDERED_VIEWS),
+            RASTERIZER_ORDERED_VIEWS
+        );
+        // MIN_PRECISION_10 is not implemented and must never be advertised.
+        assert_eq!(shader_features(MIN_PRECISION_10), 0);
+        // Unknown high bits must be stripped.
+        assert_eq!(shader_features(u32::MAX), IMPLEMENTED_SHADER_FEATURES);
+    }
+
+    #[test]
+    fn absent_or_malformed_physical_evidence_never_promotes_shader_features() {
+        let mut snap = BackendSnapshot::default();
+        let mut ev = Evidence::default();
+        let flags = ExtensionFlags::default();
+        assert_eq!(shader_features(physical_shader_evidence(&snap, &ev, flags)), 0);
+
+        for malformed in [2u32, 3, u32::MAX] {
+            snap.shader_float64 = malformed;
+            ev.shader_float16 = malformed;
+            ev.shader_int16 = malformed;
+            ev.shader_storage_image_read_without_format = malformed;
+            ev.shader_storage_image_write_without_format = malformed;
+            ev.fragment_shader_pixel_interlock = malformed;
+            ev.fragment_shader_sample_interlock = malformed;
+            assert_eq!(shader_features(physical_shader_evidence(&snap, &ev, flags)), 0);
         }
+    }
+
+    #[test]
+    fn full_physical_vulkan_evidence_enables_all_five_optional_shader_features() {
+        let mut snap = BackendSnapshot::default();
+        snap.shader_float64 = 1;
+        let mut ev = Evidence::default();
+        ev.shader_float16 = 1;
+        ev.shader_int16 = 1;
+        ev.shader_storage_image_read_without_format = 1;
+        ev.shader_storage_image_write_without_format = 1;
+        ev.fragment_shader_pixel_interlock = 1;
+        ev.fragment_shader_sample_interlock = 1;
+        let mut flags = ExtensionFlags::default();
+        flags.observe(b"VK_EXT_shader_stencil_export");
+        flags.observe(b"VK_EXT_fragment_shader_interlock");
+
+        let physical = physical_shader_evidence(&snap, &ev, flags);
+        assert_eq!(shader_features(physical), IMPLEMENTED_SHADER_FEATURES);
+        assert_eq!(shader_features(physical) & MIN_PRECISION_10, 0);
+    }
+
+    #[test]
+    fn multi_version_get_supported_versions_sizing_and_more_data_protocol() {
+        let v0003 = ddi_version_token((12 << 16) | 2, 8);
+        let v0010 = ddi_version_token((12 << 16) | 2, 0x0010);
+        let v0050 = ddi_version_token((12 << 16) | 5, 0x0050);
+        let v0080 = ddi_version_token((12 << 16) | 7, 0x0080);
+        let available = [v0003, v0010, v0050, v0080];
+
+        // Non-native diagnostic adapter advertises zero versions.
+        assert_eq!(negotiate_supported_versions(0, &available, 0, None), (S_OK, 0));
+
+        // Count-only query returns total count and S_OK.
+        assert_eq!(negotiate_supported_versions(5, &available, 0, None), (S_OK, 4));
+
+        // Undersized caller buffer returns DXGI_ERROR_MORE_DATA and preserves buffer.
+        let mut small = [0xDEAD_BEEFu64; 2];
+        assert_eq!(
+            negotiate_supported_versions(5, &available, 2, Some(&mut small)),
+            (DXGI_ERROR_MORE_DATA, 4)
+        );
+        assert_eq!(small, [0xDEAD_BEEF; 2]);
+
+        // Zero-capacity output buffer also returns DXGI_ERROR_MORE_DATA.
+        let mut empty_buf = [];
+        assert_eq!(
+            negotiate_supported_versions(5, &available, 0, Some(&mut empty_buf)),
+            (DXGI_ERROR_MORE_DATA, 4)
+        );
+
+        // Exact or oversized buffer copies all versions in order and returns exact count.
+        let mut exact = [0u64; 6];
+        exact[4] = 0xCAFE;
+        exact[5] = 0xBABE;
+        assert_eq!(
+            negotiate_supported_versions(5, &available, 6, Some(&mut exact)),
+            (S_OK, 4)
+        );
+        assert_eq!(&exact[..4], &available);
+        assert_eq!(&exact[4..], &[0xCAFE, 0xBABE]);
+
+        // Duplicate or zero tokens are rejected.
+        assert_eq!(
+            negotiate_supported_versions(5, &[v0003, v0003], 2, None),
+            (E_INVALIDARG, 2)
+        );
+        assert_eq!(negotiate_supported_versions(5, &[], 0, None), (E_INVALIDARG, 0));
+    }
+
+    #[test]
+    fn multi_version_device_matching_accepts_advertised_and_rejects_unknown() {
+        let v0003 = ddi_version_token((12 << 16) | 2, 8);
+        let v0050 = ddi_version_token((12 << 16) | 5, 0x0050);
+        let v0080 = ddi_version_token((12 << 16) | 7, 0x0080);
+        let available = [v0003, v0050, v0080];
+
+        assert!(matches_ddi_version((12 << 16) | 2, 8 << 16, &available));
+        assert!(matches_ddi_version((12 << 16) | 2, 8, &available));
+        assert!(matches_ddi_version((12 << 16) | 5, 0x0050 << 16, &available));
+        assert!(matches_ddi_version((12 << 16) | 7, 0x0080 << 16, &available));
+        assert!(!matches_ddi_version((12 << 16) | 7, 0x0081 << 16, &available));
+        assert!(!matches_ddi_version((12 << 16) | 9, 0x0090 << 16, &available));
+        assert!(!matches_ddi_version(0, 8, &available));
+    }
+
+    #[test]
+    fn extended_d3d12_options_reports_tier1_baseline_and_not_supported_for_unwired_extensions() {
+        let blocked = capability_status(1, 0, 16384, 16384, 16384);
+        assert_eq!(d3d12_options(&blocked), None);
+
+        let ready = capability_status(0, 0, 16384, 16384, 16384);
+        let opts = d3d12_options(&ready).expect("ready baseline options");
+        assert_eq!(opts.version, DDI_OPTIONS_VERSION);
+        assert_eq!(opts.bytes as usize, core::mem::size_of::<D3D12OptionsCaps>());
+        assert_eq!(opts.resource_binding_tier, 1);
+        assert_eq!(opts.resource_heap_tier, 1);
+        assert_eq!(opts.mesh_shader_tier, 0);
+        assert_eq!(opts.raytracing_tier, 0);
+        assert_eq!(opts.work_graphs_tier, 0);
+        assert_eq!(opts.variable_shading_rate_tier, 0);
+        assert_eq!(opts.sampler_feedback_tier, 0);
+        assert_eq!(opts.render_passes_tier, 0);
+        assert_eq!(opts.view_instancing_tier, 0);
+        assert_eq!(opts.barycentrics_supported, 0);
+        assert_eq!(opts.driver_managed_shader_cache, 0);
     }
 }
 

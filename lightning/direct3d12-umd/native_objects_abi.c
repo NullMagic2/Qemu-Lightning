@@ -109,11 +109,14 @@ void ql_dx12_native_device_error(D3D12DDI_HDEVICE device, HRESULT status)
 SIZE_T APIENTRY ql_dx12_native_ddi_private_device_size(D3D12DDI_HADAPTER adapter,
     const D3D12DDIARG_CALCPRIVATEDEVICESIZE *args)
 {
+    UINT32 available_count = 0;
+    const UINT64 *available = ql_dx12_wdk_supported_versions(&available_count);
     if (!ql_dx12_adapter_live((uintptr_t)adapter.pDrvPrivate) || args == NULL) {
         return 0;
     }
 
-    return ql_dx12_native_device_size(args->Interface, args->Version, args->Flags);
+    return ql_dx12_native_device_size_for_versions(args->Interface, args->Version, args->Flags,
+        available, available_count);
 }
 
 HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
@@ -137,7 +140,9 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
 
     create = *args;
 
-    if (!ql_dx12_native_device_version(create.Interface, create.Version)) {
+    UINT32 available_count = 0;
+    const UINT64 *available = ql_dx12_wdk_supported_versions(&available_count);
+    if (!ql_dx12_native_device_version_in(create.Interface, create.Version, available, available_count)) {
         return E_NOINTERFACE;
     }
     if ((create.Flags & ~D3D12DDI_CREATE_DEVICE_FLAG_DISABLE_IMPLICIT_MGPU) != 0 ||

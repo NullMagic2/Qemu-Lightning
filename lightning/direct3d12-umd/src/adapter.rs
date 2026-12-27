@@ -693,8 +693,12 @@ pub unsafe extern "C" fn ql_dx12_native_shader_support(
             return DXGI_ERROR_WAS_STILL_DRAWING;
         }
 
-        let physical_float64 = if matches!(slot.state, BackendState::Ready) {
-            slot.snapshot.shader_float64
+        let physical_evidence = if matches!(slot.state, BackendState::Ready) {
+            native_caps::physical_shader_evidence(
+                &slot.snapshot,
+                &slot.evidence,
+                slot.extension_flags,
+            )
         } else {
             0
         };
@@ -705,11 +709,130 @@ pub unsafe extern "C" fn ql_dx12_native_shader_support(
         };
         // Both pointers belong to the shim's distinct aligned local scalars.
         unsafe {
-            features.write(native_caps::shader_features(physical_float64));
+            features.write(native_caps::shader_features(physical_evidence));
             models.write(supported_models);
         }
         0
     })
+}
+
+fn ranges_disjoint(first_start: usize, first_bytes: usize, second_start: usize, second_bytes: usize) -> bool {
+    let Some(first_end) = first_start.checked_add(first_bytes) else {
+        return false;
+    };
+    let Some(second_end) = second_start.checked_add(second_bytes) else {
+        return false;
+    };
+    first_bytes == 0 || second_bytes == 0 || first_end <= second_start || second_end <= first_start
+}
+
+/// Multi-version DDI `GetSupportedVersions` negotiation owned in Rust.
+/// Validates adapter liveness, output disjointness, and the `DXGI_ERROR_MORE_DATA`
+/// sizing protocol while preserving backward compatibility with `0003`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ql_dx12_native_supported_versions(
+    token: usize,
+    available: *const u64,
+    available_count: u32,
+    entries: *mut u32,
+    versions: *mut u64,
+) -> i32 {
+    if token == 0
+        || entries.is_null()
+        || available.is_null()
+        || available_count == 0
+        || (available_count as usize) > native_caps::MAX_SUPPORTED_DDI_VERSIONS
+    {
+        return E_INVALIDARG;
+    }
+    let available_slice =
+        unsafe { core::slice::from_raw_parts(available, available_count as usize) };
+    let native_r0 = with_registry(|registry| {
+        registry
+            .adapters
+            .iter()
+            .find(|slot| slot.token == token)
+            .map(|slot| (slot.retiring, slot.native_r0))
+    });
+    let Some((retiring, native_r0)) = native_r0 else {
+        return E_INVALIDARG;
+    };
+    if retiring {
+        return DXGI_ERROR_WAS_STILL_DRAWING;
+    }
+    if native_r0 == 0 {
+        unsafe { entries.write(0) };
+        return 0;
+    }
+    let capacity = unsafe { entries.read() };
+    if !versions.is_null() {
+        let check_count = capacity.max(1) as usize;
+        let Some(version_bytes) = check_count.checked_mul(core::mem::size_of::<u64>()) else {
+            return E_INVALIDARG;
+        };
+        if !ranges_disjoint(
+            entries as usize,
+            core::mem::size_of::<u32>(),
+            versions as usize,
+            version_bytes,
+        ) {
+            return E_INVALIDARG;
+        }
+        let out_slice = unsafe { core::slice::from_raw_parts_mut(versions, capacity as usize) };
+        let (status, out_entries) = native_caps::negotiate_supported_versions(
+            native_r0,
+            available_slice,
+            capacity,
+            Some(out_slice),
+        );
+        if status == 0 || status == DXGI_ERROR_MORE_DATA {
+            unsafe { entries.write(out_entries) };
+        }
+        return status;
+    }
+    let (status, out_entries) =
+        native_caps::negotiate_supported_versions(native_r0, available_slice, capacity, None);
+    if status == 0 {
+        unsafe { entries.write(out_entries) };
+    }
+    status
+}
+
+/// Rust-owned `D3D12DDICAPS_TYPE_D3D12_OPTIONS` policy query. Validates adapter
+/// profile, implementation blockers, and selected host prerequisites before
+/// publishing `D3D12OptionsCaps` for the thin C WDK struct marshaller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ql_dx12_native_d3d12_options(
+    token: usize,
+    bytes: u32,
+    output: *mut native_caps::D3D12OptionsCaps,
+) -> i32 {
+    if output.is_null() || bytes as usize != core::mem::size_of::<native_caps::D3D12OptionsCaps>()
+    {
+        return E_INVALIDARG;
+    }
+    if ql_dx12_adapter_native_r0_version(token) < native_objects::R0_MAPPED_RESOURCE_PROFILE {
+        return E_NOINTERFACE;
+    }
+    if native_caps::NATIVE_IMPLEMENTATION_BLOCKERS != 0 {
+        return E_NOINTERFACE;
+    }
+    let mut caps = native_caps::CapabilityStatus::default();
+    let status = unsafe {
+        ql_dx12_native_capability_status(
+            token,
+            core::mem::size_of::<native_caps::CapabilityStatus>() as u32,
+            &mut caps,
+        )
+    };
+    if status < 0 {
+        return status;
+    }
+    let Some(options) = native_caps::d3d12_options(&caps) else {
+        return E_NOINTERFACE;
+    };
+    unsafe { output.write(options) };
+    0
 }
 
 /// Retire only after fallible queue draining has completed. The slot remains

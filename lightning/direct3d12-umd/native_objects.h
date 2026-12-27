@@ -51,8 +51,13 @@ HRESULT APIENTRY ql_dx12_native_retire_lost_device(D3D12DDI_HDEVICE device);
 HRESULT ql_dx12_native_object_functions(UINT version, UINT bytes,
     QLDX12_NATIVE_OBJECT_FUNCTIONS *output);
 
+const UINT64 *ql_dx12_wdk_supported_versions(UINT32 *count);
 unsigned char ql_dx12_native_device_version(UINT interface_version, UINT version);
+unsigned char ql_dx12_native_device_version_in(UINT interface_version, UINT version,
+    const UINT64 *available, UINT32 available_count);
 SIZE_T ql_dx12_native_device_size(UINT interface_version, UINT version, UINT flags);
+SIZE_T ql_dx12_native_device_size_for_versions(UINT interface_version, UINT version, UINT flags,
+    const UINT64 *available, UINT32 available_count);
 HRESULT ql_dx12_native_lookup(uintptr_t storage, UINT kind, uint64_t *cookie);
 HRESULT ql_dx12_native_device_create(uintptr_t parent, uintptr_t storage,
     uintptr_t runtime, uintptr_t callback, uintptr_t command_table_callback,

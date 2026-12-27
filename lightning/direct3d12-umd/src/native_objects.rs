@@ -469,9 +469,50 @@ pub extern "C" fn ql_dx12_native_device_version(interface: u32, version: u32) ->
     u8::from(interface == INTERFACE_R0 && (version == VERSION_R0 << 16 || version == VERSION_R0))
 }
 
+/// Recognize either the baseline R0 (`0003`) device layout or any advertised
+/// WDK DDI revision supplied by the thin C shim.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ql_dx12_native_device_version_in(
+    interface: u32,
+    version: u32,
+    available: *const u64,
+    available_count: u32,
+) -> u8 {
+    if ql_dx12_native_device_version(interface, version) != 0 {
+        return 1;
+    }
+    if available.is_null()
+        || available_count == 0
+        || (available_count as usize) > crate::native_caps::MAX_SUPPORTED_DDI_VERSIONS
+    {
+        return 0;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(available, available_count as usize) };
+    u8::from(crate::native_caps::matches_ddi_version(
+        interface, version, slice,
+    ))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ql_dx12_native_device_size(interface: u32, version: u32, flags: u32) -> usize {
     if ql_dx12_native_device_version(interface, version) == 0
+        || flags & !DEVICE_FLAG_DISABLE_IMPLICIT_MGPU != 0
+    {
+        return 0;
+    }
+    STORAGE_BYTES
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ql_dx12_native_device_size_for_versions(
+    interface: u32,
+    version: u32,
+    flags: u32,
+    available: *const u64,
+    available_count: u32,
+) -> usize {
+    if unsafe { ql_dx12_native_device_version_in(interface, version, available, available_count) }
+        == 0
         || flags & !DEVICE_FLAG_DISABLE_IMPLICIT_MGPU != 0
     {
         return 0;
@@ -1915,4 +1956,78 @@ pub fn register_primary(storage:usize,cookie:u64,image:*const core::ffi::c_void)
     unsafe extern "C"{fn ql_dx12_native_runtime_primary_register(parent:usize,runtime:usize,callback:usize,image:*const core::ffi::c_void)->i32;}
     let status=unsafe{ql_dx12_native_runtime_primary_register(parent,runtime,callback,image)};
     unsafe{ql_dx12_native_callback_end(&lease)};status
+}
+
+#[cfg(test)]
+mod ddi_version_tests {
+    use super::*;
+    use crate::native_caps::ddi_version_token;
+
+    #[test]
+    fn device_version_and_size_accept_r0_and_advertised_ddi_revisions() {
+        let v0003 = ddi_version_token(INTERFACE_R0, VERSION_R0);
+        let v0010 = ddi_version_token((12 << 16) | 2, 0x0010);
+        let v0050 = ddi_version_token((12 << 16) | 5, 0x0050);
+        let v0080 = ddi_version_token((12 << 16) | 7, 0x0080);
+        let advertised = [v0003, v0010, v0050, v0080];
+
+        // Baseline 0003 packed and unpacked remain accepted even with null/empty list.
+        assert_eq!(ql_dx12_native_device_version(INTERFACE_R0, VERSION_R0 << 16), 1);
+        assert_eq!(ql_dx12_native_device_version(INTERFACE_R0, VERSION_R0), 1);
+        assert_eq!(ql_dx12_native_device_size(INTERFACE_R0, VERSION_R0 << 16, 0), STORAGE_BYTES);
+        assert_eq!(
+            unsafe { ql_dx12_native_device_version_in(INTERFACE_R0, VERSION_R0 << 16, core::ptr::null(), 0) },
+            1
+        );
+
+        // Advertised newer revisions are accepted and return STORAGE_BYTES for valid flags.
+        assert_eq!(
+            unsafe {
+                ql_dx12_native_device_version_in(
+                    (12 << 16) | 5,
+                    0x0050 << 16,
+                    advertised.as_ptr(),
+                    advertised.len() as u32,
+                )
+            },
+            1
+        );
+        assert_eq!(
+            unsafe {
+                ql_dx12_native_device_size_for_versions(
+                    (12 << 16) | 7,
+                    0x0080 << 16,
+                    DEVICE_FLAG_DISABLE_IMPLICIT_MGPU,
+                    advertised.as_ptr(),
+                    advertised.len() as u32,
+                )
+            },
+            STORAGE_BYTES
+        );
+
+        // Unknown flags or unadvertised versions are rejected.
+        assert_eq!(
+            unsafe {
+                ql_dx12_native_device_size_for_versions(
+                    (12 << 16) | 7,
+                    0x0080 << 16,
+                    0x2,
+                    advertised.as_ptr(),
+                    advertised.len() as u32,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                ql_dx12_native_device_version_in(
+                    (12 << 16) | 9,
+                    0x0090 << 16,
+                    advertised.as_ptr(),
+                    advertised.len() as u32,
+                )
+            },
+            0
+        );
+    }
 }

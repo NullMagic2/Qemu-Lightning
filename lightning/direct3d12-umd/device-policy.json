@@ -36,6 +36,26 @@
     ],
     "condition": "Exact selected ICD advertises Win32 surfaces and selected device advertises swapchains"
   },
+  "optional_shader_features": {
+    "VkPhysicalDeviceFeatures": [
+      "shaderFloat64",
+      "shaderInt16",
+      "shaderStorageImageReadWithoutFormat",
+      "shaderStorageImageWriteWithoutFormat"
+    ],
+    "VkPhysicalDeviceVulkan12Features": [
+      "shaderFloat16"
+    ],
+    "device_extensions": [
+      "VK_EXT_shader_stencil_export",
+      "VK_EXT_fragment_shader_interlock"
+    ],
+    "VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT": [
+      "fragmentShaderPixelInterlock",
+      "fragmentShaderSampleInterlock"
+    ],
+    "condition": "Each optional shader feature/extension is enabled only when physically observed on the selected host Vulkan ICD and intersected with native_caps::IMPLEMENTED_SHADER_FEATURES in Rust"
+  },
   "enabled_features": {
     "VkPhysicalDeviceFeatures": [
       "robustBufferAccess"

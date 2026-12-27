@@ -4,7 +4,13 @@
   "generator": "native_caps.rs and official WDK adapter_abi.c dispatch",
   "official_kit": "10.0.28000.0",
   "advertised_native_device_interfaces": [
-    "D3D12DDI_SUPPORTED_0003"
+    "D3D12DDI_SUPPORTED_0003",
+    "D3D12DDI_SUPPORTED_0010 (when defined by WDK headers)",
+    "D3D12DDI_SUPPORTED_0020 (when defined by WDK headers)",
+    "D3D12DDI_SUPPORTED_0030 (when defined by WDK headers)",
+    "D3D12DDI_SUPPORTED_0050 (when defined by WDK headers)",
+    "D3D12DDI_SUPPORTED_0073 (when defined by WDK headers)",
+    "D3D12DDI_SUPPORTED_0080 (when defined by WDK headers)"
   ],
   "native_device_creation": true,
   "shader_translation": true,
@@ -17,15 +23,15 @@
     },
     {
       "type": "D3D12DDICAPS_TYPE_D3D12_OPTIONS",
-      "schema": "D3D12DDI_D3D12_OPTIONS_DATA_0003",
+      "schema": "D3D12DDI_D3D12_OPTIONS_DATA_0003 and extended 0033/0054/0073/0080 revisions",
       "bytes_x64": 36,
-      "result": "ResourceBindingTier=1 and ResourceHeapTier=1 for mapped R0 adapters when prerequisites pass; all optional tiers/flags (tiled resources, conservative rasterization, cross-node, min-precision, ROVs) remain zero"
+      "result": "ResourceBindingTier=1 and ResourceHeapTier=1 for mapped R0 adapters when prerequisites pass; advanced optional tiers (Mesh Shaders, Raytracing Tier 1.0/1.1, Work Graphs, Variable Rate Shading, Sampler Feedback, Render Passes, View Instancing, Barycentrics, DriverManagedShaderCache) are explicitly reported as NOT_SUPPORTED / FALSE (0) until their dedicated Vulkan extensions (VK_EXT_mesh_shader, VK_KHR_ray_tracing_pipeline, VK_KHR_fragment_shading_rate) are wired"
     },
     {
       "type": "D3D12DDICAPS_TYPE_SHADER",
       "schema": "D3D12DDI_SHADER_CAPS_0003",
       "bytes_x64": 20,
-      "result": "Only optional shader support fields; every optional feature (Doubles, native 10/16-bit MinPrecision, ShaderSpecifiedStencilRef, TypedUAVLoadAdditionalFormats, ROVs) remains false until native implementation and physical evidence intersect",
+      "result": "Intersects verified physical host Vulkan evidence with IMPLEMENTED_SHADER_FEATURES in Rust: Doubles (shaderFloat64), MinPrecision 16-bit (shaderFloat16 + shaderInt16), ShaderSpecifiedStencilRef (VK_EXT_shader_stencil_export), TypedUAVLoadAdditionalFormats (shaderStorageImageReadWithoutFormat + shaderStorageImageWriteWithoutFormat), and ROVs (VK_EXT_fragment_shader_interlock pixel + sample interlock). MinPrecision 10-bit remains FALSE; no feature is ever promoted without physical host Vulkan proof.",
       "reject_other_shader_schema_sizes": true
     },
     {
