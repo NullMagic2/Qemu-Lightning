@@ -19,8 +19,12 @@
 #define FENCE_EXECUTION_PROBE_INTERVAL_MS 32u
 #define FENCE_EXECUTION_UNKNOWN ((D3DKMT_DEVICEEXECUTION_STATE)-1)
 
+_Static_assert(sizeof(QLDX12_WDDM_FENCE_CALLBACKS) == 5 * sizeof(uintptr_t),
+    "scalar Rust and WDK fence callback layouts agree");
+
 struct fence_owner {
     HMODULE module;
+    HANDLE runtime_device;
     D3DKMT_HANDLE adapter;
     D3DKMT_HANDLE device;
     D3DKMT_HANDLE fence;
@@ -33,6 +37,9 @@ struct fence_owner {
     PFND3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU wait;
     PFND3DKMT_GETDEVICESTATE get_state;
     PFND3DKMT_SHAREOBJECTS share;
+    PFND3DDDI_DESTROYSYNCHRONIZATIONOBJECTCB rt_destroy_fence;
+    PFND3DDDI_SIGNALSYNCHRONIZATIONOBJECTFROMCPUCB rt_signal;
+    PFND3DDDI_WAITFORSYNCHRONIZATIONOBJECTFROMCPUCB rt_wait;
     volatile LONG64 next_execution_probe;
     volatile LONG64 retry_ready_probe;
     volatile LONG removed;
@@ -60,12 +67,22 @@ HRESULT ql_dx12_os_fence_destroy(uintptr_t handle)
     if (!owner)
         return E_INVALIDARG;
     if (owner->fence) {
-        D3DKMT_DESTROYSYNCHRONIZATIONOBJECT args = {0};
+        if (owner->runtime_device && owner->rt_destroy_fence) {
+            D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT args = {0};
+            HRESULT hr;
 
-        args.hSyncObject = owner->fence;
-        status = owner->destroy_fence(&args);
-        if (status < 0)
-            return nt_result(status);
+            args.hSyncObject = owner->fence;
+            hr = owner->rt_destroy_fence(owner->runtime_device, &args);
+            if (FAILED(hr))
+                return hr;
+        } else {
+            D3DKMT_DESTROYSYNCHRONIZATIONOBJECT args = {0};
+
+            args.hSyncObject = owner->fence;
+            status = owner->destroy_fence(&args);
+            if (status < 0)
+                return nt_result(status);
+        }
         owner->fence = 0;
         owner->value = NULL;
     }
@@ -91,6 +108,61 @@ HRESULT ql_dx12_os_fence_destroy(uintptr_t handle)
         ql_dx12_fence_os_unload((uintptr_t)owner->module);
     HeapFree(GetProcessHeap(), 0, owner);
     return S_OK;
+}
+
+HRESULT ql_dx12_os_fence_create_runtime(const QLDX12_WDDM_FENCE_CALLBACKS *callbacks,
+    uint64_t initial_value, uintptr_t *output, uint64_t *gpu_address)
+{
+    struct fence_owner *owner;
+    PFND3DDDI_CREATESYNCHRONIZATIONOBJECT2CB create_fence;
+    D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 args = {0};
+    HRESULT status;
+
+    if (!callbacks || !output || !gpu_address || !callbacks->runtime_device ||
+        !callbacks->create_sync2 || !callbacks->destroy_sync ||
+        !callbacks->signal_cpu || !callbacks->wait_cpu)
+        return E_INVALIDARG;
+    owner = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*owner));
+    if (!owner)
+        return E_OUTOFMEMORY;
+    owner->runtime_device = (HANDLE)callbacks->runtime_device;
+    owner->rt_destroy_fence = (PFND3DDDI_DESTROYSYNCHRONIZATIONOBJECTCB)callbacks->destroy_sync;
+    owner->rt_signal = (PFND3DDDI_SIGNALSYNCHRONIZATIONOBJECTFROMCPUCB)callbacks->signal_cpu;
+    owner->rt_wait = (PFND3DDDI_WAITFORSYNCHRONIZATIONOBJECTFROMCPUCB)callbacks->wait_cpu;
+    create_fence = (PFND3DDDI_CREATESYNCHRONIZATIONOBJECT2CB)callbacks->create_sync2;
+
+    /* Load D3DKMTShareObjects opportunistically so cross-process NT handle
+     * export works on runtime-bound fences without requiring D3DKMTCreateDevice. */
+    owner->module = (HMODULE)ql_dx12_fence_os_load();
+    if (owner->module) {
+        owner->share = (PFND3DKMT_SHAREOBJECTS)ql_dx12_fence_os_proc(
+            (uintptr_t)owner->module, "D3DKMTShareObjects");
+    }
+
+    args.Info.Type = D3DDDI_MONITORED_FENCE;
+    args.Info.Flags.Shared = 1;
+    args.Info.Flags.NtSecuritySharing = 1;
+    args.Info.MonitoredFence.InitialFenceValue = initial_value;
+    status = create_fence(owner->runtime_device, &args);
+    if (FAILED(status))
+        goto failed;
+    owner->fence = args.hSyncObject;
+    owner->value = args.Info.MonitoredFence.FenceValueCPUVirtualAddress;
+    owner->gpu = args.Info.MonitoredFence.FenceValueGPUVirtualAddress;
+    if (!owner->fence || !owner->value || !owner->gpu ||
+        (uintptr_t)owner->value % sizeof(UINT64) || owner->gpu % sizeof(UINT64)) {
+        status = E_FAIL;
+        goto failed;
+    }
+    *output = (uintptr_t)owner;
+    *gpu_address = owner->gpu;
+    return S_OK;
+failed:
+    if (SUCCEEDED(status))
+        status = E_FAIL;
+    if (FAILED(ql_dx12_os_fence_destroy((uintptr_t)owner)))
+        *output = (uintptr_t)owner;
+    return status;
 }
 
 HRESULT ql_dx12_os_fence_create(uintptr_t runtime, uintptr_t shared_handle,
@@ -208,10 +280,19 @@ HRESULT ql_dx12_os_fence_check_execution(uintptr_t handle, unsigned char urgent)
     LONG64 previous, next;
     NTSTATUS status;
 
-    if (!owner || !owner->device || !owner->get_state)
+    if (!owner)
         return E_INVALIDARG;
     if (InterlockedCompareExchange(&owner->removed, 0, 0))
         return DXGI_ERROR_DEVICE_REMOVED;
+    if (owner->runtime_device && !owner->device) {
+        if (owner->value && *owner->value == UINT64_MAX) {
+            InterlockedExchange(&owner->removed, TRUE);
+            return DXGI_ERROR_DEVICE_REMOVED;
+        }
+        return S_OK;
+    }
+    if (!owner->device || !owner->get_state)
+        return E_INVALIDARG;
 
     /* An inconclusive ready probe is independently rate-limited. An
      * affirmative response allows the next event to check immediately. */
@@ -259,15 +340,26 @@ HRESULT ql_dx12_os_fence_read(uintptr_t handle, uint64_t *value)
 HRESULT ql_dx12_os_fence_signal(uintptr_t handle, uint64_t value)
 {
     struct fence_owner *owner = (void *)handle;
-    D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU args = {0};
 
     if (!owner || !owner->fence)
         return E_INVALIDARG;
-    args.hDevice = owner->device;
-    args.ObjectCount = 1;
-    args.ObjectHandleArray = &owner->fence;
-    args.FenceValueArray = &value;
-    return nt_result(owner->signal(&args));
+    if (owner->runtime_device && owner->rt_signal) {
+        D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMCPU args = {0};
+
+        args.ObjectCount = 1;
+        args.ObjectHandleArray = &owner->fence;
+        args.FenceValueArray = &value;
+        return owner->rt_signal(owner->runtime_device, &args);
+    }
+    {
+        D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU args = {0};
+
+        args.hDevice = owner->device;
+        args.ObjectCount = 1;
+        args.ObjectHandleArray = &owner->fence;
+        args.FenceValueArray = &value;
+        return nt_result(owner->signal(&args));
+    }
 }
 
 uint32_t ql_dx12_os_fence_sync_handle(uintptr_t handle)
@@ -285,6 +377,8 @@ HRESULT ql_dx12_os_fence_export(uintptr_t handle, uintptr_t *output)
 
     if (!owner || !owner->fence || !output)
         return E_INVALIDARG;
+    if (!owner->share)
+        return E_NOINTERFACE;
     status = owner->share(1, &owner->fence, NULL, GENERIC_ALL, &shared);
     if (status < 0)
         return nt_result(status);
@@ -298,8 +392,6 @@ HRESULT ql_dx12_os_fence_wait_arm(uintptr_t handle, uint64_t value, uintptr_t *o
 {
     struct fence_owner *owner = (void *)handle;
     struct fence_waiter *waiter;
-    D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU args = {0};
-    NTSTATUS status;
 
     if (!owner || !owner->fence || !output)
         return E_INVALIDARG;
@@ -311,16 +403,35 @@ HRESULT ql_dx12_os_fence_wait_arm(uintptr_t handle, uint64_t value, uintptr_t *o
         HeapFree(GetProcessHeap(), 0, waiter);
         return E_OUTOFMEMORY;
     }
-    args.hDevice = owner->device;
-    args.ObjectCount = 1;
-    args.ObjectHandleArray = &owner->fence;
-    args.FenceValueArray = &value;
-    args.hAsyncEvent = waiter->event;
-    status = owner->wait(&args);
-    if (status < 0) {
-        CloseHandle(waiter->event);
-        HeapFree(GetProcessHeap(), 0, waiter);
-        return nt_result(status);
+    if (owner->runtime_device && owner->rt_wait) {
+        D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMCPU args = {0};
+        HRESULT hr;
+
+        args.ObjectCount = 1;
+        args.ObjectHandleArray = &owner->fence;
+        args.FenceValueArray = &value;
+        args.hAsyncEvent = waiter->event;
+        hr = owner->rt_wait(owner->runtime_device, &args);
+        if (FAILED(hr)) {
+            CloseHandle(waiter->event);
+            HeapFree(GetProcessHeap(), 0, waiter);
+            return hr;
+        }
+    } else {
+        D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU args = {0};
+        NTSTATUS status;
+
+        args.hDevice = owner->device;
+        args.ObjectCount = 1;
+        args.ObjectHandleArray = &owner->fence;
+        args.FenceValueArray = &value;
+        args.hAsyncEvent = waiter->event;
+        status = owner->wait(&args);
+        if (status < 0) {
+            CloseHandle(waiter->event);
+            HeapFree(GetProcessHeap(), 0, waiter);
+            return nt_result(status);
+        }
     }
     *output = (uintptr_t)waiter;
     return S_OK;

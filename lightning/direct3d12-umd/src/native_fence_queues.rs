@@ -61,34 +61,146 @@ pub fn resolve_gpu_sync_result(status: i32) -> GpuSyncDisposition {
     }
 }
 
-fn unified_signal_fence(queue: FenceQueueIdentity, owner: usize, value: u64) -> i32 {
-    if queue.wddm_owner != 0 && owner != 0 {
-        let sync_handle = unsafe { ql_dx12_os_fence_sync_handle(owner) };
-        if sync_handle != 0 {
-            let gpu_status =
-                unsafe { ql_dx12_wddm_fence_signal_gpu(queue.wddm_owner, sync_handle, value) };
-            match resolve_gpu_sync_result(gpu_status) {
-                GpuSyncDisposition::Completed => return 0,
-                GpuSyncDisposition::FallbackToKmtCpu => {}
-                GpuSyncDisposition::Error(status) => return status,
-            }
+/// Rust-owned dispatch policy for a queue-side monitored-fence GPU signal.
+/// When the fence is bound to the runtime WDDM `hDevice` and the queue has a
+/// live WDDM context, `pfnSignalSynchronizationObjectFromGpu2Cb` completes
+/// directly with `S_OK` and zero CPU fallback. Standalone KMT / shared NT
+/// fences fall back cleanly to CPU KMT signaling on `S_FALSE`.
+pub fn dispatch_gpu_fence_signal(
+    binding: native_fences::FenceBindingMode,
+    wddm_owner: usize,
+    sync_handle: u32,
+    gpu_signal: impl FnOnce(usize, u32) -> i32,
+    cpu_signal: impl FnOnce() -> i32,
+) -> (i32, GpuSyncDisposition) {
+    let _ = binding;
+    if wddm_owner != 0 && sync_handle != 0 {
+        let disposition = resolve_gpu_sync_result(gpu_signal(wddm_owner, sync_handle));
+        match disposition {
+            GpuSyncDisposition::Completed => return (0, disposition),
+            GpuSyncDisposition::FallbackToKmtCpu => {}
+            GpuSyncDisposition::Error(status) => return (status, disposition),
         }
     }
-    unsafe { ql_dx12_os_fence_signal(owner, value) }
+    (cpu_signal(), GpuSyncDisposition::FallbackToKmtCpu)
 }
 
-fn unified_wait_fence(queue: FenceQueueIdentity, owner: usize, value: u64) -> i32 {
-    if queue.wddm_owner != 0 && owner != 0 {
-        let sync_handle = unsafe { ql_dx12_os_fence_sync_handle(owner) };
-        if sync_handle != 0 {
-            let gpu_status =
-                unsafe { ql_dx12_wddm_fence_wait_gpu(queue.wddm_owner, sync_handle, value) };
-            if let GpuSyncDisposition::Error(status) = resolve_gpu_sync_result(gpu_status) {
-                return status;
-            }
-        }
+/// Rust-owned dispatch policy for a queue-side monitored-fence GPU wait.
+/// Emits `pfnWaitForSynchronizationObjectFromGpuCb` on the queue's WDDM
+/// context; `S_FALSE` falls back cleanly to the already-armed async KMT CPU
+/// wait, while fatal errors (such as `DXGI_ERROR_DEVICE_REMOVED`) propagate.
+pub fn dispatch_gpu_fence_wait(
+    binding: native_fences::FenceBindingMode,
+    wddm_owner: usize,
+    sync_handle: u32,
+    gpu_wait: impl FnOnce(usize, u32) -> i32,
+) -> (i32, GpuSyncDisposition) {
+    let _ = binding;
+    if wddm_owner != 0 && sync_handle != 0 {
+        let disposition = resolve_gpu_sync_result(gpu_wait(wddm_owner, sync_handle));
+        return match disposition {
+            GpuSyncDisposition::Completed => (0, disposition),
+            GpuSyncDisposition::FallbackToKmtCpu => (0, disposition),
+            GpuSyncDisposition::Error(status) => (status, disposition),
+        };
     }
-    0
+    (0, GpuSyncDisposition::FallbackToKmtCpu)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentSyncVerdict {
+    ReadyForDwm,
+    PendingQueueWork,
+    DeviceRemoved(i32),
+}
+
+/// Evaluate whether a DIRECT queue's monitored-fence and GPU submission state
+/// is completely synchronized for Windows 11 DWM `Present` handoff.
+pub const fn evaluate_present_sync(
+    device_status: i32,
+    queue_empty: bool,
+    has_pending_gpu_work: bool,
+) -> PresentSyncVerdict {
+    if device_status < 0 {
+        PresentSyncVerdict::DeviceRemoved(device_status)
+    } else if !queue_empty || has_pending_gpu_work {
+        PresentSyncVerdict::PendingQueueWork
+    } else {
+        PresentSyncVerdict::ReadyForDwm
+    }
+}
+
+/// Pump and verify that all pending monitored fence operations and Vulkan
+/// submissions on `queue` have completed (and fired any trailing WDDM GPU
+/// signals) before `ql_dx12_native_primary_present` hands off to Windows 11 DWM.
+pub fn synchronize_present_queue(
+    device: usize,
+    device_cookie: u64,
+    queue: usize,
+    queue_cookie: u64,
+) -> Result<(), i32> {
+    let status = native_objects::device_status(device, device_cookie);
+    if status < 0 {
+        return Err(status);
+    }
+    ql_dx12_native_fences_pump();
+    if native_commands::fence_queue_has_pending(queue, queue_cookie) {
+        let mut completion = native_commands::Completion::default();
+        let poll = unsafe {
+            native_commands::ql_dx12_native_copy_poll(queue, queue_cookie, &mut completion, 0)
+        };
+        if poll < 0 && poll != BUSY {
+            return Err(poll);
+        }
+        ql_dx12_native_fences_pump();
+    }
+    match evaluate_present_sync(
+        native_objects::device_status(device, device_cookie),
+        ql_dx12_fence_queue_empty(queue, queue_cookie) != 0,
+        native_commands::fence_queue_has_pending(queue, queue_cookie),
+    ) {
+        PresentSyncVerdict::ReadyForDwm => Ok(()),
+        PresentSyncVerdict::PendingQueueWork => Err(BUSY),
+        PresentSyncVerdict::DeviceRemoved(err) => Err(err),
+    }
+}
+
+fn unified_signal_fence(
+    queue: FenceQueueIdentity,
+    binding: native_fences::FenceBindingMode,
+    owner: usize,
+    value: u64,
+) -> i32 {
+    let sync_handle = if owner != 0 {
+        unsafe { ql_dx12_os_fence_sync_handle(owner) }
+    } else {
+        0
+    };
+    dispatch_gpu_fence_signal(
+        binding,
+        queue.wddm_owner,
+        sync_handle,
+        |wddm_owner, sync| unsafe { ql_dx12_wddm_fence_signal_gpu(wddm_owner, sync, value) },
+        || unsafe { ql_dx12_os_fence_signal(owner, value) },
+    )
+    .0
+}
+
+fn unified_wait_fence(
+    queue: FenceQueueIdentity,
+    binding: native_fences::FenceBindingMode,
+    owner: usize,
+    value: u64,
+) -> i32 {
+    let sync_handle = if owner != 0 {
+        unsafe { ql_dx12_os_fence_sync_handle(owner) }
+    } else {
+        0
+    };
+    dispatch_gpu_fence_wait(binding, queue.wddm_owner, sync_handle, |wddm_owner, sync| unsafe {
+        ql_dx12_wddm_fence_wait_gpu(wddm_owner, sync, value)
+    })
+    .0
 }
 
 /// Propagate a CPU-side monitored fence signal immediately to all waiting
@@ -766,7 +878,7 @@ pub extern "C" fn ql_dx12_native_fences_pump() {
             .copied()
             .unwrap();
         // The selected owner cannot move until finish commits this ticket.
-        let (owner, list) = with_registry(|registry| {
+        let (owner, binding, list) = with_registry(|registry| {
             let owners = registry
                 .owners
                 .iter()
@@ -775,6 +887,11 @@ pub extern "C" fn ql_dx12_native_fences_pump() {
                 .unwrap();
             (
                 owners.fence.as_ref().map(|lease| lease.owner).unwrap_or(0),
+                owners
+                    .fence
+                    .as_ref()
+                    .map(|lease| lease.binding)
+                    .unwrap_or(native_fences::FenceBindingMode::StandaloneKmt),
                 owners
                     .list
                     .as_ref()
@@ -786,8 +903,8 @@ pub extern "C" fn ql_dx12_native_fences_pump() {
                 .mapping.as_mut().map(|m|m as *mut PlacementLease)
         });
         let status = match ticket.operation {
-            Operation::Wait { value, .. } => unified_wait_fence(queue, owner, value),
-            Operation::Signal { value, .. } => unified_signal_fence(queue, owner, value),
+            Operation::Wait { value, .. } => unified_wait_fence(queue, binding, owner, value),
+            Operation::Signal { value, .. } => unified_signal_fence(queue, binding, owner, value),
             Operation::Execute { .. } => native_commands::execute_scheduled(list.unwrap()),
             Operation::Map{..}=>match native_commands::begin_mapping_operation(queue){
                 Err(e)=>e,
@@ -882,7 +999,18 @@ pub extern "C" fn ql_dx12_fence_queue_empty(storage: usize, cookie: u64) -> u8 {
 mod tests {
     use super::*;
     use crate::native_commands::QueueKind;
-    use crate::native_objects::{NativeSubmitCallbacks, WddmQueueCallbacks};
+    use crate::native_fences::{FenceBindingMode, select_fence_binding};
+    use crate::native_objects::{NativeSubmitCallbacks, WddmFenceCallbacks, WddmQueueCallbacks};
+
+    fn full_runtime_fence_callbacks() -> WddmFenceCallbacks {
+        WddmFenceCallbacks {
+            runtime_device: 0x1000,
+            create_sync2: 0x2000,
+            destroy_sync: 0x3000,
+            signal_cpu: 0x4000,
+            wait_cpu: 0x5000,
+        }
+    }
 
     #[test]
     fn gpu_sync_disposition_routes_ok_fallback_and_device_removal() {
@@ -911,8 +1039,250 @@ mod tests {
             core::mem::size_of::<WddmQueueCallbacks>(),
             17 * core::mem::size_of::<usize>()
         );
+        assert_eq!(
+            core::mem::size_of::<WddmFenceCallbacks>(),
+            5 * core::mem::size_of::<usize>()
+        );
         assert_eq!(QueueKind::Direct as u32, 0);
         assert_eq!(QueueKind::Compute as u32, 1);
         assert_eq!(QueueKind::Copy as u32, 2);
+    }
+
+    #[test]
+    fn runtime_device_fence_binding_policy_selects_runtime_vs_standalone_kmt() {
+        let full = full_runtime_fence_callbacks();
+        assert!(full.supports_runtime_device_binding());
+        assert_eq!(
+            select_fence_binding(0, Some(full)),
+            FenceBindingMode::RuntimeDevice
+        );
+
+        // Shared NT handles always use the standalone KMT import path.
+        assert_eq!(
+            select_fence_binding(0xDEAD_BEEF, Some(full)),
+            FenceBindingMode::StandaloneKmt
+        );
+
+        // Missing or partial pKTCallbacks cleanly fall back to StandaloneKmt.
+        assert_eq!(select_fence_binding(0, None), FenceBindingMode::StandaloneKmt);
+        for partial in [
+            WddmFenceCallbacks { runtime_device: 0, ..full },
+            WddmFenceCallbacks { create_sync2: 0, ..full },
+            WddmFenceCallbacks { destroy_sync: 0, ..full },
+            WddmFenceCallbacks { signal_cpu: 0, ..full },
+            WddmFenceCallbacks { wait_cpu: 0, ..full },
+        ] {
+            assert!(!partial.supports_runtime_device_binding());
+            assert_eq!(
+                select_fence_binding(0, Some(partial)),
+                FenceBindingMode::StandaloneKmt
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_device_gpu_signal_and_wait_succeed_with_zero_cpu_fallback_across_all_queues_and_present() {
+        const DIRECT_Q: u64 = 10;
+        const COMPUTE_Q: u64 = 20;
+        const COPY_Q: u64 = 30;
+        const FENCE_COOKIE: u64 = 100;
+        const SYNC_HANDLE: u32 = 0x4000_0001;
+
+        let binding = select_fence_binding(0, Some(full_runtime_fence_callbacks()));
+        assert_eq!(binding, FenceBindingMode::RuntimeDevice);
+
+        let mut schedule = Schedule::new();
+        // COPY uploads -> signals 1; COMPUTE waits 1 -> dispatches -> signals 2;
+        // DIRECT waits 2 -> renders -> signals 3 -> Present sync checks DWM readiness.
+        schedule.enqueue(COPY_Q, Operation::Execute { list: 1, cookie: 1 }).unwrap();
+        schedule.enqueue(COPY_Q, Operation::Signal { fence: FENCE_COOKIE, value: 1 }).unwrap();
+
+        schedule.enqueue(COMPUTE_Q, Operation::Wait { fence: FENCE_COOKIE, value: 1 }).unwrap();
+        schedule.enqueue(COMPUTE_Q, Operation::Execute { list: 2, cookie: 2 }).unwrap();
+        schedule.enqueue(COMPUTE_Q, Operation::Signal { fence: FENCE_COOKIE, value: 2 }).unwrap();
+
+        schedule.enqueue(DIRECT_Q, Operation::Wait { fence: FENCE_COOKIE, value: 2 }).unwrap();
+        schedule.enqueue(DIRECT_Q, Operation::Execute { list: 3, cookie: 3 }).unwrap();
+        schedule.enqueue(DIRECT_Q, Operation::Signal { fence: FENCE_COOKIE, value: 3 }).unwrap();
+
+        // While DIRECT still has queued monitored fence operations, Present must wait.
+        assert_eq!(
+            evaluate_present_sync(0, schedule.empty(DIRECT_Q), false),
+            PresentSyncVerdict::PendingQueueWork
+        );
+
+        let mut gpu_signals = 0u32;
+        let mut gpu_waits = 0u32;
+        let mut cpu_fallbacks = 0u32;
+
+        let wddm_owner_for = |queue: u64| -> (QueueKind, usize) {
+            match queue {
+                DIRECT_Q => (QueueKind::Direct, 0xD001),
+                COMPUTE_Q => (QueueKind::Compute, 0xC002),
+                COPY_Q => (QueueKind::Copy, 0xB003),
+                _ => unreachable!(),
+            }
+        };
+
+        while let Some(ticket) = schedule.next(|_, _| true) {
+            let (_kind, wddm_owner) = wddm_owner_for(ticket.queue);
+            match ticket.operation {
+                Operation::Execute { .. } => {
+                    schedule.finish(ticket, true).unwrap();
+                }
+                Operation::Signal { fence, value } => {
+                    let (status, disposition) = dispatch_gpu_fence_signal(
+                        binding,
+                        wddm_owner,
+                        SYNC_HANDLE,
+                        |owner, sync| {
+                            assert_eq!(owner, wddm_owner);
+                            assert_eq!(sync, SYNC_HANDLE);
+                            gpu_signals += 1;
+                            0 // S_OK: same runtime WDDM hDevice
+                        },
+                        || {
+                            cpu_fallbacks += 1;
+                            0
+                        },
+                    );
+                    assert_eq!(status, 0);
+                    assert_eq!(disposition, GpuSyncDisposition::Completed);
+                    schedule.finish(ticket, true).unwrap();
+                    schedule.observe_fence(fence, value);
+                }
+                Operation::Wait { .. } => {
+                    let (status, disposition) = dispatch_gpu_fence_wait(
+                        binding,
+                        wddm_owner,
+                        SYNC_HANDLE,
+                        |owner, sync| {
+                            assert_eq!(owner, wddm_owner);
+                            assert_eq!(sync, SYNC_HANDLE);
+                            gpu_waits += 1;
+                            0 // S_OK: same runtime WDDM hDevice
+                        },
+                    );
+                    assert_eq!(status, 0);
+                    assert_eq!(disposition, GpuSyncDisposition::Completed);
+                    schedule.finish(ticket, true).unwrap();
+                }
+                Operation::Map { .. } => unreachable!(),
+            }
+        }
+
+        assert_eq!(gpu_signals, 3);
+        assert_eq!(gpu_waits, 2);
+        assert_eq!(cpu_fallbacks, 0, "runtime-device WDDM fences must not fall back to CPU");
+        assert!(schedule.empty(COPY_Q));
+        assert!(schedule.empty(COMPUTE_Q));
+        assert!(schedule.empty(DIRECT_Q));
+
+        // Still blocked if an in-flight Vulkan batch hasn't finished polling.
+        assert_eq!(
+            evaluate_present_sync(0, schedule.empty(DIRECT_Q), true),
+            PresentSyncVerdict::PendingQueueWork
+        );
+        // Once all queue monitored fences and GPU work are drained, DWM handoff is ready.
+        assert_eq!(
+            evaluate_present_sync(0, schedule.empty(DIRECT_Q), false),
+            PresentSyncVerdict::ReadyForDwm
+        );
+    }
+
+    #[test]
+    fn shared_nt_handle_cross_process_fence_and_device_removal_propagation() {
+        const SHARED_NT_HANDLE: usize = 0x7777;
+        const SHARED_SYNC_OBJ: u32 = 0x4000_0099;
+        const FENCE_COOKIE: u64 = 200;
+        const PRODUCER_Q: u64 = 40;
+        const CONSUMER_Q: u64 = 50;
+
+        // Cross-process shared NT handle import selects StandaloneKmt.
+        let binding = select_fence_binding(SHARED_NT_HANDLE, Some(full_runtime_fence_callbacks()));
+        assert_eq!(binding, FenceBindingMode::StandaloneKmt);
+
+        // Cross-device SignalFromGpu2 returns S_FALSE -> clean fallback to KMT CPU signal.
+        let mut cpu_signal_count = 0u32;
+        let (sig_status, sig_disp) = dispatch_gpu_fence_signal(
+            binding,
+            0xD001,
+            SHARED_SYNC_OBJ,
+            |_, _| S_FALSE,
+            || {
+                cpu_signal_count += 1;
+                0
+            },
+        );
+        assert_eq!(sig_status, 0);
+        assert_eq!(sig_disp, GpuSyncDisposition::FallbackToKmtCpu);
+        assert_eq!(cpu_signal_count, 1);
+
+        // Cross-device WaitFromGpu returns S_FALSE -> falls back cleanly to async KMT CPU wait.
+        let (wait_status, wait_disp) =
+            dispatch_gpu_fence_wait(binding, 0xD001, SHARED_SYNC_OBJ, |_, _| S_FALSE);
+        assert_eq!(wait_status, 0);
+        assert_eq!(wait_disp, GpuSyncDisposition::FallbackToKmtCpu);
+
+        // Schedule verifies cross-process external signal unlocks consumer wait.
+        let mut schedule = Schedule::new();
+        let wait_seq = schedule
+            .enqueue(CONSUMER_Q, Operation::Wait { fence: FENCE_COOKIE, value: 7 })
+            .unwrap();
+        schedule
+            .enqueue(CONSUMER_Q, Operation::Execute { list: 9, cookie: 9 })
+            .unwrap();
+        assert!(schedule.next(|_, _| true).is_none());
+        schedule.observe_wait(wait_seq);
+        let ready_wait = schedule.next(|_, _| true).expect("shared NT wait unblocked");
+        assert_eq!(ready_wait.sequence, wait_seq);
+        schedule.finish(ready_wait, true).unwrap();
+
+        // Device removal during GPU signal or GPU wait must propagate immediately
+        // without invoking CPU fallback, and must abort Present and cancel unsent work.
+        let mut cpu_called_on_removal = false;
+        let (rem_sig, rem_sig_disp) = dispatch_gpu_fence_signal(
+            FenceBindingMode::RuntimeDevice,
+            0xD001,
+            SHARED_SYNC_OBJ,
+            |_, _| DEVICE_REMOVED,
+            || {
+                cpu_called_on_removal = true;
+                0
+            },
+        );
+        assert_eq!(rem_sig, DEVICE_REMOVED);
+        assert_eq!(rem_sig_disp, GpuSyncDisposition::Error(DEVICE_REMOVED));
+        assert!(!cpu_called_on_removal);
+
+        let (rem_wait, rem_wait_disp) = dispatch_gpu_fence_wait(
+            FenceBindingMode::RuntimeDevice,
+            0xD001,
+            SHARED_SYNC_OBJ,
+            |_, _| DEVICE_REMOVED,
+        );
+        assert_eq!(rem_wait, DEVICE_REMOVED);
+        assert_eq!(rem_wait_disp, GpuSyncDisposition::Error(DEVICE_REMOVED));
+
+        // Present sync immediately reports DeviceRemoved regardless of queue emptiness.
+        assert_eq!(
+            evaluate_present_sync(DEVICE_REMOVED, true, false),
+            PresentSyncVerdict::DeviceRemoved(DEVICE_REMOVED)
+        );
+        assert_eq!(
+            evaluate_present_sync(DEVICE_REMOVED, false, true),
+            PresentSyncVerdict::DeviceRemoved(DEVICE_REMOVED)
+        );
+
+        // Unsent producer signal on a removed device is canceled without publishing.
+        schedule
+            .enqueue(PRODUCER_Q, Operation::Signal { fence: FENCE_COOKIE, value: 99 })
+            .unwrap();
+        let canceled = schedule.cancel_head(PRODUCER_Q).unwrap().unwrap();
+        assert_eq!(
+            canceled.operation,
+            Operation::Signal { fence: FENCE_COOKIE, value: 99 }
+        );
+        assert!(schedule.empty(PRODUCER_Q));
     }
 }

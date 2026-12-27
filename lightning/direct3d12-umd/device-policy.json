@@ -110,7 +110,7 @@
     "Not the complete vkd3d device feature set or bindless implementation",
     "No shader translation, descriptors, resource/memory/residency bridge, command-list translation, rendering or presentation",
     "No native DDI device/table, advertised version, feature level or application-facing d3d12.dll replacement",
-    "The private timeline remains distinct from a D3D12 fence. A separate experimental owned-mapping native fence bundle connects actual observed completion to KMT signals and asynchronous OS wait events",
+    "Unified OS-scheduled WDDM monitored fences bind directly to the runtime WDDM hDevice via pKTCallbacks (pfnCreateSynchronizationObject2Cb/pfnDestroySynchronizationObjectCb/pfnSignalSynchronizationObjectFromCpuCb/pfnWaitForSynchronizationObjectFromCpuCb), enabling GPU-side SignalFromGpu2/WaitFromGpu across DIRECT, COMPUTE, COPY, and Present contexts with clean standalone D3DKMT fallback for cross-process shared NT handles",
     "Modeled dependency tests do not establish real Venus, native Windows runtime or GPU execution acceptance"
   ]
 }

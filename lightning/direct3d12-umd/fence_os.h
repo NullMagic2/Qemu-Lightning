@@ -6,7 +6,18 @@
  */
 #pragma once
 #include "backend_platform.h"
+
+typedef struct QLDX12_WDDM_FENCE_CALLBACKS {
+    uintptr_t runtime_device;
+    uintptr_t create_sync2;
+    uintptr_t destroy_sync;
+    uintptr_t signal_cpu;
+    uintptr_t wait_cpu;
+} QLDX12_WDDM_FENCE_CALLBACKS;
+
 HRESULT ql_dx12_os_fence_create(uintptr_t runtime, uintptr_t shared_handle,
+    uint64_t initial_value, uintptr_t *owner, uint64_t *gpu_address);
+HRESULT ql_dx12_os_fence_create_runtime(const QLDX12_WDDM_FENCE_CALLBACKS *callbacks,
     uint64_t initial_value, uintptr_t *owner, uint64_t *gpu_address);
 HRESULT ql_dx12_os_fence_destroy(uintptr_t owner);
 HRESULT ql_dx12_os_fence_check_execution(uintptr_t owner, unsigned char urgent);

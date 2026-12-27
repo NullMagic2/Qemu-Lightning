@@ -6663,6 +6663,7 @@ pub unsafe extern "C" fn ql_dx12_native_primary_present(list:usize,list_cookie:u
     let device=match native_commands::primary_present_list_begin(list,list_cookie){Ok(d)=>d,Err(e)=>return e};
     let result=(||{
         let status=native_commands::ensure_public_queue_managed(queue,queue_cookie);if status<0{return Err(status);}
+        native_fence_queues::synchronize_present_queue(device.0,device.1,queue,queue_cookie)?;
         let operation=PresentOperation::begin((queue,queue_cookie),device)?;
         let result=(||{
             let context=native_commands::primary_present_context(operation.queue)?;

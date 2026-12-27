@@ -83,10 +83,13 @@
     "testing_credit": 0
   },
   "wddm_monitored_fence_unification": {
-    "status": "unified across DIRECT, COMPUTE, and COPY queues",
+    "status": "unified OS-scheduled WDDM monitored fences across DIRECT, COMPUTE, COPY, and Present contexts",
     "implementation": [
-      "FenceQueueIdentity carries QueueKind (Direct/Compute/Copy) and the queue's WDDM owner handle into native_fence_queues.",
-      "WDDM 2.0 GPU sync callbacks (pfnSignalSynchronizationObjectFromGpu2Cb and pfnWaitForSynchronizationObjectFromGpuCb) are captured optionally in QLDX12_NATIVE_SUBMIT_CALLBACKS and routed through native_wddm.c/native_submit.c using the fence's KMT handle (ql_dx12_os_fence_sync_handle), falling back cleanly to D3DKMTSignalSynchronizationObjectFromCpu / async KMT CPU waits when absent or cross-device, while propagating DXGI_ERROR_DEVICE_REMOVED.",
+      "Device creation captures runtime WDDM hDevice and pKTCallbacks monitored-fence entries (pfnCreateSynchronizationObject2Cb, pfnDestroySynchronizationObjectCb, pfnSignalSynchronizationObjectFromCpuCb, pfnWaitForSynchronizationObjectFromCpuCb) in WddmFenceCallbacks.",
+      "Rust-owned FenceBindingMode policy (select_fence_binding) binds local D3D12 monitored fences directly to the runtime WDDM hDevice so the sync object handle shares the exact WDDM device of all command queues, enabling S_OK OS-scheduled GPU-side SignalFromGpu2 and WaitFromGpu on DIRECT, COMPUTE, COPY, and Present contexts with zero CPU fallback.",
+      "Cross-process shared NT handle imports (D3DKMTOpenSyncObjectFromNtHandle2) and runtimes lacking pKTCallbacks monitored-fence entries cleanly select StandaloneKmt (D3DKMTCreateDevice) with automatic S_FALSE fallback to CPU KMT signaling and async KMT CPU waits; cross-process NT handle export (D3DKMTShareObjects) works on both RuntimeDevice and StandaloneKmt owners.",
+      "FenceQueueIdentity carries QueueKind (Direct/Compute/Copy) and the queue's WDDM owner handle into native_fence_queues; native_submit.c lazily ensures a live WDDM hContext before SignalFromGpu2/WaitFromGpu and propagates DXGI_ERROR_DEVICE_REMOVED immediately.",
+      "ql_dx12_native_primary_present calls native_fence_queues::synchronize_present_queue to pump pending monitored fence operations, poll in-flight Vulkan submissions, and verify queue emptiness before DWM Present handoff, while ql_dx12_wddm_present_context ensures a live WDDM hContext.",
       "GPU-side Queue::Signal waits for prior Vulkan timeline semaphore completion on the queue, advances the WDDM monitored fence, immediately calls Schedule::observe_fence so waiting DIRECT/COMPUTE/COPY queues progress in the same pump pass, and pumps armed SetEventOnCompletion waiters.",
       "CPU-side Fence::Signal (ql_dx12_native_fence_cpu_signal) and deferred SetEventOnCompletion immediately notify the queue scheduler and pump completion events so CPU and GPU views remain strictly coherent."
     ]

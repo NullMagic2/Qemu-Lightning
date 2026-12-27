@@ -114,6 +114,32 @@ pub struct WddmResourceCallbacks {
     pub wait_cpu: usize,
 }
 
+/// Copied runtime-device WDDM monitored-fence callbacks from `pKTCallbacks`.
+/// When all callbacks and `runtime_device` are non-zero, local monitored fences
+/// bind directly to the runtime WDDM `hDevice`, enabling true OS-scheduled
+/// GPU-side `SignalFromGpu2` / `WaitFromGpu` without cross-device fallback.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WddmFenceCallbacks {
+    pub runtime_device: usize,
+    pub create_sync2: usize,
+    pub destroy_sync: usize,
+    pub signal_cpu: usize,
+    pub wait_cpu: usize,
+}
+impl WddmFenceCallbacks {
+    pub const fn supports_runtime_device_binding(&self) -> bool {
+        self.runtime_device != 0
+            && self.create_sync2 != 0
+            && self.destroy_sync != 0
+            && self.signal_cpu != 0
+            && self.wait_cpu != 0
+    }
+}
+const _: () = assert!(
+    core::mem::size_of::<WddmFenceCallbacks>() == 5 * core::mem::size_of::<usize>()
+);
+
 /// Private scalar callback lease, never a replacement for an official WDK type.
 /// A nonzero callback pins the device until the C shim ends the lease. The runtime
 /// must keep callback code and runtime handle valid until device retirement.
@@ -159,6 +185,7 @@ struct Device {
     status_due: u64,
     wddm_queue_callbacks: Option<WddmQueueCallbacks>,
     wddm_resource_callbacks: Option<WddmResourceCallbacks>,
+    wddm_fence_callbacks: Option<WddmFenceCallbacks>,
     children: u32,
     callbacks: u32,
     notifying: bool,
@@ -182,6 +209,7 @@ impl Device {
             status_due: 0,
             wddm_queue_callbacks: None,
             wddm_resource_callbacks: None,
+            wddm_fence_callbacks: None,
             children: 0,
             callbacks: 0,
             notifying: false,
@@ -457,6 +485,13 @@ pub fn wddm_resource_callbacks(
     })
 }
 
+pub fn wddm_fence_callbacks(device: usize, cookie: u64) -> Result<Option<WddmFenceCallbacks>, i32> {
+    with_registry(|registry| {
+        let index = registry.device(device, cookie).ok_or(E_INVALIDARG)?;
+        Ok(registry.devices[index].wddm_fence_callbacks)
+    })
+}
+
 pub fn release_device_query(lease: DeviceQueryLease) {
     with_registry(|registry| registry.release(lease.callback));
 }
@@ -586,6 +621,7 @@ pub unsafe extern "C" fn ql_dx12_native_device_create(
     status_callback: usize,
     wddm_queue_callbacks: *const WddmQueueCallbacks,
     wddm_resource_callbacks: *const WddmResourceCallbacks,
+    wddm_fence_callbacks: *const WddmFenceCallbacks,
     output: *mut u64,
 ) -> i32 {
     if parent == 0 || runtime == 0 || callback == 0 || output.is_null() {
@@ -600,6 +636,11 @@ pub unsafe extern "C" fn ql_dx12_native_device_create(
         None
     } else {
         Some(unsafe { wddm_resource_callbacks.read() })
+    };
+    let wddm_fence_callbacks = if wddm_fence_callbacks.is_null() {
+        None
+    } else {
+        Some(unsafe { wddm_fence_callbacks.read() })
     };
     let reserved = with_registry(|registry| {
         if !registry.storage_available(storage) {
@@ -623,6 +664,7 @@ pub unsafe extern "C" fn ql_dx12_native_device_create(
             status_callback,
             wddm_queue_callbacks,
             wddm_resource_callbacks,
+            wddm_fence_callbacks,
             ..Device::vacant()
         };
         Ok((index, cookie))

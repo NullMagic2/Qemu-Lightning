@@ -381,7 +381,11 @@ HRESULT ql_dx12_native_submit_signal_gpu(uintptr_t storage,uint32_t sync_object,
     if(!owner || !sync_object || !owner->callbacks.submit.signal_gpu || !owner->callbacks.submit.runtime_device)
         return S_FALSE;
     if(owner->faulted || !owner->runtime.handle)return DXGI_ERROR_DEVICE_REMOVED;
-    if(!*owner->context)return S_FALSE;
+    if(!*owner->context){
+        HRESULT ensure=ql_dx12_native_submit_ensure_context(storage);
+        if(ensure==DXGI_ERROR_DEVICE_REMOVED){owner->faulted=TRUE;return ensure;}
+        if(ensure!=S_OK || !*owner->context)return S_FALSE;
+    }
     const D3DKMT_HANDLE object=(D3DKMT_HANDLE)sync_object;
     const HANDLE context=*owner->context;
     D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 args={0};
@@ -403,7 +407,11 @@ HRESULT ql_dx12_native_submit_wait_gpu(uintptr_t storage,uint32_t sync_object,ui
     if(!owner || !sync_object || !owner->callbacks.submit.wait_gpu || !owner->callbacks.submit.runtime_device)
         return S_FALSE;
     if(owner->faulted || !owner->runtime.handle)return DXGI_ERROR_DEVICE_REMOVED;
-    if(!*owner->context)return S_FALSE;
+    if(!*owner->context){
+        HRESULT ensure=ql_dx12_native_submit_ensure_context(storage);
+        if(ensure==DXGI_ERROR_DEVICE_REMOVED){owner->faulted=TRUE;return ensure;}
+        if(ensure!=S_OK || !*owner->context)return S_FALSE;
+    }
     const D3DKMT_HANDLE object=(D3DKMT_HANDLE)sync_object;
     D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU args={0};
     args.hContext=*owner->context;

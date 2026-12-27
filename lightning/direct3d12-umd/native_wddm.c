@@ -237,7 +237,12 @@ HRESULT ql_dx12_wddm_queue_close(uintptr_t storage)
 
 HRESULT ql_dx12_wddm_present_context(uintptr_t storage,uintptr_t *context)
 {
-    const WDDM_QUEUE *queue=(const void*)storage;
-    if(!queue || queue->runtime_detached || !queue->handles.context || !context)return E_INVALIDARG;
+    WDDM_QUEUE *queue=(void*)storage;
+    if(!queue || queue->runtime_detached || !context)return E_INVALIDARG;
+    if(!queue->handles.context && queue->submit_owner){
+        HRESULT status=ql_dx12_native_submit_ensure_context(queue->submit_owner);
+        if(status!=S_OK)return status;
+    }
+    if(!queue->handles.context)return E_INVALIDARG;
     *context=(uintptr_t)queue->handles.context;return S_OK;
 }

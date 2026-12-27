@@ -11,6 +11,7 @@
 #include <d3d12umddi.h>
 #include "native_object_contract.h"
 #include "native_wddm.h"
+#include "fence_os.h"
 
 #define QLDX12_NATIVE_OBJECT_BUNDLE_VERSION 1u
 
@@ -62,7 +63,8 @@ HRESULT ql_dx12_native_lookup(uintptr_t storage, UINT kind, uint64_t *cookie);
 HRESULT ql_dx12_native_device_create(uintptr_t parent, uintptr_t storage,
     uintptr_t runtime, uintptr_t callback, uintptr_t command_table_callback,
     uintptr_t command_error_callback, uintptr_t status_callback, const QLDX12_WDDM_QUEUE_CALLBACKS *wddm_queue_callbacks,
-    const QLDX12_WDDM_RESOURCE_CALLBACKS *wddm_resource_callbacks, uint64_t *cookie);
+    const QLDX12_WDDM_RESOURCE_CALLBACKS *wddm_resource_callbacks,
+    const QLDX12_WDDM_FENCE_CALLBACKS *wddm_fence_callbacks, uint64_t *cookie);
 HRESULT ql_dx12_native_command_table_begin(uintptr_t device, uint64_t cookie,
     uintptr_t *callback, uintptr_t *error_callback, uintptr_t *table, QLDX12_NATIVE_CALLBACK_LEASE *lease);
 HRESULT ql_dx12_native_device_retire(uintptr_t storage, uint64_t cookie);

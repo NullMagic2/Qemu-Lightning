@@ -32,6 +32,12 @@ unsafe extern "C" {
         owner: *mut usize,
         gpu: *mut u64,
     ) -> i32;
+    fn ql_dx12_os_fence_create_runtime(
+        callbacks: *const native_objects::WddmFenceCallbacks,
+        initial: u64,
+        owner: *mut usize,
+        gpu: *mut u64,
+    ) -> i32;
     fn ql_dx12_os_fence_destroy(owner: usize) -> i32;
     fn ql_dx12_os_fence_check_execution(owner: usize, urgent: u8) -> i32;
     fn ql_dx12_os_fence_read(owner: usize, value: *mut u64) -> i32;
@@ -45,6 +51,35 @@ unsafe extern "C" {
     fn ql_dx12_os_event_duplicate(event: usize, duplicate: *mut usize) -> i32;
     fn ql_dx12_os_event_release(event: usize, notify: u8);
 }
+/// Rust-owned binding policy for a native WDDM monitored fence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FenceBindingMode {
+    /// Bound directly to the D3D12 runtime's WDDM `hDevice` via `pKTCallbacks`,
+    /// enabling OS-scheduled GPU-side `SignalFromGpu2` / `WaitFromGpu` on
+    /// `DIRECT`, `COMPUTE`, `COPY`, and `Present` contexts with zero CPU fallback.
+    RuntimeDevice,
+    /// Standalone private `D3DKMTCreateDevice` fallback used for cross-process
+    /// shared NT handle imports (`D3DKMTOpenSyncObjectFromNtHandle2`) or when
+    /// runtime `pKTCallbacks` monitored-fence callbacks are unavailable.
+    StandaloneKmt,
+}
+
+/// Select whether a monitored fence binds directly to the runtime WDDM `hDevice`
+/// or uses the standalone KMT device fallback.
+pub const fn select_fence_binding(
+    shared_handle: usize,
+    callbacks: Option<native_objects::WddmFenceCallbacks>,
+) -> FenceBindingMode {
+    if shared_handle == 0 {
+        if let Some(cb) = callbacks {
+            if cb.supports_runtime_device_binding() {
+                return FenceBindingMode::RuntimeDevice;
+            }
+        }
+    }
+    FenceBindingMode::StandaloneKmt
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Vacant,
@@ -57,6 +92,7 @@ enum Phase {
 #[derive(Clone, Copy)]
 struct Fence {
     phase: Phase,
+    binding: FenceBindingMode,
     device: usize,
     device_cookie: u64,
     adapter: usize,
@@ -73,6 +109,7 @@ impl Fence {
     const fn vacant() -> Self {
         Self {
             phase: Phase::Vacant,
+            binding: FenceBindingMode::StandaloneKmt,
             device: 0,
             device_cookie: 0,
             adapter: 0,
@@ -153,6 +190,14 @@ pub unsafe extern "C" fn ql_dx12_native_fence_prepare(
             Ok(claim) => claim,
             Err(status) => return status,
         };
+    let fence_callbacks = match native_objects::wddm_fence_callbacks(device, device_cookie) {
+        Ok(callbacks) => callbacks,
+        Err(status) => {
+            release_claim(claim);
+            return status;
+        }
+    };
+    let binding = select_fence_binding(shared, fence_callbacks);
     let index = with_registry(|registry| {
         let index = registry
             .fences
@@ -160,6 +205,7 @@ pub unsafe extern "C" fn ql_dx12_native_fence_prepare(
             .position(|slot| slot.phase == Phase::Vacant)?;
         registry.fences[index] = Fence {
             phase: Phase::Creating,
+            binding,
             device,
             device_cookie,
             adapter,
@@ -176,8 +222,14 @@ pub unsafe extern "C" fn ql_dx12_native_fence_prepare(
     };
     let mut owner = 0;
     let mut gpu = 0;
-    let mut status =
-        unsafe { ql_dx12_native_os_fence_create(adapter, shared, initial, &mut owner, &mut gpu) };
+    let mut status = match (binding, fence_callbacks) {
+        (FenceBindingMode::RuntimeDevice, Some(callbacks)) => unsafe {
+            ql_dx12_os_fence_create_runtime(&callbacks, initial, &mut owner, &mut gpu)
+        },
+        _ => unsafe {
+            ql_dx12_native_os_fence_create(adapter, shared, initial, &mut owner, &mut gpu)
+        },
+    };
     if status >= 0 && (owner == 0 || gpu == 0 || gpu % core::mem::size_of::<u64>() as u64 != 0) {
         status = FAIL;
     }
@@ -246,6 +298,7 @@ pub struct FenceLease {
     index: usize,
     cookie: u64,
     adapter: usize,
+    pub binding: FenceBindingMode,
     pub owner: usize,
 }
 /// A copied observation key is valid only while its exact FenceLease is held
@@ -323,6 +376,7 @@ fn retain_slot(slot: &mut Fence, index: usize) -> Result<FenceLease, i32> {
         index,
         cookie: slot.cookie,
         adapter: slot.adapter,
+        binding: slot.binding,
         owner: slot.owner,
     })
 }

@@ -130,6 +130,7 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
     const QLDX12_WDDM_QUEUE_CALLBACKS *wddm = NULL;
     QLDX12_WDDM_RESOURCE_CALLBACKS wddm_resources = {0};
     const QLDX12_WDDM_RESOURCE_CALLBACKS *resources = NULL;
+    QLDX12_WDDM_FENCE_CALLBACKS wddm_fences = {0};
     UINT profile;
     uint64_t cookie;
     HRESULT status;
@@ -238,11 +239,17 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
         resources = &wddm_resources;
     }
 
+    wddm_fences.runtime_device = (uintptr_t)create.hRTDevice.handle;
+    wddm_fences.create_sync2 = (uintptr_t)create.pKTCallbacks->pfnCreateSynchronizationObject2Cb;
+    wddm_fences.destroy_sync = (uintptr_t)create.pKTCallbacks->pfnDestroySynchronizationObjectCb;
+    wddm_fences.signal_cpu = (uintptr_t)create.pKTCallbacks->pfnSignalSynchronizationObjectFromCpuCb;
+    wddm_fences.wait_cpu = (uintptr_t)create.pKTCallbacks->pfnWaitForSynchronizationObjectFromCpuCb;
+
     /* Copy only the callbacks used after CreateDevice returns. */
     status = ql_dx12_native_device_create((uintptr_t)adapter.pDrvPrivate,
         (uintptr_t)create.hDrvDevice.pDrvPrivate, (uintptr_t)create.hRTDevice.handle,
         (uintptr_t)callback, (uintptr_t)command_table_callback, (uintptr_t)command_error_callback,
-        (uintptr_t)create.pKTCallbacks->pfnEscapeCb, wddm, resources, &cookie);
+        (uintptr_t)create.pKTCallbacks->pfnEscapeCb, wddm, resources, &wddm_fences, &cookie);
 
     if (SUCCEEDED(status)) {
         ql_dx12_native_write_cookie(create.hDrvDevice.pDrvPrivate, cookie);
