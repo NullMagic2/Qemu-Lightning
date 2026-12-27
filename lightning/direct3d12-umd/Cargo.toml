@@ -37,6 +37,11 @@ name = "QemuLightningD3D12Probe"
 path = "src/bin/public_device_probe.rs"
 required-features = ["std"]
 
+[[bin]]
+name = "QemuLightningD3D12Qual"
+path = "src/bin/live_qualification.rs"
+required-features = ["std"]
+
 [dependencies]
 lightning-contracts = { path = "../contracts" }
 

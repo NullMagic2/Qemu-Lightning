@@ -385,6 +385,19 @@ fn main() -> io::Result<()> {
             .arg(output.join("production/QemuLightningD3D12Probe.exe"))
             .arg(source.join("src/bin/public_device_probe.rs")),
     )?;
+    checked(
+        Command::new(&windows_rustc)
+            .args([
+                "--edition=2024",
+                "--target",
+                WINDOWS_TARGET,
+                "-Copt-level=2",
+                "-Dwarnings",
+                "-o",
+            ])
+            .arg(output.join("production/QemuLightningD3D12Qual.exe"))
+            .arg(source.join("src/bin/live_qualification.rs")),
+    )?;
 
     let c_modules = [
         "adapter_abi",
