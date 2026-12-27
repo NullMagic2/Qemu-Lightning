@@ -101,6 +101,18 @@ const UINT64 *ql_dx12_wdk_supported_versions(UINT32 *count)
 #ifdef D3D12DDI_SUPPORTED_0080
         D3D12DDI_SUPPORTED_0080,
 #endif
+#ifdef D3D12DDI_SUPPORTED_0086
+        D3D12DDI_SUPPORTED_0086,
+#endif
+#ifdef D3D12DDI_SUPPORTED_0089
+        D3D12DDI_SUPPORTED_0089,
+#endif
+#ifdef D3D12DDI_SUPPORTED_0095
+        D3D12DDI_SUPPORTED_0095,
+#endif
+#ifdef D3D12DDI_SUPPORTED_0101
+        D3D12DDI_SUPPORTED_0101,
+#endif
     };
     if (count) {
         *count = (UINT32)(sizeof(versions) / sizeof(versions[0]));
@@ -197,6 +209,12 @@ static HRESULT APIENTRY get_caps(D3D12DDI_HADAPTER adapter,
 #ifdef D3D12DDI_SUPPORTED_0080
         recognized_size = recognized_size || query.DataSize == sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0080);
 #endif
+#ifdef D3D12DDI_SUPPORTED_0086
+        recognized_size = recognized_size || query.DataSize == sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0086);
+#endif
+#ifdef D3D12DDI_SUPPORTED_0089
+        recognized_size = recognized_size || query.DataSize == sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0089);
+#endif
         if (!recognized_size) {
             return E_INVALIDARG;
         }
@@ -205,13 +223,34 @@ static HRESULT APIENTRY get_caps(D3D12DDI_HADAPTER adapter,
         if (FAILED(status)) {
             return status;
         }
-        /* All extended D3D12_OPTIONS_DATA_00xx structs share the 0003 prefix and
-         * use 0 (NOT_SUPPORTED / FALSE) for unimplemented optional tiers such as
-         * Mesh Shaders, Raytracing Tier 1.0/1.1, Work Graphs, VRS, and Render Passes. */
+        /* All extended D3D12_OPTIONS_DATA_00xx structs share the 0003 prefix.
+         * Advanced tiers (RenderPassTier, RaytracingTier, VariableShadingRateTier,
+         * MeshShaderTier, EnhancedBarriersSupported) are populated strictly from
+         * Rust-verified physical Vulkan 1.3 / extension evidence. */
         ZeroMemory(query.pData, query.DataSize);
         D3D12DDI_D3D12_OPTIONS_DATA_0003 *base = (D3D12DDI_D3D12_OPTIONS_DATA_0003 *)query.pData;
         base->ResourceBindingTier = (D3D12DDI_RESOURCE_BINDING_TIER)opts.resource_binding_tier;
         base->ResourceHeapTier = (D3D12DDI_RESOURCE_HEAP_TIER)opts.resource_heap_tier;
+#ifdef D3D12DDI_SUPPORTED_0054
+        if (query.DataSize >= sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0054)) {
+            D3D12DDI_D3D12_OPTIONS_DATA_0054 *o54 = (D3D12DDI_D3D12_OPTIONS_DATA_0054 *)query.pData;
+            o54->RenderPassTier = (D3D12DDI_RENDER_PASS_TIER)opts.render_passes_tier;
+            o54->RaytracingTier = (D3D12DDI_RAYTRACING_TIER)opts.raytracing_tier;
+        }
+#endif
+#ifdef D3D12DDI_SUPPORTED_0073
+        if (query.DataSize >= sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0073)) {
+            D3D12DDI_D3D12_OPTIONS_DATA_0073 *o73 = (D3D12DDI_D3D12_OPTIONS_DATA_0073 *)query.pData;
+            o73->VariableShadingRateTier = (D3D12DDI_VARIABLE_SHADING_RATE_TIER)opts.variable_shading_rate_tier;
+            o73->MeshShaderTier = (D3D12DDI_MESH_SHADER_TIER)opts.mesh_shader_tier;
+        }
+#endif
+#ifdef D3D12DDI_SUPPORTED_0089
+        if (query.DataSize >= sizeof(D3D12DDI_D3D12_OPTIONS_DATA_0089)) {
+            D3D12DDI_D3D12_OPTIONS_DATA_0089 *o89 = (D3D12DDI_D3D12_OPTIONS_DATA_0089 *)query.pData;
+            o89->EnhancedBarriersSupported = opts.enhanced_barriers_supported != 0;
+        }
+#endif
         return S_OK;
     }
     case D3D12DDICAPS_TYPE_GPUVA_CAPS:

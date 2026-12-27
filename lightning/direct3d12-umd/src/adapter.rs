@@ -828,7 +828,31 @@ pub unsafe extern "C" fn ql_dx12_native_d3d12_options(
     if status < 0 {
         return status;
     }
-    let Some(options) = native_caps::d3d12_options(&caps) else {
+    let physical = with_registry(|registry| {
+        registry
+            .adapters
+            .iter()
+            .find(|slot| slot.token == token && token != 0)
+            .map(|slot| {
+                if slot.retiring {
+                    Err(DXGI_ERROR_WAS_STILL_DRAWING)
+                } else if matches!(slot.state, BackendState::Ready) {
+                    Ok((slot.snapshot, slot.evidence, slot.extension_flags))
+                } else {
+                    Ok((
+                        BackendSnapshot::default(),
+                        Evidence::default(),
+                        ExtensionFlags::default(),
+                    ))
+                }
+            })
+    });
+    let (snapshot, evidence, flags) = match physical {
+        Some(Ok(v)) => v,
+        Some(Err(err)) => return err,
+        None => return E_INVALIDARG,
+    };
+    let Some(options) = native_caps::d3d12_options(&caps, &snapshot, &evidence, flags) else {
         return E_NOINTERFACE;
     };
     unsafe { output.write(options) };

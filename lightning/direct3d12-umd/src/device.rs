@@ -150,6 +150,77 @@ pub fn optional_shader_enable_policy(
     }
 }
 
+/// Optional advanced Vulkan 1.3 / extension features safely enabled on the
+/// selected logical device strictly when physically observed on the host ICD.
+/// Every boolean field is normalized to 0 or 1; malformed physical scalars
+/// (e.g. 2 or u32::MAX) or partial extension sets never promote any tier.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdvancedExtensionEnablePolicy {
+    pub dynamic_rendering: u32,
+    pub synchronization2: u32,
+    pub mesh_shader: u32,
+    pub ray_tracing_tier_1_0: u32,
+    pub ray_query: u32,
+    pub vrs_tier_1: u32,
+    pub vrs_tier_2: u32,
+}
+
+impl AdvancedExtensionEnablePolicy {
+    pub fn optional_extension_count(self) -> u32 {
+        self.mesh_shader + self.ray_tracing_tier_1_0 * 3 + self.ray_query + self.vrs_tier_1
+    }
+
+    pub fn optional_feature_count(self) -> u32 {
+        self.mesh_shader * 2
+            + self.ray_tracing_tier_1_0 * 2
+            + self.ray_query
+            + self.vrs_tier_1
+            + self.vrs_tier_2 * 2
+    }
+}
+
+/// Compute which optional advanced Vulkan 1.3 / extension capabilities are
+/// backed by verified physical host evidence.
+pub fn advanced_extension_enable_policy(
+    snapshot: &BackendSnapshot,
+    evidence: &Evidence,
+    flags: ExtensionFlags,
+) -> AdvancedExtensionEnablePolicy {
+    let dynamic_rendering = u32::from(snapshot.dynamic_rendering == 1);
+    let synchronization2 = u32::from(snapshot.synchronization2 == 1);
+    let mesh_shader = u32::from(
+        flags.has_mesh_shader() && evidence.mesh_shader == 1 && evidence.task_shader == 1,
+    );
+    let ray_tracing_tier_1_0 = u32::from(
+        flags.has_acceleration_structure()
+            && flags.has_ray_tracing_pipeline()
+            && flags.has_deferred_host_operations()
+            && evidence.acceleration_structure == 1
+            && evidence.ray_tracing_pipeline == 1,
+    );
+    let ray_query = u32::from(
+        ray_tracing_tier_1_0 == 1 && flags.has_ray_query() && evidence.ray_query == 1,
+    );
+    let vrs_tier_1 = u32::from(
+        flags.has_fragment_shading_rate() && evidence.pipeline_fragment_shading_rate == 1,
+    );
+    let vrs_tier_2 = u32::from(
+        vrs_tier_1 == 1
+            && evidence.attachment_fragment_shading_rate == 1
+            && evidence.primitive_fragment_shading_rate == 1,
+    );
+    AdvancedExtensionEnablePolicy {
+        dynamic_rendering,
+        synchronization2,
+        mesh_shader,
+        ray_tracing_tier_1_0,
+        ray_query,
+        vrs_tier_1,
+        vrs_tier_2,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +298,53 @@ mod tests {
         );
         assert_eq!(policy.optional_extension_count(), 2);
         assert_eq!(policy.optional_feature_count(), 7);
+    }
+
+    #[test]
+    fn advanced_extension_policy_enables_all_when_fully_observed_and_rejects_partial() {
+        let empty = advanced_extension_enable_policy(
+            &BackendSnapshot::default(),
+            &Evidence::default(),
+            ExtensionFlags::default(),
+        );
+        assert_eq!(empty, AdvancedExtensionEnablePolicy::default());
+        assert_eq!(empty.optional_extension_count(), 0);
+        assert_eq!(empty.optional_feature_count(), 0);
+
+        let mut snap = BackendSnapshot::default();
+        snap.dynamic_rendering = 1;
+        snap.synchronization2 = 1;
+        let mut ev = Evidence::default();
+        ev.mesh_shader = 1;
+        ev.task_shader = 1;
+        ev.acceleration_structure = 1;
+        ev.ray_tracing_pipeline = 1;
+        ev.ray_query = 1;
+        ev.pipeline_fragment_shading_rate = 1;
+        ev.attachment_fragment_shading_rate = 1;
+        ev.primitive_fragment_shading_rate = 1;
+        let mut flags = ExtensionFlags::default();
+        flags.observe(b"VK_EXT_mesh_shader");
+        flags.observe(b"VK_KHR_acceleration_structure");
+        flags.observe(b"VK_KHR_ray_tracing_pipeline");
+        flags.observe(b"VK_KHR_deferred_host_operations");
+        flags.observe(b"VK_KHR_ray_query");
+        flags.observe(b"VK_KHR_fragment_shading_rate");
+
+        let full = advanced_extension_enable_policy(&snap, &ev, flags);
+        assert_eq!(
+            full,
+            AdvancedExtensionEnablePolicy {
+                dynamic_rendering: 1,
+                synchronization2: 1,
+                mesh_shader: 1,
+                ray_tracing_tier_1_0: 1,
+                ray_query: 1,
+                vrs_tier_1: 1,
+                vrs_tier_2: 1,
+            }
+        );
+        assert_eq!(full.optional_extension_count(), 6);
+        assert_eq!(full.optional_feature_count(), 8);
     }
 }

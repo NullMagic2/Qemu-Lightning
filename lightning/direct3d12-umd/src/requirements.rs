@@ -94,6 +94,10 @@ scalars! { Evidence, visit_evidence,
     shader_float16, shader_int16,
     shader_storage_image_read_without_format, shader_storage_image_write_without_format,
     fragment_shader_pixel_interlock, fragment_shader_sample_interlock,
+    mesh_shader, task_shader,
+    acceleration_structure, ray_tracing_pipeline, ray_query,
+    pipeline_fragment_shading_rate, primitive_fragment_shading_rate,
+    attachment_fragment_shading_rate,
 }
 scalars! { RequirementResult, visit_result,
     version, size, profile_id, rule_index, rule_count, classification, status,
@@ -161,6 +165,12 @@ impl ExtensionFlags {
     const DESCRIPTOR_BUFFER: u32 = 1 << 4;
     pub const SHADER_STENCIL_EXPORT: u32 = 1 << 5;
     pub const FRAGMENT_SHADER_INTERLOCK: u32 = 1 << 6;
+    pub const MESH_SHADER: u32 = 1 << 7;
+    pub const ACCELERATION_STRUCTURE: u32 = 1 << 8;
+    pub const RAY_TRACING_PIPELINE: u32 = 1 << 9;
+    pub const DEFERRED_HOST_OPERATIONS: u32 = 1 << 10;
+    pub const RAY_QUERY: u32 = 1 << 11;
+    pub const FRAGMENT_SHADING_RATE: u32 = 1 << 12;
     pub fn observe(&mut self, name: &[u8]) {
         self.0 |= match name {
             b"VK_EXT_robustness2" => Self::ROBUSTNESS2,
@@ -172,6 +182,12 @@ impl ExtensionFlags {
             b"VK_EXT_descriptor_buffer" => Self::DESCRIPTOR_BUFFER,
             b"VK_EXT_shader_stencil_export" => Self::SHADER_STENCIL_EXPORT,
             b"VK_EXT_fragment_shader_interlock" => Self::FRAGMENT_SHADER_INTERLOCK,
+            b"VK_EXT_mesh_shader" => Self::MESH_SHADER,
+            b"VK_KHR_acceleration_structure" => Self::ACCELERATION_STRUCTURE,
+            b"VK_KHR_ray_tracing_pipeline" => Self::RAY_TRACING_PIPELINE,
+            b"VK_KHR_deferred_host_operations" => Self::DEFERRED_HOST_OPERATIONS,
+            b"VK_KHR_ray_query" => Self::RAY_QUERY,
+            b"VK_KHR_fragment_shading_rate" => Self::FRAGMENT_SHADING_RATE,
             _ => 0,
         };
     }
@@ -183,6 +199,24 @@ impl ExtensionFlags {
     }
     pub fn has_fragment_shader_interlock(self) -> bool {
         self.has(Self::FRAGMENT_SHADER_INTERLOCK) != 0
+    }
+    pub fn has_mesh_shader(self) -> bool {
+        self.has(Self::MESH_SHADER) != 0
+    }
+    pub fn has_acceleration_structure(self) -> bool {
+        self.has(Self::ACCELERATION_STRUCTURE) != 0
+    }
+    pub fn has_ray_tracing_pipeline(self) -> bool {
+        self.has(Self::RAY_TRACING_PIPELINE) != 0
+    }
+    pub fn has_deferred_host_operations(self) -> bool {
+        self.has(Self::DEFERRED_HOST_OPERATIONS) != 0
+    }
+    pub fn has_ray_query(self) -> bool {
+        self.has(Self::RAY_QUERY) != 0
+    }
+    pub fn has_fragment_shading_rate(self) -> bool {
+        self.has(Self::FRAGMENT_SHADING_RATE) != 0
     }
 }
 

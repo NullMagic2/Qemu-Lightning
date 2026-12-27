@@ -10,7 +10,11 @@
     "D3D12DDI_SUPPORTED_0030 (when defined by WDK headers)",
     "D3D12DDI_SUPPORTED_0050 (when defined by WDK headers)",
     "D3D12DDI_SUPPORTED_0073 (when defined by WDK headers)",
-    "D3D12DDI_SUPPORTED_0080 (when defined by WDK headers)"
+    "D3D12DDI_SUPPORTED_0080 (when defined by WDK headers)",
+    "D3D12DDI_SUPPORTED_0086 (when defined by WDK headers)",
+    "D3D12DDI_SUPPORTED_0089 (when defined by WDK headers)",
+    "D3D12DDI_SUPPORTED_0095 (when defined by WDK headers)",
+    "D3D12DDI_SUPPORTED_0101 (when defined by WDK headers)"
   ],
   "native_device_creation": true,
   "shader_translation": true,
@@ -23,9 +27,9 @@
     },
     {
       "type": "D3D12DDICAPS_TYPE_D3D12_OPTIONS",
-      "schema": "D3D12DDI_D3D12_OPTIONS_DATA_0003 and extended 0033/0054/0073/0080 revisions",
+      "schema": "D3D12DDI_D3D12_OPTIONS_DATA_0003 and extended 0033/0054/0073/0080/0086/0089 revisions",
       "bytes_x64": 36,
-      "result": "ResourceBindingTier=1 and ResourceHeapTier=1 for mapped R0 adapters when prerequisites pass; advanced optional tiers (Mesh Shaders, Raytracing Tier 1.0/1.1, Work Graphs, Variable Rate Shading, Sampler Feedback, Render Passes, View Instancing, Barycentrics, DriverManagedShaderCache) are explicitly reported as NOT_SUPPORTED / FALSE (0) until their dedicated Vulkan extensions (VK_EXT_mesh_shader, VK_KHR_ray_tracing_pipeline, VK_KHR_fragment_shading_rate) are wired"
+      "result": "ResourceBindingTier=1 and ResourceHeapTier=1 for mapped R0 adapters when prerequisites pass; RenderPassTier (TIER_1 via Vulkan 1.3 dynamicRendering), EnhancedBarriersSupported (via Vulkan 1.3 synchronization2), MeshShaderTier (TIER_1 via VK_EXT_mesh_shader meshShader+taskShader), RaytracingTier (TIER_1_0 via VK_KHR_acceleration_structure+VK_KHR_ray_tracing_pipeline+VK_KHR_deferred_host_operations; TIER_1_1 with +VK_KHR_ray_query), and VariableShadingRateTier (TIER_1 via pipelineFragmentShadingRate; TIER_2 with +attachmentFragmentShadingRate+primitiveFragmentShadingRate) are derived strictly from verified physical host Vulkan evidence in Rust"
     },
     {
       "type": "D3D12DDICAPS_TYPE_SHADER",

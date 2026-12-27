@@ -96,6 +96,7 @@ struct backend_context {
     BOOL unused_attachments;
     BOOL depth_range_unrestricted,native_input_coverage;
     BOOL shader_float64,shader_float16,shader_int16,shader_stencil_export,fragment_shader_interlock;
+    BOOL mesh_shader,raytracing_tier_1_0,ray_query,vrs_tier_1,vrs_tier_2;
     uint32_t indirect_limit;
     uint32_t color_attachment_limit;
 };
@@ -388,6 +389,11 @@ static BOOL physical_snapshot_inner(struct backend_context *backend,
     VkPhysicalDeviceImageViewMinLodFeaturesEXT view_min_lod={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_MIN_LOD_FEATURES_EXT};
     VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unused={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT};
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT fragment_interlock={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
+    VkPhysicalDeviceMeshShaderFeaturesEXT mesh_shader={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR accel_struct={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR rt_pipeline={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR ray_query={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR frag_shading_rate={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
     VkPhysicalDeviceDescriptorBufferFeaturesEXT descriptor_buffer = {0};
     VkPhysicalDeviceMaintenance4Properties buffer_limits = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,
@@ -598,6 +604,11 @@ static BOOL physical_snapshot_inner(struct backend_context *backend,
     if(extension_present(backend,VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME)){*tail=&unused;tail=&unused.pNext;}
     if(extension_present(backend,VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME)){*tail=&conditional;tail=&conditional.pNext;}
     if(extension_present(backend,VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME)){*tail=&fragment_interlock;tail=&fragment_interlock.pNext;}
+    if(extension_present(backend,VK_EXT_MESH_SHADER_EXTENSION_NAME)){*tail=&mesh_shader;tail=&mesh_shader.pNext;}
+    if(extension_present(backend,VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)){*tail=&accel_struct;tail=&accel_struct.pNext;}
+    if(extension_present(backend,VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME)){*tail=&rt_pipeline;tail=&rt_pipeline.pNext;}
+    if(extension_present(backend,VK_KHR_RAY_QUERY_EXTENSION_NAME)){*tail=&ray_query;tail=&ray_query.pNext;}
+    if(extension_present(backend,VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME)){*tail=&frag_shading_rate;tail=&frag_shading_rate.pNext;}
     features(backend->physical, &core);
     backend->shader_float64=core.features.shaderFloat64!=VK_FALSE;
     backend->shader_float16=vk12.shaderFloat16!=VK_FALSE;
@@ -606,6 +617,21 @@ static BOOL physical_snapshot_inner(struct backend_context *backend,
     backend->fragment_shader_interlock=extension_present(backend,VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME) &&
         fragment_interlock.fragmentShaderPixelInterlock!=VK_FALSE &&
         fragment_interlock.fragmentShaderSampleInterlock!=VK_FALSE;
+    backend->mesh_shader=extension_present(backend,VK_EXT_MESH_SHADER_EXTENSION_NAME) &&
+        mesh_shader.meshShader!=VK_FALSE && mesh_shader.taskShader!=VK_FALSE;
+    backend->raytracing_tier_1_0=extension_present(backend,VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+        extension_present(backend,VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME) &&
+        extension_present(backend,VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+        accel_struct.accelerationStructure!=VK_FALSE &&
+        rt_pipeline.rayTracingPipeline!=VK_FALSE;
+    backend->ray_query=backend->raytracing_tier_1_0 &&
+        extension_present(backend,VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+        ray_query.rayQuery!=VK_FALSE;
+    backend->vrs_tier_1=extension_present(backend,VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) &&
+        frag_shading_rate.pipelineFragmentShadingRate!=VK_FALSE;
+    backend->vrs_tier_2=backend->vrs_tier_1 &&
+        frag_shading_rate.attachmentFragmentShadingRate!=VK_FALSE &&
+        frag_shading_rate.primitiveFragmentShadingRate!=VK_FALSE;
     backend->conditional_rendering=conditional.conditionalRendering;
     backend->border_color_swizzle=border_swizzle.borderColorSwizzle && border_swizzle.borderColorSwizzleFromImage;
     backend->custom_border_color=custom_border.customBorderColors && custom_border.customBorderColorWithoutFormat && backend->custom_border_limit;
@@ -674,6 +700,14 @@ static BOOL physical_snapshot_inner(struct backend_context *backend,
     QLDX12_EVIDENCE_BOOL(shader_storage_image_write_without_format, core.features.shaderStorageImageWriteWithoutFormat);
     QLDX12_EVIDENCE_BOOL(fragment_shader_pixel_interlock, fragment_interlock.fragmentShaderPixelInterlock);
     QLDX12_EVIDENCE_BOOL(fragment_shader_sample_interlock, fragment_interlock.fragmentShaderSampleInterlock);
+    QLDX12_EVIDENCE_BOOL(mesh_shader, mesh_shader.meshShader);
+    QLDX12_EVIDENCE_BOOL(task_shader, mesh_shader.taskShader);
+    QLDX12_EVIDENCE_BOOL(acceleration_structure, accel_struct.accelerationStructure);
+    QLDX12_EVIDENCE_BOOL(ray_tracing_pipeline, rt_pipeline.rayTracingPipeline);
+    QLDX12_EVIDENCE_BOOL(ray_query, ray_query.rayQuery);
+    QLDX12_EVIDENCE_BOOL(pipeline_fragment_shading_rate, frag_shading_rate.pipelineFragmentShadingRate);
+    QLDX12_EVIDENCE_BOOL(primitive_fragment_shading_rate, frag_shading_rate.primitiveFragmentShadingRate);
+    QLDX12_EVIDENCE_BOOL(attachment_fragment_shading_rate, frag_shading_rate.attachmentFragmentShadingRate);
 #undef QLDX12_EVIDENCE_BOOL
     evidence->max_per_stage_update_after_bind_sampled_images = properties12.maxPerStageDescriptorUpdateAfterBindSampledImages;
     evidence->max_per_stage_update_after_bind_storage_images = properties12.maxPerStageDescriptorUpdateAfterBindStorageImages;
@@ -943,6 +977,7 @@ struct device_context {
     BOOL unused_attachments;
     BOOL depth_range_unrestricted,native_input_coverage;
     BOOL shader_float64,shader_float16,shader_int16,shader_stencil_export,fragment_shader_interlock;
+    BOOL mesh_shader,raytracing_tier_1_0,ray_query,vrs_tier_1,vrs_tier_2;
     uint32_t indirect_limit;
     uint32_t color_attachment_limit;
     BOOL shared_images;
@@ -1070,9 +1105,14 @@ HRESULT ql_dx12_device_create(uintptr_t handle, uint32_t family, uint32_t shared
     VkPhysicalDeviceImageViewMinLodFeaturesEXT view_min_lod={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_MIN_LOD_FEATURES_EXT};
     VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unused={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT};
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT fragment_interlock={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
+    VkPhysicalDeviceMeshShaderFeaturesEXT mesh_shader={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR accel_struct={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR rt_pipeline={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR ray_query={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR frag_shading_rate={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
     VkDeviceQueueCreateInfo queue_info = {0};
     VkDeviceCreateInfo info = {0};
-    const char *extensions[20] = {VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+    const char *extensions[28] = {VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
     const float priority = 1.0f;
     const VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
     HRESULT status;
@@ -1189,6 +1229,33 @@ HRESULT ql_dx12_device_create(uintptr_t handle, uint32_t family, uint32_t shared
         VkBaseOutStructure *tail=(void*)&robustness2;
         while(tail->pNext)tail=tail->pNext;tail->pNext=(void*)&fragment_interlock;
     }
+    if(backend->mesh_shader){
+        mesh_shader.meshShader=VK_TRUE;
+        mesh_shader.taskShader=VK_TRUE;
+        VkBaseOutStructure *tail=(void*)&robustness2;
+        while(tail->pNext)tail=tail->pNext;tail->pNext=(void*)&mesh_shader;
+    }
+    if(backend->raytracing_tier_1_0){
+        accel_struct.accelerationStructure=VK_TRUE;
+        rt_pipeline.rayTracingPipeline=VK_TRUE;
+        accel_struct.pNext=&rt_pipeline;
+        VkBaseOutStructure *tail=(void*)&robustness2;
+        while(tail->pNext)tail=tail->pNext;tail->pNext=(void*)&accel_struct;
+    }
+    if(backend->ray_query){
+        ray_query.rayQuery=VK_TRUE;
+        VkBaseOutStructure *tail=(void*)&robustness2;
+        while(tail->pNext)tail=tail->pNext;tail->pNext=(void*)&ray_query;
+    }
+    if(backend->vrs_tier_1){
+        frag_shading_rate.pipelineFragmentShadingRate=VK_TRUE;
+        if(backend->vrs_tier_2){
+            frag_shading_rate.attachmentFragmentShadingRate=VK_TRUE;
+            frag_shading_rate.primitiveFragmentShadingRate=VK_TRUE;
+        }
+        VkBaseOutStructure *tail=(void*)&robustness2;
+        while(tail->pNext)tail=tail->pNext;tail->pNext=(void*)&frag_shading_rate;
+    }
     info.enabledExtensionCount = QLDX12_ENABLED_EXTENSION_COUNT;
     if (device->wsi_enabled) {
         extensions[info.enabledExtensionCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -1212,6 +1279,14 @@ HRESULT ql_dx12_device_create(uintptr_t handle, uint32_t family, uint32_t shared
     if(backend->unused_attachments)extensions[info.enabledExtensionCount++]=VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME;
     if(backend->shader_stencil_export)extensions[info.enabledExtensionCount++]=VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME;
     if(backend->fragment_shader_interlock)extensions[info.enabledExtensionCount++]=VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME;
+    if(backend->mesh_shader)extensions[info.enabledExtensionCount++]=VK_EXT_MESH_SHADER_EXTENSION_NAME;
+    if(backend->raytracing_tier_1_0){
+        extensions[info.enabledExtensionCount++]=VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+        extensions[info.enabledExtensionCount++]=VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME;
+        extensions[info.enabledExtensionCount++]=VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+    }
+    if(backend->ray_query)extensions[info.enabledExtensionCount++]=VK_KHR_RAY_QUERY_EXTENSION_NAME;
+    if(backend->vrs_tier_1)extensions[info.enabledExtensionCount++]=VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME;
     info.ppEnabledExtensionNames = extensions;
     device->shared_images = shared_images != 0;
 
@@ -1290,6 +1365,7 @@ HRESULT ql_dx12_device_create(uintptr_t handle, uint32_t family, uint32_t shared
     CopyMemory(device->viewport_bounds,backend->viewport_bounds,sizeof(device->viewport_bounds));
     device->layer_output = backend->layer_output;device->geometry_shader=backend->geometry_shader;device->tessellation_shader=backend->tessellation_shader;
     device->shader_float64=backend->shader_float64;device->shader_float16=backend->shader_float16;device->shader_int16=backend->shader_int16;device->shader_stencil_export=backend->shader_stencil_export;device->fragment_shader_interlock=backend->fragment_shader_interlock;
+    device->mesh_shader=backend->mesh_shader;device->raytracing_tier_1_0=backend->raytracing_tier_1_0;device->ray_query=backend->ray_query;device->vrs_tier_1=backend->vrs_tier_1;device->vrs_tier_2=backend->vrs_tier_2;
     device->full_draw_index_uint32=backend->full_draw_index_uint32;
     status=ql_dx12_queue_history_storage(device->queue_owner,(uintptr_t)device,create_history_storage,device->timestamp_bits);
     if(FAILED(status)){ql_dx12_queue_destroy(device->queue_owner);device->destroy(device->device,NULL);HeapFree(GetProcessHeap(),0,device);return status;}

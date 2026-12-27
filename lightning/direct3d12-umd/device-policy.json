@@ -56,6 +56,35 @@
     ],
     "condition": "Each optional shader feature/extension is enabled only when physically observed on the selected host Vulkan ICD and intersected with native_caps::IMPLEMENTED_SHADER_FEATURES in Rust"
   },
+  "optional_advanced_extensions": {
+    "device_extensions": [
+      "VK_EXT_mesh_shader",
+      "VK_KHR_acceleration_structure",
+      "VK_KHR_ray_tracing_pipeline",
+      "VK_KHR_deferred_host_operations",
+      "VK_KHR_ray_query",
+      "VK_KHR_fragment_shading_rate"
+    ],
+    "VkPhysicalDeviceMeshShaderFeaturesEXT": [
+      "meshShader",
+      "taskShader"
+    ],
+    "VkPhysicalDeviceAccelerationStructureFeaturesKHR": [
+      "accelerationStructure"
+    ],
+    "VkPhysicalDeviceRayTracingPipelineFeaturesKHR": [
+      "rayTracingPipeline"
+    ],
+    "VkPhysicalDeviceRayQueryFeaturesKHR": [
+      "rayQuery"
+    ],
+    "VkPhysicalDeviceFragmentShadingRateFeaturesKHR": [
+      "pipelineFragmentShadingRate",
+      "primitiveFragmentShadingRate",
+      "attachmentFragmentShadingRate"
+    ],
+    "condition": "Each optional advanced extension/feature group is enabled only when physically observed on the selected host Vulkan ICD and validated by device::advanced_extension_enable_policy in Rust"
+  },
   "enabled_features": {
     "VkPhysicalDeviceFeatures": [
       "robustBufferAccess"

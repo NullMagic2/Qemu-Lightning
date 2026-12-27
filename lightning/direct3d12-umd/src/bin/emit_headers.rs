@@ -643,6 +643,16 @@ mod full {
                 ("SHADER_MODEL_COUNT", native_caps::IMPLEMENTED_SHADER_MODEL_COUNT),
                 ("DDI_OPTIONS_VERSION", native_caps::DDI_OPTIONS_VERSION),
                 ("MAX_SUPPORTED_DDI_VERSIONS", native_caps::MAX_SUPPORTED_DDI_VERSIONS as u32),
+                ("RENDER_PASS_TIER_0", native_caps::RENDER_PASS_TIER_0),
+                ("RENDER_PASS_TIER_1", native_caps::RENDER_PASS_TIER_1),
+                ("RAYTRACING_TIER_NOT_SUPPORTED", native_caps::RAYTRACING_TIER_NOT_SUPPORTED),
+                ("RAYTRACING_TIER_1_0", native_caps::RAYTRACING_TIER_1_0),
+                ("RAYTRACING_TIER_1_1", native_caps::RAYTRACING_TIER_1_1),
+                ("VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED", native_caps::VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED),
+                ("VARIABLE_SHADING_RATE_TIER_1", native_caps::VARIABLE_SHADING_RATE_TIER_1),
+                ("VARIABLE_SHADING_RATE_TIER_2", native_caps::VARIABLE_SHADING_RATE_TIER_2),
+                ("MESH_SHADER_TIER_NOT_SUPPORTED", native_caps::MESH_SHADER_TIER_NOT_SUPPORTED),
+                ("MESH_SHADER_TIER_1", native_caps::MESH_SHADER_TIER_1),
             ],
         )
         .unwrap();

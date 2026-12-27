@@ -101,8 +101,20 @@ const S_OK: i32 = 0;
 const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
 const DXGI_ERROR_MORE_DATA: i32 = 0x887A_0003u32 as i32;
 
-pub const MAX_SUPPORTED_DDI_VERSIONS: usize = 8;
+pub const MAX_SUPPORTED_DDI_VERSIONS: usize = 16;
 pub const DDI_OPTIONS_VERSION: u32 = 1;
+
+// Official WDK D3D12DDI capability tier enum values.
+pub const RENDER_PASS_TIER_0: u32 = 0;
+pub const RENDER_PASS_TIER_1: u32 = 1;
+pub const RAYTRACING_TIER_NOT_SUPPORTED: u32 = 0;
+pub const RAYTRACING_TIER_1_0: u32 = 10;
+pub const RAYTRACING_TIER_1_1: u32 = 11;
+pub const VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED: u32 = 0;
+pub const VARIABLE_SHADING_RATE_TIER_1: u32 = 1;
+pub const VARIABLE_SHADING_RATE_TIER_2: u32 = 2;
+pub const MESH_SHADER_TIER_NOT_SUPPORTED: u32 = 0;
+pub const MESH_SHADER_TIER_1: u32 = 10;
 
 /// Pack a WDK D3D12 DDI `(interface, build)` pair into its 64-bit negotiation token.
 pub const fn ddi_version_token(interface: u32, build: u32) -> u64 {
@@ -185,13 +197,19 @@ pub fn matches_ddi_version(interface: u32, version: u32, available: &[u64]) -> b
 
 /// Rust-owned `D3D12DDICAPS_TYPE_D3D12_OPTIONS` capability snapshot marshalled
 /// by the thin C shim into `D3D12DDI_D3D12_OPTIONS_DATA_0003` and extended
-/// `_0033` / `_0054` / `_0073` / `_0080` structs.
+/// `_0033` / `_0054` / `_0073` / `_0080` / `_0086` / `_0089` structs.
 ///
-/// Advanced optional tiers (Mesh Shaders, Raytracing Tier 1.0/1.1, Work Graphs,
-/// Variable Rate Shading, Sampler Feedback, Render Passes, View Instancing) are
-/// explicitly reported as `0` (`NOT_SUPPORTED` / `TIER_0`) until their dedicated
-/// Vulkan extensions (`VK_EXT_mesh_shader`, `VK_KHR_ray_tracing_pipeline`,
-/// `VK_KHR_fragment_shading_rate`) are wired end-to-end.
+/// Advanced capability tiers are derived strictly from verified physical host
+/// Vulkan 1.3 / extension evidence (`== 1`):
+/// - `render_passes_tier`: `RENDER_PASS_TIER_1` when `dynamicRendering` is active.
+/// - `enhanced_barriers_supported`: `1` when `synchronization2` is active.
+/// - `mesh_shader_tier`: `MESH_SHADER_TIER_1` when `VK_EXT_mesh_shader` (`meshShader` + `taskShader`) is active.
+/// - `raytracing_tier`: `RAYTRACING_TIER_1_0` (`VK_KHR_acceleration_structure` + `VK_KHR_ray_tracing_pipeline` +
+///   `VK_KHR_deferred_host_operations`), or `RAYTRACING_TIER_1_1` when `+ VK_KHR_ray_query` is also active.
+/// - `variable_shading_rate_tier`: `VARIABLE_SHADING_RATE_TIER_1` (`VK_KHR_fragment_shading_rate`
+///   `pipelineFragmentShadingRate`), or `VARIABLE_SHADING_RATE_TIER_2` when `+ attachmentFragmentShadingRate` +
+///   `primitiveFragmentShadingRate` are also active.
+/// Unwired optional tiers (Work Graphs, Sampler Feedback, View Instancing, Barycentrics) remain `0`.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct D3D12OptionsCaps {
@@ -213,6 +231,7 @@ pub struct D3D12OptionsCaps {
     pub sampler_feedback_tier: u32,
     pub work_graphs_tier: u32,
     pub driver_managed_shader_cache: u32,
+    pub enhanced_barriers_supported: u32,
     pub reserved: u32,
 }
 
@@ -237,21 +256,59 @@ pub fn visit_d3d12_options(mut field: impl FnMut(&str, usize)) {
         sampler_feedback_tier,
         work_graphs_tier,
         driver_managed_shader_cache,
+        enhanced_barriers_supported,
         reserved
     );
 }
 
 /// Derive official `D3D12_OPTIONS` capability tiers from a verified
-/// `CapabilityStatus`. Returns `None` when baseline prerequisites are not met.
-pub fn d3d12_options(status: &CapabilityStatus) -> Option<D3D12OptionsCaps> {
+/// `CapabilityStatus` and physical host Vulkan evidence. Returns `None` when
+/// baseline prerequisites are not met.
+pub fn d3d12_options(
+    status: &CapabilityStatus,
+    snapshot: &BackendSnapshot,
+    evidence: &Evidence,
+    flags: ExtensionFlags,
+) -> Option<D3D12OptionsCaps> {
     if status.public_runtime_ready == 0 || status.blockers != 0 {
         return None;
     }
+    let ext = device::advanced_extension_enable_policy(snapshot, evidence, flags);
+    let render_passes_tier = if ext.dynamic_rendering == 1 {
+        RENDER_PASS_TIER_1
+    } else {
+        RENDER_PASS_TIER_0
+    };
+    let enhanced_barriers_supported = u32::from(ext.synchronization2 == 1);
+    let mesh_shader_tier = if ext.mesh_shader == 1 {
+        MESH_SHADER_TIER_1
+    } else {
+        MESH_SHADER_TIER_NOT_SUPPORTED
+    };
+    let raytracing_tier = if ext.ray_query == 1 {
+        RAYTRACING_TIER_1_1
+    } else if ext.ray_tracing_tier_1_0 == 1 {
+        RAYTRACING_TIER_1_0
+    } else {
+        RAYTRACING_TIER_NOT_SUPPORTED
+    };
+    let variable_shading_rate_tier = if ext.vrs_tier_2 == 1 {
+        VARIABLE_SHADING_RATE_TIER_2
+    } else if ext.vrs_tier_1 == 1 {
+        VARIABLE_SHADING_RATE_TIER_1
+    } else {
+        VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED
+    };
     Some(D3D12OptionsCaps {
         version: DDI_OPTIONS_VERSION,
         bytes: core::mem::size_of::<D3D12OptionsCaps>() as u32,
         resource_binding_tier: status.resource_binding_tier,
         resource_heap_tier: status.resource_heap_tier,
+        render_passes_tier,
+        raytracing_tier,
+        variable_shading_rate_tier,
+        mesh_shader_tier,
+        enhanced_barriers_supported,
         ..D3D12OptionsCaps::default()
     })
 }
@@ -402,25 +459,242 @@ mod tests {
     }
 
     #[test]
-    fn extended_d3d12_options_reports_tier1_baseline_and_not_supported_for_unwired_extensions() {
+    fn extended_d3d12_options_reports_tier1_baseline_and_not_supported_without_evidence() {
+        let snap = BackendSnapshot::default();
+        let ev = Evidence::default();
+        let flags = ExtensionFlags::default();
+
         let blocked = capability_status(1, 0, 16384, 16384, 16384);
-        assert_eq!(d3d12_options(&blocked), None);
+        assert_eq!(d3d12_options(&blocked, &snap, &ev, flags), None);
 
         let ready = capability_status(0, 0, 16384, 16384, 16384);
-        let opts = d3d12_options(&ready).expect("ready baseline options");
+        let opts = d3d12_options(&ready, &snap, &ev, flags).expect("ready baseline options");
         assert_eq!(opts.version, DDI_OPTIONS_VERSION);
         assert_eq!(opts.bytes as usize, core::mem::size_of::<D3D12OptionsCaps>());
         assert_eq!(opts.resource_binding_tier, 1);
         assert_eq!(opts.resource_heap_tier, 1);
-        assert_eq!(opts.mesh_shader_tier, 0);
-        assert_eq!(opts.raytracing_tier, 0);
+        assert_eq!(opts.mesh_shader_tier, MESH_SHADER_TIER_NOT_SUPPORTED);
+        assert_eq!(opts.raytracing_tier, RAYTRACING_TIER_NOT_SUPPORTED);
         assert_eq!(opts.work_graphs_tier, 0);
-        assert_eq!(opts.variable_shading_rate_tier, 0);
+        assert_eq!(
+            opts.variable_shading_rate_tier,
+            VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED
+        );
         assert_eq!(opts.sampler_feedback_tier, 0);
-        assert_eq!(opts.render_passes_tier, 0);
+        assert_eq!(opts.render_passes_tier, RENDER_PASS_TIER_0);
+        assert_eq!(opts.enhanced_barriers_supported, 0);
         assert_eq!(opts.view_instancing_tier, 0);
         assert_eq!(opts.barycentrics_supported, 0);
         assert_eq!(opts.driver_managed_shader_cache, 0);
+    }
+
+    #[test]
+    fn d3d12_options_derives_render_pass_and_enhanced_barriers_from_vulkan13_features() {
+        let ready = capability_status(0, 0, 16384, 16384, 16384);
+        let ev = Evidence::default();
+        let flags = ExtensionFlags::default();
+
+        let mut snap = BackendSnapshot::default();
+        snap.dynamic_rendering = 1;
+        let rp_only = d3d12_options(&ready, &snap, &ev, flags).unwrap();
+        assert_eq!(rp_only.render_passes_tier, RENDER_PASS_TIER_1);
+        assert_eq!(rp_only.enhanced_barriers_supported, 0);
+
+        snap.dynamic_rendering = 0;
+        snap.synchronization2 = 1;
+        let eb_only = d3d12_options(&ready, &snap, &ev, flags).unwrap();
+        assert_eq!(eb_only.render_passes_tier, RENDER_PASS_TIER_0);
+        assert_eq!(eb_only.enhanced_barriers_supported, 1);
+
+        snap.dynamic_rendering = 1;
+        let both = d3d12_options(&ready, &snap, &ev, flags).unwrap();
+        assert_eq!(both.render_passes_tier, RENDER_PASS_TIER_1);
+        assert_eq!(both.enhanced_barriers_supported, 1);
+    }
+
+    #[test]
+    fn d3d12_options_derives_mesh_shader_raytracing_and_vrs_tiers_strictly_from_evidence() {
+        let ready = capability_status(0, 0, 16384, 16384, 16384);
+        let mut snap = BackendSnapshot::default();
+        snap.dynamic_rendering = 1;
+        snap.synchronization2 = 1;
+
+        // Mesh shader requires extension + both meshShader and taskShader == 1.
+        let mut mesh_flags = ExtensionFlags::default();
+        mesh_flags.observe(b"VK_EXT_mesh_shader");
+        let mut mesh_ev = Evidence::default();
+        mesh_ev.mesh_shader = 1;
+        assert_eq!(
+            d3d12_options(&ready, &snap, &mesh_ev, mesh_flags)
+                .unwrap()
+                .mesh_shader_tier,
+            MESH_SHADER_TIER_NOT_SUPPORTED
+        );
+        mesh_ev.task_shader = 1;
+        assert_eq!(
+            d3d12_options(&ready, &snap, &mesh_ev, mesh_flags)
+                .unwrap()
+                .mesh_shader_tier,
+            MESH_SHADER_TIER_1
+        );
+        // Without extension, features alone cannot promote mesh shader tier.
+        assert_eq!(
+            d3d12_options(&ready, &snap, &mesh_ev, ExtensionFlags::default())
+                .unwrap()
+                .mesh_shader_tier,
+            MESH_SHADER_TIER_NOT_SUPPORTED
+        );
+
+        // Raytracing Tier 1.0 requires all 3 extensions + both features.
+        let mut rt_flags = ExtensionFlags::default();
+        rt_flags.observe(b"VK_KHR_acceleration_structure");
+        rt_flags.observe(b"VK_KHR_ray_tracing_pipeline");
+        let mut rt_ev = Evidence::default();
+        rt_ev.acceleration_structure = 1;
+        rt_ev.ray_tracing_pipeline = 1;
+        // Missing VK_KHR_deferred_host_operations -> NOT_SUPPORTED.
+        assert_eq!(
+            d3d12_options(&ready, &snap, &rt_ev, rt_flags)
+                .unwrap()
+                .raytracing_tier,
+            RAYTRACING_TIER_NOT_SUPPORTED
+        );
+        rt_flags.observe(b"VK_KHR_deferred_host_operations");
+        assert_eq!(
+            d3d12_options(&ready, &snap, &rt_ev, rt_flags)
+                .unwrap()
+                .raytracing_tier,
+            RAYTRACING_TIER_1_0
+        );
+        // Adding VK_KHR_ray_query extension without rayQuery feature stays Tier 1.0.
+        rt_flags.observe(b"VK_KHR_ray_query");
+        assert_eq!(
+            d3d12_options(&ready, &snap, &rt_ev, rt_flags)
+                .unwrap()
+                .raytracing_tier,
+            RAYTRACING_TIER_1_0
+        );
+        // Full Tier 1.1 with rayQuery == 1.
+        rt_ev.ray_query = 1;
+        assert_eq!(
+            d3d12_options(&ready, &snap, &rt_ev, rt_flags)
+                .unwrap()
+                .raytracing_tier,
+            RAYTRACING_TIER_1_1
+        );
+        // Ray query alone without Tier 1.0 must stay NOT_SUPPORTED.
+        let mut rq_only_flags = ExtensionFlags::default();
+        rq_only_flags.observe(b"VK_KHR_ray_query");
+        let mut rq_only_ev = Evidence::default();
+        rq_only_ev.ray_query = 1;
+        assert_eq!(
+            d3d12_options(&ready, &snap, &rq_only_ev, rq_only_flags)
+                .unwrap()
+                .raytracing_tier,
+            RAYTRACING_TIER_NOT_SUPPORTED
+        );
+
+        // VRS Tier 1 -> pipelineFragmentShadingRate; Tier 2 -> + attachment + primitive.
+        let mut vrs_flags = ExtensionFlags::default();
+        vrs_flags.observe(b"VK_KHR_fragment_shading_rate");
+        let mut vrs_ev = Evidence::default();
+        vrs_ev.pipeline_fragment_shading_rate = 1;
+        assert_eq!(
+            d3d12_options(&ready, &snap, &vrs_ev, vrs_flags)
+                .unwrap()
+                .variable_shading_rate_tier,
+            VARIABLE_SHADING_RATE_TIER_1
+        );
+        // Partial Tier 2 (attachment only) stays Tier 1.
+        vrs_ev.attachment_fragment_shading_rate = 1;
+        assert_eq!(
+            d3d12_options(&ready, &snap, &vrs_ev, vrs_flags)
+                .unwrap()
+                .variable_shading_rate_tier,
+            VARIABLE_SHADING_RATE_TIER_1
+        );
+        // Full Tier 2 (pipeline + attachment + primitive).
+        vrs_ev.primitive_fragment_shading_rate = 1;
+        assert_eq!(
+            d3d12_options(&ready, &snap, &vrs_ev, vrs_flags)
+                .unwrap()
+                .variable_shading_rate_tier,
+            VARIABLE_SHADING_RATE_TIER_2
+        );
+        // Missing extension stays NOT_SUPPORTED.
+        assert_eq!(
+            d3d12_options(&ready, &snap, &vrs_ev, ExtensionFlags::default())
+                .unwrap()
+                .variable_shading_rate_tier,
+            VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED
+        );
+    }
+
+    #[test]
+    fn d3d12_options_rejects_malformed_evidence_scalars() {
+        let ready = capability_status(0, 0, 16384, 16384, 16384);
+        let mut all_flags = ExtensionFlags::default();
+        for ext in [
+            b"VK_EXT_mesh_shader".as_slice(),
+            b"VK_KHR_acceleration_structure".as_slice(),
+            b"VK_KHR_ray_tracing_pipeline".as_slice(),
+            b"VK_KHR_deferred_host_operations".as_slice(),
+            b"VK_KHR_ray_query".as_slice(),
+            b"VK_KHR_fragment_shading_rate".as_slice(),
+        ] {
+            all_flags.observe(ext);
+        }
+        for malformed in [2u32, 3, u32::MAX] {
+            let mut snap = BackendSnapshot::default();
+            snap.dynamic_rendering = malformed;
+            snap.synchronization2 = malformed;
+            let mut ev = Evidence::default();
+            ev.mesh_shader = malformed;
+            ev.task_shader = malformed;
+            ev.acceleration_structure = malformed;
+            ev.ray_tracing_pipeline = malformed;
+            ev.ray_query = malformed;
+            ev.pipeline_fragment_shading_rate = malformed;
+            ev.primitive_fragment_shading_rate = malformed;
+            ev.attachment_fragment_shading_rate = malformed;
+            let opts = d3d12_options(&ready, &snap, &ev, all_flags).unwrap();
+            assert_eq!(opts.render_passes_tier, RENDER_PASS_TIER_0);
+            assert_eq!(opts.enhanced_barriers_supported, 0);
+            assert_eq!(opts.mesh_shader_tier, MESH_SHADER_TIER_NOT_SUPPORTED);
+            assert_eq!(opts.raytracing_tier, RAYTRACING_TIER_NOT_SUPPORTED);
+            assert_eq!(
+                opts.variable_shading_rate_tier,
+                VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED
+            );
+        }
+    }
+
+    #[test]
+    fn multi_version_ddi_supports_agility_sdk_revisions_beyond_0080() {
+        let versions = [
+            ddi_version_token((12 << 16) | 2, 0x0003),
+            ddi_version_token((12 << 16) | 2, 0x0010),
+            ddi_version_token((12 << 16) | 2, 0x0020),
+            ddi_version_token((12 << 16) | 3, 0x0030),
+            ddi_version_token((12 << 16) | 5, 0x0050),
+            ddi_version_token((12 << 16) | 7, 0x0073),
+            ddi_version_token((12 << 16) | 7, 0x0080),
+            ddi_version_token((12 << 16) | 8, 0x0086),
+            ddi_version_token((12 << 16) | 8, 0x0089),
+            ddi_version_token((12 << 16) | 9, 0x0095),
+            ddi_version_token((12 << 16) | 10, 0x0101),
+        ];
+        assert!(validate_ddi_version_list(&versions));
+        let mut out = [0u64; 11];
+        assert_eq!(
+            negotiate_supported_versions(5, &versions, 11, Some(&mut out)),
+            (S_OK, 11)
+        );
+        assert_eq!(out, versions);
+        assert!(matches_ddi_version((12 << 16) | 8, 0x0086 << 16, &versions));
+        assert!(matches_ddi_version((12 << 16) | 8, 0x0089 << 16, &versions));
+        assert!(matches_ddi_version((12 << 16) | 9, 0x0095 << 16, &versions));
+        assert!(matches_ddi_version((12 << 16) | 10, 0x0101 << 16, &versions));
     }
 }
 
