@@ -1934,5 +1934,15 @@
     ],
     "evidence": "/home/x/.codex/.chatgpt-projects/g-p-6ad0a91780508191b66fc2909fc44507/dx12-d1-indirect-dispatch-20261121/evidence/d1-counter-presence.json",
     "testing_credit": 0
+  },
+  "general_mixed_command_streams_and_multi_list_execute": {
+    "status": "implemented general mixed command streams, multi-list ExecuteCommandLists (N >= 0), cross-list subresource state handoff, and split/aliasing barriers in Rust",
+    "production_changes": [
+      "Added pure #![no_std] Rust subresource state ledger and atomic multi-list batch validator in src/native_command_streams.rs.",
+      "ExecuteCommandLists accepts arbitrary N >= 0 arrays (N == 0 no-op on healthy queues, N == 1, and N > 1 multi-list batches up to raised 64-list capacity) across DIRECT, COMPUTE, and COPY queues, validating all lists and cross-list state/split-barrier handoffs atomically before enqueuing in exact submission order.",
+      "Genuine R0 DIRECT lists remain in unified public_work_stream mode across arbitrary interleaved copy, clear, resolve, compute dispatch, graphics draw, execute indirect, query, predication, and resource barrier sequences; OM-only close fallback no longer hijacks lists containing barriers or mixed work.",
+      "Added Rust ql_dx12_native_transition_barrier_record handling D3D12DDI_RESOURCE_BARRIER_FLAG_NONE, BEGIN_ONLY, and END_ONLY split barriers (including cross-list BEGIN_ONLY -> END_ONLY pairing and Vulkan vkCmdPipelineBarrier2 emission) and updated ql_dx12_native_aliasing_barrier_record to track aliasing handoffs in the subresource ledger alongside Vulkan memory barrier emission.",
+      "Thin C ABI glue in native_commands_abi.c delegates all R0 transition barrier flags and aliasing/UAV barriers directly into Rust without silently dropping BEGIN_ONLY."
+    ]
   }
 }

@@ -2065,7 +2065,7 @@ pub fn visit_recording_info(mut field: impl FnMut(&str, &str, usize)) {
 pub const IDLE: u32 = 0;
 pub const PENDING: u32 = 1;
 pub const COMPLETE: u32 = 2;
-const CAPACITY: usize = 16;
+const CAPACITY: usize = 64;
 const COPY_BATCH_LIMIT: usize = crate::native_transfer::COPY_BATCH_LIMIT as usize;
 const COPY_EXTRA_LIMIT: usize = COPY_BATCH_LIMIT - 1;
 const INVALID: i32 = 0x8007_0057u32 as i32;
@@ -2403,6 +2403,7 @@ struct List {
     extra_copies: [Option<CopyLease>; COPY_EXTRA_LIMIT],
     buffer_states: BufferStateHistory,
     sampled_states: ImageStateHistory,
+    split_ledger: usize,
     pipeline: Option<PipelineBinding>,
     root: Option<EmptyRootBindingLease>,
     root_values: [u32; 64],
@@ -2459,6 +2460,7 @@ impl List {
             extra_copies: [const { None }; COPY_EXTRA_LIMIT],
             buffer_states: BufferStateHistory::empty(),
             sampled_states: ImageStateHistory::empty(),
+            split_ledger: 0,
             pipeline: None,
             root: None,
             root_values: [0; 64],
@@ -2524,6 +2526,7 @@ struct RecordingOwners {
     extra_copies: [Option<CopyLease>; COPY_EXTRA_LIMIT],
     buffer_states: BufferStateHistory,
     sampled_states: ImageStateHistory,
+    split_ledger: usize,
     pipeline: Option<PipelineBinding>,
     root: Option<EmptyRootBindingLease>,
     root_values: [u32; 64],
@@ -2644,6 +2647,43 @@ fn release_buffer_states(history: BufferStateHistory) {
         }
         native_resources::release_buffer_state(state.owner);
     }
+}
+fn release_split_ledger(ledger: usize) {
+    if ledger != 0 {
+        unsafe {
+            ql_dx12_native_recording_free(ledger as *mut core::ffi::c_void);
+        }
+    }
+}
+fn split_ledger_ref(list: &List) -> Option<&crate::native_command_streams::SubresourceStateLedger> {
+    if list.split_ledger == 0 {
+        None
+    } else {
+        Some(unsafe {
+            &*(list.split_ledger as *const crate::native_command_streams::SubresourceStateLedger)
+        })
+    }
+}
+fn ensure_split_ledger_mut(
+    list: &mut List,
+) -> Result<&mut crate::native_command_streams::SubresourceStateLedger, i32> {
+    if list.split_ledger == 0 {
+        let memory = unsafe {
+            ql_dx12_native_recording_allocate(core::mem::size_of::<
+                crate::native_command_streams::SubresourceStateLedger,
+            >())
+        } as *mut crate::native_command_streams::SubresourceStateLedger;
+        if memory.is_null() {
+            return Err(NO_MEMORY);
+        }
+        unsafe {
+            memory.write(crate::native_command_streams::SubresourceStateLedger::new());
+        }
+        list.split_ledger = memory as usize;
+    }
+    Ok(unsafe {
+        &mut *(list.split_ledger as *mut crate::native_command_streams::SubresourceStateLedger)
+    })
 }
 // Public buffer commands share the growable command history. Frozen private
 // bundles retain their original separate transaction rules.
@@ -2845,6 +2885,7 @@ fn take_owners(list: &mut List) -> RecordingOwners {
         ),
         sampled_states: core::mem::take(&mut list.sampled_states),
         buffer_states:core::mem::take(&mut list.buffer_states),
+        split_ledger: core::mem::take(&mut list.split_ledger),
         pipeline: list.pipeline.take(),
         root: list.root.take(),
         root_values: core::mem::replace(&mut list.root_values, [0; 64]),
@@ -2887,6 +2928,7 @@ fn restore_owners(list: &mut List, owners: RecordingOwners) {
             && list.extra_copies.iter().all(Option::is_none)
             && list.buffer_states.head==0
             && list.sampled_states.head==0
+            && list.split_ledger == 0
             && list.graphics_stream.head == 0
             && list.active_queries == 0
             && list.index_binding.is_none()
@@ -2910,6 +2952,7 @@ fn restore_owners(list: &mut List, owners: RecordingOwners) {
     list.extra_copies = owners.extra_copies;
     list.buffer_states = owners.buffer_states;
     list.sampled_states = owners.sampled_states;
+    list.split_ledger = owners.split_ledger;
     list.pipeline = owners.pipeline;
     list.root = owners.root;
     list.root_values = owners.root_values;
@@ -2960,6 +3003,7 @@ fn release_owners(owners: RecordingOwners) {
     }
     release_image_states(owners.sampled_states);
     release_buffer_states(owners.buffer_states);
+    release_split_ledger(owners.split_ledger);
     for copy in owners.extra_copies.into_iter().flatten() {
         native_resources::release_copy(copy);
     }
@@ -3618,11 +3662,16 @@ pub extern "C" fn ql_dx12_native_copy_close(storage: usize, cookie: u64) -> i32 
             return Err(BUSY);
         }
         // Genuine unified R0 lists start in draw mode. An OM-only recording
-        // still has a valid LOAD-preserving target operation without a draw.
+        // without barriers or mixed stream commands still has a valid
+        // LOAD-preserving target operation without a draw.
         if list.kind == Kind::Direct
             && list.direct_mode == DirectMode::Draw
             && list.runtime_error != 0
             && !list.dispatched
+            && list.graphics_stream.count == 0
+            && list.buffer_states.head == 0
+            && list.sampled_states.head == 0
+            && list.split_ledger == 0
             && list.render_target.as_ref().is_some_and(|target|!target.is_null())
         {
             list.direct_mode = DirectMode::RenderTarget;
@@ -3866,6 +3915,22 @@ fn observe(
                             state
                                 .image
                                 .commit_subresource_state_locked(state.subresource,if slot.kind==Kind::Copy{0}else{state.current});
+                        }
+                    }
+                    for state in owners
+                        .image_transition
+                        .iter()
+                        .chain(owners.image_copy_peer.iter())
+                    {
+                        unsafe {
+                            state.image.commit_subresource_state_locked(
+                                state.layer,
+                                if slot.kind == Kind::Copy {
+                                    0
+                                } else {
+                                    state.final_state
+                                },
+                            );
                         }
                     }
                 }
@@ -4113,7 +4178,13 @@ pub unsafe extern "C" fn ql_dx12_native_execute_many(
     refs: *const ListReference,
 ) -> i32 {
     if count == 0 {
-        return with_registry(|r| r.queue(queue, cookie).map(|_| 0).unwrap_or(INVALID));
+        return with_registry(|r| match r.queue(queue, cookie) {
+            Some(qi) => {
+                let q = &r.queues[qi];
+                if q.fault < 0 { q.fault } else { 0 }
+            }
+            None => INVALID,
+        });
     }
     if count > CAPACITY || refs.is_null() {
         return INVALID;
@@ -4431,6 +4502,13 @@ fn execute_immediate(
                 indices[batch_count] = index;
                 batch_count += 1;
             }
+            // Validate cross-list subresource state transitions and split-barrier handoffs atomically.
+            let mut ledgers: [Option<&crate::native_command_streams::SubresourceStateLedger>;
+                CAPACITY] = [None; CAPACITY];
+            for (slot, &idx) in indices[..batch_count].iter().enumerate() {
+                ledgers[slot] = split_ledger_ref(&registry.lists[idx]);
+            }
+            crate::native_command_streams::validate_batch_handoff(&ledgers[..batch_count])?;
             submission = if total == 0 {
                 Submission::Empty {
                     pool: allocator.pool,
@@ -8122,6 +8200,27 @@ pub fn reserve_scheduled_many(
             }
         }
     }
+    // Atomically validate cross-list subresource state and split-barrier handoffs before committing.
+    let handoff = with_registry(|registry| {
+        let mut ledgers: [Option<&crate::native_command_streams::SubresourceStateLedger>; CAPACITY] =
+            [None; CAPACITY];
+        for (slot, reference) in refs.iter().enumerate() {
+            let idx = registry
+                .list(reference.storage, reference.cookie)
+                .ok_or(INVALID)?;
+            ledgers[slot] = split_ledger_ref(&registry.lists[idx]);
+        }
+        crate::native_command_streams::validate_batch_handoff(&ledgers[..refs.len()])
+    });
+    if let Err(e) = handoff {
+        for lease in batch.leases.iter_mut().filter_map(Option::take) {
+            release_scheduled_list(lease);
+        }
+        unsafe {
+            ql_dx12_native_recording_free(memory.cast());
+        }
+        return Err(e);
+    }
     let mut first = batch.leases[0].take().unwrap();
     first.batch = memory as usize;
     Ok(first)
@@ -8937,7 +9036,134 @@ pub extern "C" fn ql_dx12_native_uav_barrier_record(storage:usize,cookie:u64,res
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn ql_dx12_native_aliasing_barrier_record(storage:usize,cookie:u64,before:usize,before_cookie:u64,after:usize,after_cookie:u64)->i32 {
+    let ledger_status = with_registry(|r| {
+        let index = r.list(storage, cookie).ok_or(INVALID)?;
+        let list = &mut r.lists[index];
+        if list.operating {
+            return Err(BUSY);
+        }
+        if !public_work_stream(list) || list.phase != Phase::Recording {
+            return Err(INVALID);
+        }
+        let ledger = ensure_split_ledger_mut(list)?;
+        ledger.record_aliasing(
+            before,
+            before_cookie,
+            after,
+            after_cookie,
+            crate::native_command_streams::BARRIER_FLAG_NONE,
+        )?;
+        Ok(())
+    });
+    if let Err(e) = ledger_status {
+        return e;
+    }
     memory_barrier_record(storage,cookie,&[(before,before_cookie),(after,after_cookie)],true)
+}
+
+/// Unified R0 transition barrier entry point supporting `FLAG_NONE`,
+/// `FLAG_BEGIN_ONLY`, and `FLAG_END_ONLY` split barriers in pure Rust.
+#[unsafe(no_mangle)]
+pub extern "C" fn ql_dx12_native_transition_barrier_record(
+    storage: usize,
+    cookie: u64,
+    resource: usize,
+    resource_cookie: u64,
+    subresource: u32,
+    before: u32,
+    after: u32,
+    flags: u32,
+) -> i32 {
+    let flags = match crate::native_command_streams::validate_transition_flags(flags) {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
+    if resource == 0 || resource_cookie == 0 || before == after {
+        return INVALID;
+    }
+    let is_image = native_images::ql_dx12_native_is_image_resource(resource, resource_cookie) != 0;
+    let is_public = with_registry(|r| {
+        r.list(storage, cookie)
+            .is_some_and(|i| public_work_stream(&r.lists[i]))
+    });
+    if flags != crate::native_command_streams::BARRIER_FLAG_NONE && !is_public {
+        return INVALID;
+    }
+    if is_public {
+        let outcome = with_registry(|r| {
+            let index = r.list(storage, cookie).ok_or(INVALID)?;
+            let list = &mut r.lists[index];
+            if list.operating {
+                return Err(BUSY);
+            }
+            if list.phase != Phase::Recording {
+                return Err(INVALID);
+            }
+            if !image_queue_states(list, before, after) {
+                return Err(INVALID);
+            }
+            let ledger = ensure_split_ledger_mut(list)?;
+            ledger.record_transition(resource, resource_cookie, subresource, before, after, flags)
+        });
+        let outcome = match outcome {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        if outcome.emit_vulkan_barrier {
+            let status = memory_barrier_record(storage, cookie, &[(resource, resource_cookie)], true);
+            if status < 0 {
+                return status;
+            }
+        }
+        if !outcome.commit_state_transition {
+            // BEGIN_ONLY validated resource, recorded open split in ledger, and emitted Vulkan barrier.
+            return 0;
+        }
+    }
+    if is_image {
+        let states = before | after;
+        if states & (RESOLVE_SOURCE | RESOLVE_DEST) != 0 {
+            ql_dx12_native_resolve_transition_record(
+                storage,
+                cookie,
+                resource,
+                resource_cookie,
+                subresource,
+                before,
+                after,
+            )
+        } else if states & (native_resources::COPY_SOURCE | native_resources::COPY_DEST) != 0 {
+            ql_dx12_native_image_transition_record(
+                storage,
+                cookie,
+                resource,
+                resource_cookie,
+                subresource,
+                before,
+                after,
+            )
+        } else {
+            ql_dx12_native_sampled_image_transition_record(
+                storage,
+                cookie,
+                resource,
+                resource_cookie,
+                subresource,
+                before,
+                after,
+            )
+        }
+    } else {
+        ql_dx12_native_buffer_transition_record(
+            storage,
+            cookie,
+            resource,
+            resource_cookie,
+            subresource,
+            before,
+            after,
+        )
+    }
 }
 
 /// Shader, copy and resolve states may persist per subresource. Accepted
@@ -8992,6 +9218,7 @@ pub extern "C" fn ql_dx12_native_buffer_transition_record(
     let shader_state = |state: u32| {
         (state != native_resources::COPY_SOURCE && read_state(state))
             || state == native_resources::UNORDERED_ACCESS
+            || state == crate::native_command_streams::STATE_STREAM_OUT
     };
     if !matches!(subresource, 0 | u32::MAX)
         || before == after

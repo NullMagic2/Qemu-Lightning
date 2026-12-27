@@ -513,7 +513,15 @@ pub unsafe extern "C" fn ql_dx12_fence_queue_execute_many(
     count: usize,
     refs: *const native_commands::ListReference,
 ) -> i32 {
-    if count == 0 || refs.is_null() {
+    if count == 0 {
+        let queue = match admit(storage, cookie) {
+            Ok(q) => q,
+            Err(e) => return e,
+        };
+        abandon(queue);
+        return 0;
+    }
+    if refs.is_null() {
         return INVALID;
     }
     let refs = unsafe { core::slice::from_raw_parts(refs, count) };

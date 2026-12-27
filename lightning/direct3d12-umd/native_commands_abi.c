@@ -1250,6 +1250,7 @@ _Static_assert(QLDX12_NI_IMAGE_STATE_DEPTH_READ==D3D12DDI_RESOURCE_STATE_DEPTH_R
 HRESULT ql_dx12_native_sampled_image_transition_record(uintptr_t,uint64_t,uintptr_t,uint64_t,UINT,UINT,UINT);
 HRESULT ql_dx12_native_uav_barrier_record(uintptr_t,uint64_t,uintptr_t,uint64_t);
 HRESULT ql_dx12_native_aliasing_barrier_record(uintptr_t,uint64_t,uintptr_t,uint64_t,uintptr_t,uint64_t);
+HRESULT ql_dx12_native_transition_barrier_record(uintptr_t,uint64_t,uintptr_t,uint64_t,UINT,UINT,UINT,UINT);
 static void APIENTRY image_resource_barrier(D3D12DDI_HCOMMANDLIST list, UINT count,
     const D3D12DDIARG_RESOURCE_BARRIER_0003 *barriers)
 {
@@ -1334,17 +1335,15 @@ static void APIENTRY genuine_resource_barriers(D3D12DDI_HCOMMANDLIST list,UINT c
             finish_list_notification(&lease,list,cookie,status);continue;
         }
         if(barrier.Type==D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION) {
-            /* A split transition may complete anywhere between its halves.
-             * Complete it at END using the ordinary ordered transition path.
-             * No GPU event or cross-list bookkeeping is needed at BEGIN. */
-            if(barrier.Flags==D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) {
-                QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie;
-                HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);
-                if(SUCCEEDED(status))finish_list_notification(&lease,list,cookie,S_OK);
-                continue;
-            }
-            if(barrier.Flags==D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY)
-                barrier.Flags=D3D12DDI_RESOURCE_BARRIER_FLAG_NONE;
+            QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie,resource_cookie=0;
+            HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);
+            if(FAILED(status))continue;
+            status=ql_dx12_native_cookie_for(barrier.Transition.hResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&resource_cookie);
+            if(SUCCEEDED(status))status=ql_dx12_native_transition_barrier_record((uintptr_t)list.pDrvPrivate,cookie,
+                (uintptr_t)barrier.Transition.hResource.pDrvPrivate,resource_cookie,
+                barrier.Transition.Subresource,barrier.Transition.StateBefore,barrier.Transition.StateAfter,(UINT)barrier.Flags);
+            if(FAILED(status))ql_dx12_native_copy_list_poison((uintptr_t)list.pDrvPrivate,cookie);
+            finish_list_notification(&lease,list,cookie,status);continue;
         }
         image_resource_barrier(list,1,&barrier);
     }

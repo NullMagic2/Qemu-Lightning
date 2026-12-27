@@ -17,6 +17,7 @@ pub mod fence_os_loader;
 pub mod fence_schedule;
 pub mod fence_worker;
 pub mod native_caps;
+pub mod native_command_streams;
 pub mod native_commands;
 pub mod native_descriptors;
 pub mod native_fence_queues;
