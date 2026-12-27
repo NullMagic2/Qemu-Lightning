@@ -316,16 +316,37 @@ static HRESULT APIENTRY get_caps(D3D12DDI_HADAPTER adapter,
             return status;
         }
 
-        if(models>1)return E_NOINTERFACE;
-        if(models && descriptor.pShaderModelsSupported){
-            if(capacity<models){*descriptor.pNumShaderModelsSupported=models;return DXGI_ERROR_MORE_DATA;}
-            const SIZE_T written_bytes=sizeof(D3D12DDI_SHADER_MODEL);
-            if(!disjoint_storage(descriptor.pShaderModelsSupported,written_bytes,query.pData,sizeof(descriptor)) ||
-                !disjoint_storage(descriptor.pShaderModelsSupported,written_bytes,args,sizeof(*args)) ||
-                !disjoint_storage(descriptor.pShaderModelsSupported,written_bytes,descriptor.pNumShaderModelsSupported,sizeof(UINT)))return E_INVALIDARG;
-            descriptor.pShaderModelsSupported[0]=D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011;
+        static const D3D12DDI_SHADER_MODEL supported_models[] = {
+            D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011,
+            D3D12DDI_SHADER_MODEL_6_0_RELEASE_0011,
+            D3D12DDI_SHADER_MODEL_6_1_RELEASE_0033,
+            D3D12DDI_SHADER_MODEL_6_2_RELEASE_0042,
+        };
+        _Static_assert(D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011 == QLDX12_NATIVE_SHADER_MODEL_5_1, "SM 5.1 enum parity");
+        _Static_assert(D3D12DDI_SHADER_MODEL_6_0_RELEASE_0011 == QLDX12_NATIVE_SHADER_MODEL_6_0, "SM 6.0 enum parity");
+        _Static_assert(D3D12DDI_SHADER_MODEL_6_1_RELEASE_0033 == QLDX12_NATIVE_SHADER_MODEL_6_1, "SM 6.1 enum parity");
+        _Static_assert(D3D12DDI_SHADER_MODEL_6_2_RELEASE_0042 == QLDX12_NATIVE_SHADER_MODEL_6_2, "SM 6.2 enum parity");
+        _Static_assert(sizeof(supported_models) / sizeof(supported_models[0]) == QLDX12_NATIVE_SHADER_MODEL_COUNT, "shader model count parity");
+
+        if (models > QLDX12_NATIVE_SHADER_MODEL_COUNT) {
+            return E_NOINTERFACE;
         }
-        *descriptor.pNumShaderModelsSupported=models;
+        if (models && descriptor.pShaderModelsSupported) {
+            if (capacity < models) {
+                *descriptor.pNumShaderModelsSupported = models;
+                return DXGI_ERROR_MORE_DATA;
+            }
+            const SIZE_T written_bytes = (SIZE_T)models * sizeof(D3D12DDI_SHADER_MODEL);
+            if (!disjoint_storage(descriptor.pShaderModelsSupported, written_bytes, query.pData, sizeof(descriptor)) ||
+                !disjoint_storage(descriptor.pShaderModelsSupported, written_bytes, args, sizeof(*args)) ||
+                !disjoint_storage(descriptor.pShaderModelsSupported, written_bytes, descriptor.pNumShaderModelsSupported, sizeof(UINT))) {
+                return E_INVALIDARG;
+            }
+            for (UINT i = 0; i < models; ++i) {
+                descriptor.pShaderModelsSupported[i] = supported_models[i];
+            }
+        }
+        *descriptor.pNumShaderModelsSupported = models;
         return S_OK;
     }
     default:

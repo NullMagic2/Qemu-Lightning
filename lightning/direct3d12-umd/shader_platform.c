@@ -90,7 +90,15 @@ int32_t ql_shader_inspect(const void *bytes, size_t size, struct ql_shader_metad
     int status;
 
     if (shader_is_dxil(bytes, size)) {
-        return VKD3D_ERROR_INVALID_ARGUMENT;
+        uint32_t stage = QL_SHADER_STAGE_INVALID, major = 0, minor = 0;
+        if (!ql_dx12_dxil_probe_bytes((const uint8_t *)bytes, size, &stage, &major, &minor)) {
+            return VKD3D_ERROR_INVALID_ARGUMENT;
+        }
+        meta->stage = stage;
+        meta->major = major;
+        meta->minor = minor;
+        meta->restricted = 0;
+        return VKD3D_OK;
     }
 
     status = shader_extract_from_dxbc(bytes, size, &desc);
@@ -116,7 +124,11 @@ int32_t ql_shader_translate(const void *bytes, size_t size, uint32_t stage,
     input.code = bytes;
     input.size = size;
     interface_info.stage = stage == QL_SHADER_STAGE_VERTEX ? VK_SHADER_STAGE_VERTEX_BIT :
-        stage == QL_SHADER_STAGE_PIXEL ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
+        stage == QL_SHADER_STAGE_PIXEL ? VK_SHADER_STAGE_FRAGMENT_BIT :
+        stage == QL_SHADER_STAGE_GEOMETRY ? VK_SHADER_STAGE_GEOMETRY_BIT :
+        stage == QL_SHADER_STAGE_HULL ? VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT :
+        stage == QL_SHADER_STAGE_DOMAIN ? VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT :
+        VK_SHADER_STAGE_COMPUTE_BIT;
     interface_info.min_ssbo_alignment = QL_SHADER_SSBO_ALIGNMENT;
     arguments.target = VKD3D_SHADER_TARGET_SPIRV_VULKAN_1_0;
     status = vkd3d_shader_compile_dxbc(&input, &spirv, &debug, 0, &interface_info, &arguments);

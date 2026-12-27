@@ -338,21 +338,11 @@ static BOOL snapshot_request(const UINT *code, const D3D12DDIARG_STAGE_IO_SIGNAT
     QL_SHADER_NATIVE_SIGNATURE *inputs, QL_SHADER_NATIVE_SIGNATURE *outputs,
     D3D12DDIARG_STAGE_IO_SIGNATURES *snapshot)
 {
-    UINT count, stage;
-    D3D10_SB_TOKENIZED_PROGRAM_TYPE program;
+    UINT count = 0, stage = UINT_MAX;
 
-    if (!code || ((uintptr_t)code % sizeof(UINT))) {
+    if (!ql_dx12_shader_code_probe(code, &stage, &count)) {
         return FALSE;
     }
-
-    count = code[1];
-    program = DECODE_D3D10_SB_TOKENIZED_PROGRAM_TYPE(code[0]);
-    stage = program == D3D10_SB_VERTEX_SHADER ? QLDX12_NS_STAGE_VERTEX :
-        program == D3D11_SB_COMPUTE_SHADER ? QLDX12_NS_STAGE_COMPUTE :
-        program == D3D10_SB_PIXEL_SHADER ? QLDX12_NS_STAGE_PIXEL :
-        program == D3D10_SB_GEOMETRY_SHADER ? QLDX12_NS_STAGE_GEOMETRY :
-        program == D3D11_SB_HULL_SHADER ? QLDX12_NS_STAGE_HULL :
-        program == D3D11_SB_DOMAIN_SHADER ? QLDX12_NS_STAGE_DOMAIN : UINT_MAX;
 
     if (count < QL_SHADER_NATIVE_TOKEN_MINIMUM || count > QL_SHADER_NATIVE_TOKEN_LIMIT ||
         stage == UINT_MAX || (expected_stage != UINT_MAX && stage != expected_stage)) {
@@ -456,7 +446,8 @@ static SIZE_T APIENTRY pixel_size(D3D12DDI_HDEVICE device, const UINT *code,
 SIZE_T APIENTRY ql_dx12_native_public_shader_size(D3D12DDI_HDEVICE device,const UINT *code,
     D3D12DDI_HROOTSIGNATURE root,const D3D12DDIARG_STAGE_IO_SIGNATURES *signatures)
 {
-    const UINT expected=code && (code[0]>>16)==D3D10_SB_PIXEL_SHADER?QLDX12_NS_STAGE_PIXEL:UINT_MAX;
+    UINT stage=UINT_MAX;
+    const UINT expected=ql_dx12_shader_code_probe(code,&stage,NULL) && stage==QLDX12_NS_STAGE_PIXEL?QLDX12_NS_STAGE_PIXEL:UINT_MAX;
     return shader_size_kind(device,code,root,signatures,expected);
 }
 static HRESULT begin_shader_notification(D3D12DDI_HDEVICE device,

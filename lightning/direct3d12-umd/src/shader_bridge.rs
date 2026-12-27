@@ -56,10 +56,11 @@ struct OwnedCompilerOutput {
     texel_bindings:u64,
     mixed_arrays:u64,
     sampled: bool,
+    dxil: bool,
     stream_output:Option<(shader_native_contract::NativeStreamOutputPlan,Vec<shader_native_contract::NativeSignature>)>,
 }
 impl Default for OwnedCompilerOutput {
-    fn default() -> Self { Self { raw: Raw::default(), buffer_strides: [0; 64], srv_layouts:shader_native_contract::NativeSrvLayouts::EMPTY, sampler_modes:shader_native_contract::NativeSamplerModes::EMPTY, buffer_formats: [0;64], sampled_images: 0, samplers: 0, root_uniforms: 0, storage_srvs: 0, storage_uavs: 0, storage_images:0, counter_bindings:0, buffer_bounds: 0, bounds_bindings: 0,image_metadata_bindings:0, storage_image_metadata_bindings:0, counter_slots:0, uav_texel_bindings: 0, texel_bindings:0, mixed_arrays:0, sampled: false,stream_output:None } }
+    fn default() -> Self { Self { raw: Raw::default(), buffer_strides: [0; 64], srv_layouts:shader_native_contract::NativeSrvLayouts::EMPTY, sampler_modes:shader_native_contract::NativeSamplerModes::EMPTY, buffer_formats: [0;64], sampled_images: 0, samplers: 0, root_uniforms: 0, storage_srvs: 0, storage_uavs: 0, storage_images:0, counter_bindings:0, buffer_bounds: 0, bounds_bindings: 0,image_metadata_bindings:0, storage_image_metadata_bindings:0, counter_slots:0, uav_texel_bindings: 0, texel_bindings:0, mixed_arrays:0, sampled: false, dxil: false, stream_output:None } }
 }
 impl Drop for OwnedCompilerOutput {
     fn drop(&mut self) {
@@ -383,6 +384,47 @@ fn valid_spirv_binding_policy(
     }
     entry && (!geometry_cap || layer_cap) && (stage==STAGE_GEOMETRY || layer_cap == layer_builtin)
 }
+/// Validate SPIR-V produced by `dxil-spirv` for Vulkan 1.3 (SPIR-V 1.0..=1.6).
+fn valid_dxil_spirv_policy(code: &[u8], stage: u32) -> bool {
+    if code.len() < SPIRV_HEADER_WORDS * SPIRV_WORD_BYTES
+        || code.len() % SPIRV_WORD_BYTES != 0
+        || word(code, 0) != SPIRV_MAGIC
+        || !valid_spirv_version_vk13(word(code, 1))
+        || word(code, 3) == 0
+        || word(code, 4) != 0
+    {
+        return false;
+    }
+    let expected_model = match stage {
+        STAGE_VERTEX => SPIRV_EXECUTION_VERTEX,
+        STAGE_PIXEL => SPIRV_EXECUTION_PIXEL,
+        STAGE_COMPUTE => SPIRV_EXECUTION_COMPUTE,
+        STAGE_GEOMETRY => SPIRV_EXECUTION_GEOMETRY,
+        STAGE_HULL => SPIRV_EXECUTION_HULL,
+        STAGE_DOMAIN => SPIRV_EXECUTION_DOMAIN,
+        _ => return false,
+    };
+    let words = code.len() / SPIRV_WORD_BYTES;
+    let mut index = SPIRV_HEADER_WORDS;
+    let mut entry = false;
+    while index < words {
+        let instruction = word(code, index);
+        let count = (instruction >> SPIRV_WORD_COUNT_SHIFT) as usize;
+        let operation = instruction & SPIRV_OPCODE_MASK;
+        if count == 0 || count > words - index {
+            return false;
+        }
+        if operation == SPIRV_OP_ENTRY_POINT {
+            if count < 4 || word(code, index + 1) != expected_model {
+                return false;
+            }
+            entry = true;
+        }
+        index += count;
+    }
+    entry
+}
+
 /// Input/output must be valid disjoint storage throughout this call. Compilation
 /// borrows only our owned snapshot, and success publishes only an owned token.
 #[unsafe(no_mangle)]
@@ -397,7 +439,7 @@ pub unsafe extern "C" fn QemuLightningShaderCompile(
         || output.is_null()
         || size < MIN_INPUT
         || size > MAX_INPUT
-        || stage > STAGE_COMPUTE
+        || stage > STAGE_DOMAIN
         || bytes as usize != std::mem::size_of::<ShaderResult>()
     {
         return INVALID;
@@ -408,6 +450,10 @@ pub unsafe extern "C" fn QemuLightningShaderCompile(
         return NO_MEMORY;
     }
     snapshot.extend_from_slice(unsafe { std::slice::from_raw_parts(input, size) });
+    let is_dxil = is_dxil_container(&snapshot);
+    if !is_dxil && stage > STAGE_COMPUTE {
+        return INVALID;
+    }
     let Ok(_compiler) = COMPILER.lock() else {
         return FAIL;
     };
@@ -417,14 +463,17 @@ pub unsafe extern "C" fn QemuLightningShaderCompile(
     if status < 0 {
         return FAIL;
     }
-    if metadata.stage != stage
-        || metadata.major != SHADER_MODEL_MAJOR
-        || !(SHADER_MODEL_MINOR..=SHADER_MODEL_MAX_MINOR).contains(&metadata.minor)
-        || metadata.restricted != 0
-    {
+    let model_ok = if is_dxil {
+        supported_shader_model(metadata.major, metadata.minor, stage)
+    } else {
+        metadata.major == SHADER_MODEL_MAJOR
+            && (SHADER_MODEL_MINOR..=SHADER_MODEL_MAX_MINOR).contains(&metadata.minor)
+    };
+    if metadata.stage != stage || !model_ok || metadata.restricted != 0 {
         return UNSUPPORTED;
     }
     let mut compiled = OwnedCompilerOutput::default();
+    compiled.dxil = is_dxil;
     let status = unsafe { ql_shader_translate(snapshot.as_ptr(), size, stage, &mut compiled.raw) };
 
     if status < 0 {
@@ -679,7 +728,9 @@ unsafe fn publish_compiled_resource_transformed(
     let data=if compiled.texel_bindings|compiled.uav_texel_bindings|compiled.storage_image_metadata_bindings!=0{texels=match shader_typed_buffers::descriptor_indexing_extension(data){Some(v)=>v,None=>return UNSUPPORTED};texels.as_slice()}else{data};
 
 
-    if !(if allow_physical_buffers {
+    if !(if compiled.dxil {
+        valid_dxil_spirv_policy(data, stage)
+    } else if allow_physical_buffers {
         valid_spirv_binding_policy(data,stage,true,true,uniform_binding_mask,allow_pixel_derivatives,compiled.sampled,0,compiled.mixed_arrays,compiled.counter_slots,compiled.texel_bindings,compiled.uav_texel_bindings)
     } else {
         valid_spirv_binding_policy(data,stage,allow_push_constants,false,0,false,false,0,0,0,0,0)
@@ -692,11 +743,11 @@ unsafe fn publish_compiled_resource_transformed(
         return NO_MEMORY;
     }
     owned.extend_from_slice(data);
-    if allow_physical_buffers && stage==STAGE_PIXEL {
+    if !compiled.dxil && allow_physical_buffers && stage==STAGE_PIXEL {
         if let Err(status)=normalize_native_depth_nan(&mut owned){return status;}
         if let Err(status)=normalize_native_input_coverage(&mut owned){return status;}
     }
-    if compiled.bounds_bindings != 0 {
+    if !compiled.dxil && compiled.bounds_bindings != 0 {
         let Some((bounded,variable)) = shader_buffer_bounds::instrument(&owned,compiled.bounds_bindings,compiled.mixed_arrays,compiled.image_metadata_bindings,compiled.storage_image_metadata_bindings) else {  return UNSUPPORTED; };
         if !valid_spirv_binding_policy(&bounded,stage,true,true,uniform_binding_mask,allow_pixel_derivatives,compiled.sampled,variable,compiled.mixed_arrays,compiled.counter_slots,compiled.texel_bindings,compiled.uav_texel_bindings) {  return UNSUPPORTED; }
         owned = bounded;

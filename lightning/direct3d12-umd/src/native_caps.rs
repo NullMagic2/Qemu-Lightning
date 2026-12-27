@@ -18,13 +18,36 @@ pub const KNOWN_SHADER_FEATURES: u32 = MIN_PRECISION_10
     | TYPED_UAV_ADDITIONAL_FORMATS
     | RASTERIZER_ORDERED_VIEWS;
 
-// Full SM 5.0/5.1 translation across VS/PS/GS/HS/DS/CS is implemented through
-// the pinned native shader compiler (CompileMappedResources / CompileGraphicsResources /
-// CompileComputeResources). Optional shader features (doubles, native 10/16-bit
-// min-precision, stencil ref, additional typed UAV load formats, ROVs) remain 0
-// until their corresponding native paths are implemented.
+// Official WDK D3D12DDI_SHADER_MODEL enum values supported by the pinned
+// Vulkan 1.3 + vkd3d-proton v2.14 (dxil-spirv) shader translation path.
+pub const SHADER_MODEL_5_1: u32 = 0x0005_0015;
+pub const SHADER_MODEL_6_0: u32 = 0x0006_0005;
+pub const SHADER_MODEL_6_1: u32 = 0x0006_0015;
+pub const SHADER_MODEL_6_2: u32 = 0x0006_0025;
+pub const IMPLEMENTED_SHADER_MODELS: [u32; 4] = [
+    SHADER_MODEL_5_1,
+    SHADER_MODEL_6_0,
+    SHADER_MODEL_6_1,
+    SHADER_MODEL_6_2,
+];
+
+// Full SM 5.0/5.1 (DXBC) and SM 6.0/6.1/6.2 (DXIL via dxil-spirv) translation
+// across VS/PS/GS/HS/DS/CS is implemented through the pinned native shader
+// compiler. Optional shader features (doubles, native 10/16-bit min-precision,
+// stencil ref, additional typed UAV load formats, ROVs) remain 0 until their
+// corresponding native paths are implemented.
 pub const IMPLEMENTED_SHADER_FEATURES: u32 = 0;
-pub const IMPLEMENTED_SHADER_MODEL_COUNT: u32 = 1;
+pub const IMPLEMENTED_SHADER_MODEL_COUNT: u32 = IMPLEMENTED_SHADER_MODELS.len() as u32;
+
+/// Return the ordered list of advertised D3D12DDI_SHADER_MODEL values for an
+/// adapter. Backend-only diagnostic adapters (`native_r0 == 0`) advertise none.
+pub fn supported_shader_models(native_r0: u32) -> &'static [u32] {
+    if native_r0 != 0 {
+        &IMPLEMENTED_SHADER_MODELS
+    } else {
+        &[]
+    }
+}
 
 /// Return only optional native shader features implemented through the complete
 /// native path. Physical evidence is normalized, never a D3D capability mask.
@@ -40,7 +63,24 @@ mod tests {
     #[test]
     fn physical_doubles_do_not_enable_an_untranslated_native_feature() {
         assert_eq!(shader_features(1), 0);
-        assert_eq!(IMPLEMENTED_SHADER_MODEL_COUNT, 1);
+        assert_eq!(IMPLEMENTED_SHADER_MODEL_COUNT, 4);
+    }
+
+    #[test]
+    fn shader_models_advertise_sm51_and_sm60_through_62_for_native_r0_only() {
+        assert!(supported_shader_models(0).is_empty());
+        let models = supported_shader_models(1);
+        assert_eq!(
+            models,
+            &[
+                SHADER_MODEL_5_1,
+                SHADER_MODEL_6_0,
+                SHADER_MODEL_6_1,
+                SHADER_MODEL_6_2,
+            ]
+        );
+        assert_eq!(models.len() as u32, IMPLEMENTED_SHADER_MODEL_COUNT);
+        assert!(models.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]
@@ -174,7 +214,7 @@ mod bridge_status_tests {
         let status = capability_status(0, 0, 16384, 16384, 16384);
         assert_eq!(status.host_prerequisites_met, 1);
         assert_eq!(status.blockers, 0);
-        assert_eq!(status.full_shader_model_count, 1);
+        assert_eq!(status.full_shader_model_count, IMPLEMENTED_SHADER_MODEL_COUNT);
         assert_eq!(status.highest_native_pipeline_level, 10);
         assert_eq!(status.resource_binding_tier, 1);
         assert_eq!(status.resource_heap_tier, 1);

@@ -56,7 +56,17 @@ pub const SPIRV_BUILTIN_LAYER: u32 = 9;
 pub const SPIRV_DECORATION_BUILTIN: u32 = 11;
 pub const SPIRV_VERTEX_LAYER_EXTENSION: &[u8] = b"SPV_EXT_shader_viewport_index_layer\0";
 pub const SPIRV_VERSION_1_0: u32 = 0x0001_0000;
+pub const SPIRV_VERSION_1_6: u32 = 0x0001_0600;
 pub const STAGES: u32 = 7;
+
+pub const DXBC_FOURCC: u32 = 0x4342_5844; // "DXBC"
+pub const DXIL_FOURCC: u32 = 0x4c49_5844; // "DXIL"
+pub const ILDB_FOURCC: u32 = 0x4244_4c49; // "ILDB"
+pub const LLVM_BITCODE_MAGIC: u32 = 0xdec0_4342; // "BC\xC0\xDE"
+pub const DXBC_HEADER_BYTES: usize = 32;
+pub const DXIL_PROGRAM_HEADER_BYTES: usize = 24;
+pub const SHADER_MODEL_6_MAJOR: u32 = 6;
+pub const SHADER_MODEL_6_MAX_MINOR: u32 = 2;
 
 pub const SPIRV_CAPABILITY_DRAW_PARAMETERS: u32 = 4427;
 pub const SPIRV_DRAW_PARAMETERS_EXTENSION: &[u8] = b"SPV_KHR_shader_draw_parameters\0\0";
@@ -492,7 +502,7 @@ fn point_module_header(words: &[u32]) -> bool {
     words.len() >= 5
         && words.len() <= MAX_OUTPUT / 4
         && words[0] == SPIRV_MAGIC
-        && words[1] == SPIRV_VERSION_1_0
+        && valid_spirv_version_vk13(words[1])
         && words[3] > 0
         && words[3] <= 0x3fffff
         && words[4] == 0
@@ -1114,4 +1124,404 @@ pub unsafe extern "C" fn ql_dx12_native_dual_source_spirv(
         if indices[i]!=usize::MAX{let index=indices[i]+if indices[i]>=insert{additions}else{0};out[index+3]=1;}
     }
     unsafe{written.write(required)};0
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxilContainerInfo {
+    pub stage: u32,
+    pub major: u32,
+    pub minor: u32,
+    pub total_bytes: u32,
+    pub dxil_version: u32,
+    pub bitcode_bytes: u32,
+}
+
+#[allow(dead_code)]
+pub const fn stage_from_program_kind(kind: u32) -> u32 {
+    match kind {
+        0 => STAGE_PIXEL,
+        1 => STAGE_VERTEX,
+        2 => STAGE_GEOMETRY,
+        3 => STAGE_HULL,
+        4 => STAGE_DOMAIN,
+        5 => STAGE_COMPUTE,
+        _ => STAGE_INVALID,
+    }
+}
+
+#[allow(dead_code)]
+pub const fn valid_spirv_version_vk13(version: u32) -> bool {
+    version >= SPIRV_VERSION_1_0
+        && version <= SPIRV_VERSION_1_6
+        && (version & 0xffff_00ff) == 0x0001_0000
+}
+
+#[allow(dead_code)]
+pub const fn supported_shader_model(major: u32, minor: u32, stage: u32) -> bool {
+    let valid_stage = matches!(
+        stage,
+        STAGE_VERTEX
+            | STAGE_PIXEL
+            | STAGE_COMPUTE
+            | STAGE_GEOMETRY
+            | STAGE_HULL
+            | STAGE_DOMAIN
+    );
+    if !valid_stage {
+        return false;
+    }
+    (major == SHADER_MODEL_MAJOR && minor >= SHADER_MODEL_MINOR && minor <= SHADER_MODEL_MAX_MINOR)
+        || (major == SHADER_MODEL_6_MAJOR && minor <= SHADER_MODEL_6_MAX_MINOR)
+        || (major == 4
+            && minor == 0
+            && matches!(stage, STAGE_VERTEX | STAGE_PIXEL | STAGE_GEOMETRY))
+}
+
+#[inline]
+fn le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    let slice = bytes.get(offset..end)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+/// True if `bytes` starts with a DXBC container header (`"DXBC"`).
+#[allow(dead_code)]
+pub fn is_dxbc_container(bytes: &[u8]) -> bool {
+    bytes.len() >= DXBC_HEADER_BYTES && le_u32(bytes, 0) == Some(DXBC_FOURCC)
+}
+
+/// Parse and validate a DXBC container carrying a `DXIL` (or `ILDB`) chunk.
+/// Validates container header, chunk offset table, `DxilProgramHeader`, stage
+/// kind (`VS | PS | GS | HS | DS | CS`), and LLVM bitcode magic (`BC\xC0\xDE`).
+#[allow(dead_code)]
+pub fn parse_dxil_container(bytes: &[u8]) -> Option<DxilContainerInfo> {
+    if bytes.len() < DXBC_HEADER_BYTES || bytes.len() > MAX_INPUT {
+        return None;
+    }
+    if le_u32(bytes, 0)? != DXBC_FOURCC || le_u32(bytes, 20)? != 1 {
+        return None;
+    }
+    let total_bytes = le_u32(bytes, 24)?;
+    let total = total_bytes as usize;
+    if total < DXBC_HEADER_BYTES || total > bytes.len() || total % 4 != 0 {
+        return None;
+    }
+    let chunk_count = le_u32(bytes, 28)? as usize;
+    let table_end = DXBC_HEADER_BYTES.checked_add(chunk_count.checked_mul(4)?)?;
+    if table_end > total {
+        return None;
+    }
+    for i in 0..chunk_count {
+        let offset = le_u32(bytes, DXBC_HEADER_BYTES + i * 4)? as usize;
+        if offset < table_end || offset % 4 != 0 {
+            return None;
+        }
+        let payload_start = offset.checked_add(8)?;
+        if payload_start > total {
+            return None;
+        }
+        let fourcc = le_u32(bytes, offset)?;
+        let chunk_size = le_u32(bytes, offset + 4)? as usize;
+        let payload_end = payload_start.checked_add(chunk_size)?;
+        if payload_end > total {
+            return None;
+        }
+        if fourcc != DXIL_FOURCC && fourcc != ILDB_FOURCC {
+            continue;
+        }
+        if chunk_size < DXIL_PROGRAM_HEADER_BYTES {
+            return None;
+        }
+        let program_version = le_u32(bytes, payload_start)?;
+        let size_in_u32 = le_u32(bytes, payload_start + 4)? as usize;
+        let dxil_magic = le_u32(bytes, payload_start + 8)?;
+        let dxil_version = le_u32(bytes, payload_start + 12)?;
+        let bitcode_offset = le_u32(bytes, payload_start + 16)? as usize;
+        let bitcode_size = le_u32(bytes, payload_start + 20)?;
+        if dxil_magic != DXIL_FOURCC
+            || size_in_u32 < DXIL_PROGRAM_HEADER_BYTES / 4
+            || size_in_u32.checked_mul(4)? > chunk_size
+            || bitcode_offset < 16
+            || bitcode_size < 4
+        {
+            return None;
+        }
+        // BitcodeOffset is relative to DxilMagic (offset +8 inside the chunk payload).
+        let bitcode_start = payload_start.checked_add(8)?.checked_add(bitcode_offset)?;
+        let bitcode_end = bitcode_start.checked_add(bitcode_size as usize)?;
+        if bitcode_end > payload_end {
+            return None;
+        }
+        if le_u32(bytes, bitcode_start)? != LLVM_BITCODE_MAGIC {
+            return None;
+        }
+        let stage = stage_from_program_kind(program_version >> 16);
+        if stage == STAGE_INVALID {
+            return None;
+        }
+        let major = (program_version >> 4) & 0xf;
+        let minor = program_version & 0xf;
+        return Some(DxilContainerInfo {
+            stage,
+            major,
+            minor,
+            total_bytes,
+            dxil_version,
+            bitcode_bytes: bitcode_size,
+        });
+    }
+    None
+}
+
+#[allow(dead_code)]
+pub fn is_dxil_container(bytes: &[u8]) -> bool {
+    parse_dxil_container(bytes).is_some()
+}
+
+/// C-callable DXIL container probe shared by `native_shaders_abi.c`,
+/// `shader_platform.c`, and `shader_native_platform.c`.
+#[allow(dead_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ql_dx12_dxil_probe_bytes(
+    bytes: *const u8,
+    size: usize,
+    stage: *mut u32,
+    major: *mut u32,
+    minor: *mut u32,
+) -> u8 {
+    if bytes.is_null() || size < DXBC_HEADER_BYTES || size > MAX_INPUT {
+        return 0;
+    }
+    let slice = unsafe { core::slice::from_raw_parts(bytes, size) };
+    let Some(info) = parse_dxil_container(slice) else {
+        return 0;
+    };
+    if !stage.is_null() {
+        unsafe { stage.write(info.stage) };
+    }
+    if !major.is_null() {
+        unsafe { major.write(info.major) };
+    }
+    if !minor.is_null() {
+        unsafe { minor.write(info.minor) };
+    }
+    1
+}
+
+/// Probe either a DXBC+DXIL container or a raw SM4/5 tokenized shader header.
+/// Validates SM 6.0..=6.2 for DXIL containers and returns the stage and DWORD
+/// count so `native_shaders_abi.c` stays a thin WDK bridge with no policy logic.
+#[allow(dead_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ql_dx12_shader_code_probe(
+    code: *const u32,
+    out_stage: *mut u32,
+    out_count: *mut u32,
+) -> u8 {
+    if code.is_null() || (code as usize) % 4 != 0 {
+        return 0;
+    }
+    let word0 = unsafe { code.read() };
+    let (stage, count) = if word0 == DXBC_FOURCC {
+        let total_bytes = unsafe { code.add(6).read() } as usize;
+        if total_bytes < DXBC_HEADER_BYTES || total_bytes > MAX_INPUT || total_bytes % 4 != 0 {
+            return 0;
+        }
+        let bytes = unsafe { core::slice::from_raw_parts(code.cast::<u8>(), total_bytes) };
+        let Some(info) = parse_dxil_container(bytes) else {
+            return 0;
+        };
+        if info.major != SHADER_MODEL_6_MAJOR || info.minor > SHADER_MODEL_6_MAX_MINOR {
+            return 0;
+        }
+        (info.stage, (total_bytes / 4) as u32)
+    } else {
+        let stage = stage_from_program_kind(word0 >> 16);
+        if stage == STAGE_INVALID {
+            return 0;
+        }
+        let count = unsafe { code.add(1).read() };
+        (stage, count)
+    };
+    if !out_stage.is_null() {
+        unsafe { out_stage.write(stage) };
+    }
+    if !out_count.is_null() {
+        unsafe { out_count.write(count) };
+    }
+    1
+}
+
+#[cfg(test)]
+mod dxil_container_tests {
+    use super::*;
+
+    fn build_dxil_container(
+        chunk_fourcc: u32,
+        shader_kind: u32,
+        major: u32,
+        minor: u32,
+        bitcode_magic: u32,
+    ) -> std::vec::Vec<u8> {
+        let mut payload = std::vec::Vec::new();
+        let program_version = (shader_kind << 16) | ((major & 0xf) << 4) | (minor & 0xf);
+        let bitcode: [u32; 2] = [bitcode_magic, 0x0000_0000];
+        let size_in_u32 = (DXIL_PROGRAM_HEADER_BYTES / 4 + bitcode.len()) as u32;
+        payload.extend_from_slice(&program_version.to_le_bytes());
+        payload.extend_from_slice(&size_in_u32.to_le_bytes());
+        payload.extend_from_slice(&DXIL_FOURCC.to_le_bytes());
+        payload.extend_from_slice(&(0x0000_0100u32 | minor).to_le_bytes()); // DXIL 1.minor
+        payload.extend_from_slice(&16u32.to_le_bytes()); // bitcode_offset relative to DxilMagic
+        payload.extend_from_slice(&((bitcode.len() * 4) as u32).to_le_bytes());
+        for word in bitcode {
+            payload.extend_from_slice(&word.to_le_bytes());
+        }
+
+        let chunk_offset = (DXBC_HEADER_BYTES + 4) as u32;
+        let total_bytes = chunk_offset + 8 + payload.len() as u32;
+        let mut out = std::vec::Vec::with_capacity(total_bytes as usize);
+        out.extend_from_slice(&DXBC_FOURCC.to_le_bytes());
+        out.extend_from_slice(&[0u8; 16]); // checksum
+        out.extend_from_slice(&1u32.to_le_bytes()); // version
+        out.extend_from_slice(&total_bytes.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes()); // chunk_count
+        out.extend_from_slice(&chunk_offset.to_le_bytes());
+        out.extend_from_slice(&chunk_fourcc.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    #[test]
+    fn detects_all_six_stages_and_sm6x_versions() {
+        let cases = [
+            (0, STAGE_PIXEL, 6, 0),
+            (1, STAGE_VERTEX, 6, 0),
+            (2, STAGE_GEOMETRY, 6, 1),
+            (3, STAGE_HULL, 6, 1),
+            (4, STAGE_DOMAIN, 6, 2),
+            (5, STAGE_COMPUTE, 6, 2),
+        ];
+        for (kind, expected_stage, major, minor) in cases {
+            let blob = build_dxil_container(DXIL_FOURCC, kind, major, minor, LLVM_BITCODE_MAGIC);
+            assert!(is_dxbc_container(&blob));
+            assert!(is_dxil_container(&blob));
+            let info = parse_dxil_container(&blob).expect("valid DXIL container");
+            assert_eq!(info.stage, expected_stage);
+            assert_eq!(info.major, major);
+            assert_eq!(info.minor, minor);
+            assert_eq!(info.total_bytes as usize, blob.len());
+            assert_eq!(info.bitcode_bytes, 8);
+            assert!(supported_shader_model(info.major, info.minor, info.stage));
+        }
+    }
+
+    #[test]
+    fn accepts_ildb_debug_dxil_chunk_and_c_ffi_probe() {
+        let blob = build_dxil_container(ILDB_FOURCC, 5, 6, 1, LLVM_BITCODE_MAGIC);
+        let mut stage = STAGE_INVALID;
+        let mut major = 0;
+        let mut minor = 0;
+        let ok = unsafe {
+            ql_dx12_dxil_probe_bytes(blob.as_ptr(), blob.len(), &mut stage, &mut major, &mut minor)
+        };
+        assert_eq!(ok, 1);
+        assert_eq!((stage, major, minor), (STAGE_COMPUTE, 6, 1));
+    }
+
+    #[test]
+    fn rejects_non_dxil_dxbc_and_malformed_containers() {
+        // DXBC container with SHEX instead of DXIL
+        let shex = build_dxil_container(0x5845_4853, 1, 5, 1, LLVM_BITCODE_MAGIC);
+        assert!(is_dxbc_container(&shex));
+        assert!(!is_dxil_container(&shex));
+
+        // Bad LLVM bitcode magic
+        let bad_bc = build_dxil_container(DXIL_FOURCC, 1, 6, 0, 0x1234_5678);
+        assert!(!is_dxil_container(&bad_bc));
+
+        // Invalid shader kind (e.g., library = 6, mesh = 13)
+        let lib_shader = build_dxil_container(DXIL_FOURCC, 6, 6, 0, LLVM_BITCODE_MAGIC);
+        assert!(!is_dxil_container(&lib_shader));
+
+        // Truncated container
+        let valid = build_dxil_container(DXIL_FOURCC, 0, 6, 0, LLVM_BITCODE_MAGIC);
+        assert!(!is_dxil_container(&valid[..valid.len() - 4]));
+
+        // Raw SM 5.1 token stream is not DXBC/DXIL
+        let raw_sm51 = [0x0001_0051u32, 2u32];
+        let raw_bytes: std::vec::Vec<u8> = raw_sm51.iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert!(!is_dxbc_container(&raw_bytes));
+        assert!(!is_dxil_container(&raw_bytes));
+    }
+
+    #[test]
+    fn shader_model_and_spirv_version_admission_rules() {
+        for stage in [
+            STAGE_VERTEX,
+            STAGE_PIXEL,
+            STAGE_COMPUTE,
+            STAGE_GEOMETRY,
+            STAGE_HULL,
+            STAGE_DOMAIN,
+        ] {
+            assert!(supported_shader_model(5, 0, stage));
+            assert!(supported_shader_model(5, 1, stage));
+            assert!(supported_shader_model(6, 0, stage));
+            assert!(supported_shader_model(6, 1, stage));
+            assert!(supported_shader_model(6, 2, stage));
+            assert!(!supported_shader_model(6, 3, stage));
+            assert!(!supported_shader_model(7, 0, stage));
+        }
+        assert!(supported_shader_model(4, 0, STAGE_VERTEX));
+        assert!(supported_shader_model(4, 0, STAGE_PIXEL));
+        assert!(supported_shader_model(4, 0, STAGE_GEOMETRY));
+        assert!(!supported_shader_model(4, 0, STAGE_COMPUTE));
+        assert!(!supported_shader_model(6, 0, STAGE_INVALID));
+
+        for minor in 0..=6 {
+            assert!(valid_spirv_version_vk13(0x0001_0000 | (minor << 8)));
+        }
+        assert!(!valid_spirv_version_vk13(0x0001_0700));
+        assert!(!valid_spirv_version_vk13(0x0002_0000));
+        assert!(!valid_spirv_version_vk13(0x0001_0301));
+    }
+
+    #[test]
+    fn shader_code_probe_routes_dxil_and_dxbc_and_rejects_sm63() {
+        // Valid DXIL SM 6.2 pixel shader
+        let blob = build_dxil_container(DXIL_FOURCC, 0, 6, 2, LLVM_BITCODE_MAGIC);
+        let words: std::vec::Vec<u32> = blob
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let mut stage = STAGE_INVALID;
+        let mut count = 0;
+        assert_eq!(
+            unsafe { ql_dx12_shader_code_probe(words.as_ptr(), &mut stage, &mut count) },
+            1
+        );
+        assert_eq!(stage, STAGE_PIXEL);
+        assert_eq!(count as usize, words.len());
+
+        // Unsupported SM 6.3 DXIL rejected
+        let sm63 = build_dxil_container(DXIL_FOURCC, 5, 6, 3, LLVM_BITCODE_MAGIC);
+        let sm63_words: std::vec::Vec<u32> = sm63
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert_eq!(
+            unsafe { ql_dx12_shader_code_probe(sm63_words.as_ptr(), &mut stage, &mut count) },
+            0
+        );
+
+        // Raw SM 5.1 vertex token stream
+        let raw_vs = [0x0001_0051u32, 2u32];
+        assert_eq!(
+            unsafe { ql_dx12_shader_code_probe(raw_vs.as_ptr(), &mut stage, &mut count) },
+            1
+        );
+        assert_eq!((stage, count), (STAGE_VERTEX, 2));
+    }
 }

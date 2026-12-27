@@ -6,8 +6,8 @@
 //! retained. The original full-container compiler ABI remains unchanged.
 use super::shader_contract::{MAX_INPUT, STAGE_COMPUTE, STAGE_PIXEL, STAGE_VERTEX,STAGE_GEOMETRY,STAGE_HULL,STAGE_DOMAIN};
 pub const NATIVE_VERSION: u32 = 4;
-/// Per-resource texture coordinate masks in cached shader I/O and constant ranges.
-pub const SEMANTICS_VERSION:u32=16;
+/// Per-resource texture coordinate masks in cached shader I/O, constant ranges, and DXIL routing.
+pub const SEMANTICS_VERSION:u32=17;
 /// The first two compiled-cache formats predate this metadata contract.
 pub const COMPILED_CACHE_VERSION:u32=2+SEMANTICS_VERSION;
 /// Physical auxiliary descriptor namespace; original root/plan indices stay unchanged.

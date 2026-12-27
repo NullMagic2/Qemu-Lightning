@@ -77,6 +77,14 @@ fn emit_shader() -> String {
             ("SHADER_MODEL_MAJOR", SHADER_MODEL_MAJOR),
             ("SHADER_MODEL_MINOR", SHADER_MODEL_MINOR),
             ("SHADER_MODEL_MAX_MINOR", SHADER_MODEL_MAX_MINOR),
+            ("SHADER_MODEL_6_MAJOR", SHADER_MODEL_6_MAJOR),
+            ("SHADER_MODEL_6_MAX_MINOR", SHADER_MODEL_6_MAX_MINOR),
+            ("DXBC_FOURCC", DXBC_FOURCC),
+            ("DXIL_FOURCC", DXIL_FOURCC),
+            ("ILDB_FOURCC", ILDB_FOURCC),
+            ("LLVM_BITCODE_MAGIC", LLVM_BITCODE_MAGIC),
+            ("DXBC_HEADER_BYTES", DXBC_HEADER_BYTES as u32),
+            ("DXIL_PROGRAM_HEADER_BYTES", DXIL_PROGRAM_HEADER_BYTES as u32),
             ("COMPILER_FLAG_REPLACED", COMPILER_FLAG_REPLACED),
             (
                 "OBSERVATION_RESOURCE_OR_DOUBLE",
@@ -145,9 +153,14 @@ fn emit_shader() -> String {
             ("SPIRV_BUILTIN_LAYER", SPIRV_BUILTIN_LAYER),
             ("SPIRV_DECORATION_BUILTIN", SPIRV_DECORATION_BUILTIN),
             ("SPIRV_VERSION_1_0", SPIRV_VERSION_1_0),
+            ("SPIRV_VERSION_1_6", SPIRV_VERSION_1_6),
         ],
     )
     .unwrap();
+    w.line("extern uint8_t ql_dx12_dxil_probe_bytes(const uint8_t *bytes, size_t size, uint32_t *stage, uint32_t *major, uint32_t *minor);")
+        .unwrap();
+    w.line("extern uint8_t ql_dx12_shader_code_probe(const uint32_t *code, uint32_t *stage, uint32_t *count);")
+        .unwrap();
     w.define_u32(
         "QL_SHADER_",
         "SPIRV_CAPABILITY_DRAW_PARAMETERS",
@@ -623,6 +636,11 @@ mod full {
                 ("SHADER_STENCIL_REF", native_caps::SHADER_STENCIL_REF),
                 ("TYPED_UAV_ADDITIONAL_FORMATS", native_caps::TYPED_UAV_ADDITIONAL_FORMATS),
                 ("RASTERIZER_ORDERED_VIEWS", native_caps::RASTERIZER_ORDERED_VIEWS),
+                ("SHADER_MODEL_5_1", native_caps::SHADER_MODEL_5_1),
+                ("SHADER_MODEL_6_0", native_caps::SHADER_MODEL_6_0),
+                ("SHADER_MODEL_6_1", native_caps::SHADER_MODEL_6_1),
+                ("SHADER_MODEL_6_2", native_caps::SHADER_MODEL_6_2),
+                ("SHADER_MODEL_COUNT", native_caps::IMPLEMENTED_SHADER_MODEL_COUNT),
             ],
         )
         .unwrap();

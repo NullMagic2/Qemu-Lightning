@@ -186,6 +186,15 @@ static int32_t declared_ranges_impl(const QL_SHADER_NATIVE_REQUEST *request,
     const DWORD *position;
     uint32_t used = 0;
     int32_t status = VKD3D_OK;
+    if (shader_is_dxil(request->tokens, (size_t)request->token_count * sizeof(uint32_t))) {
+        uint32_t stage = QL_SHADER_STAGE_INVALID, major = 0, minor = 0;
+        if (!ql_dx12_dxil_probe_bytes((const uint8_t *)request->tokens,
+                (size_t)request->token_count * sizeof(uint32_t), &stage, &major, &minor)) {
+            return VKD3D_ERROR_INVALID_ARGUMENT;
+        }
+        *count = 0;
+        return VKD3D_OK;
+    }
     void *parser = shader_sm4_init((const DWORD *)request->tokens,
         (size_t)request->token_count * sizeof(uint32_t), &signature);
     if (!parser) return VKD3D_ERROR_INVALID_ARGUMENT;
@@ -618,6 +627,18 @@ static int32_t inspect_native_resources(const QL_SHADER_NATIVE_REQUEST *request,
     struct pixel_flow_frame flow_frames[QL_PIXEL_FLOW_LIMIT];uint32_t flow_depth=0;
     const BOOL pixel_flow=ql_shader_native_pixel_control_flow(context)!=0;
     const BOOL sampled=ql_shader_native_sampled(context)!=0;
+    if (shader_is_dxil(request->tokens, (size_t)request->token_count * sizeof(*request->tokens))) {
+        uint32_t stage = QL_SHADER_STAGE_INVALID, major = 0, minor = 0;
+        if (!ql_dx12_dxil_probe_bytes((const uint8_t *)request->tokens,
+                (size_t)request->token_count * sizeof(*request->tokens), &stage, &major, &minor)) {
+            return VKD3D_ERROR_INVALID_ARGUMENT;
+        }
+        metadata->stage = stage;
+        metadata->major = major;
+        metadata->minor = minor;
+        metadata->restricted = stage != request->stage;
+        return VKD3D_OK;
+    }
     int status = make_desc(request, inputs, outputs, patches,&desc,ql_shader_native_stage_io(context));
 
     if (status < 0) {
@@ -964,10 +985,13 @@ static int32_t translate_native_resources(const QL_SHADER_NATIVE_REQUEST *reques
     struct vkd3d_shader_code_debug debug = {0};
     struct vkd3d_shader_interface_info interface_info = {0};
     struct vkd3d_shader_compile_arguments arguments = {0};
-    int status = make_desc(request, inputs, outputs, patches,&desc,stage_io);
-
-    if (status < 0) {
-        return status;
+    const BOOL is_dxil = shader_is_dxil(request->tokens, (size_t)request->token_count * sizeof(*request->tokens));
+    int status = VKD3D_OK;
+    if (!is_dxil) {
+        status = make_desc(request, inputs, outputs, patches, &desc, stage_io);
+        if (status < 0) {
+            return status;
+        }
     }
 
     interface_info.stage = request->stage == QL_SHADER_STAGE_VERTEX ? VK_SHADER_STAGE_VERTEX_BIT :
@@ -1083,7 +1107,15 @@ static int32_t translate_native_resources(const QL_SHADER_NATIVE_REQUEST *reques
     arguments.parameters=&sample_count;
     const enum vkd3d_shader_target_extension storage_extension=VKD3D_SHADER_TARGET_EXTENSION_READ_STORAGE_IMAGE_WITHOUT_FORMAT;
     if(bindings)for(UINT i=0;i<bindings->count;++i)if(bindings->bindings[i].kind==QL_SHADER_NATIVE_BINDING_STORAGE_IMAGE || bindings->bindings[i].kind==QL_SHADER_NATIVE_BINDING_STORAGE_IMAGE_ARRAY || bindings->bindings[i].kind==QL_SHADER_NATIVE_BINDING_TYPED_UAV || bindings->bindings[i].kind==QL_SHADER_NATIVE_BINDING_UAV_ARRAY){arguments.target_extensions=&storage_extension;arguments.target_extension_count=1;break;}
-    status = vkd3d_shader_compile_tokenized_desc(&desc, &spirv, &debug, 0, &interface_info, &arguments);
+    if (is_dxil) {
+        struct vkd3d_shader_code dxil_input = {
+            .code = request->tokens,
+            .size = (size_t)request->token_count * sizeof(*request->tokens),
+        };
+        status = vkd3d_shader_compile_dxbc(&dxil_input, &spirv, &debug, 0, &interface_info, &arguments);
+    } else {
+        status = vkd3d_shader_compile_tokenized_desc(&desc, &spirv, &debug, 0, &interface_info, &arguments);
+    }
     vkd3d_shader_free_shader_code_debug(&debug);
     vkd3d_free(mapped_storage);
 
@@ -1204,6 +1236,18 @@ static int32_t inspect_compute_mapped(const QL_SHADER_NATIVE_REQUEST *request,
     UINT input_range_base[32]={0},input_range_count[32]={0};
     UINT output_range_base[32]={0},output_range_count[32]={0};
     const BOOL graphics=ql_shader_native_general_graphics(context)!=0,sampled=ql_shader_native_sampled(context)!=0;
+    if (shader_is_dxil(request->tokens, (size_t)request->token_count * sizeof(*request->tokens))) {
+        uint32_t stage = QL_SHADER_STAGE_INVALID, major = 0, minor = 0;
+        if (!ql_dx12_dxil_probe_bytes((const uint8_t *)request->tokens,
+                (size_t)request->token_count * sizeof(*request->tokens), &stage, &major, &minor)) {
+            return VKD3D_ERROR_INVALID_ARGUMENT;
+        }
+        metadata->stage = stage;
+        metadata->major = major;
+        metadata->minor = minor;
+        metadata->restricted = stage != request->stage;
+        return VKD3D_OK;
+    }
     int status=make_desc(request,inputs,outputs,patches,&desc,graphics);if(status<0)return status;
     parser=shader_sm4_init(desc.byte_code,desc.byte_code_size,&desc.output_signature);if(!parser)return VKD3D_ERROR_INVALID_ARGUMENT;
     shader_sm4_read_header(parser,&position,&version);
@@ -1471,7 +1515,12 @@ static BOOL promote_precision_operand(const DWORD **read,DWORD **write,const DWO
 }
 int32_t ql_shader_native_promote_precision(DWORD *tokens,UINT count,UINT *output_count)
 {
-    if(!tokens || !output_count || count<2 || tokens[1]!=count)return VKD3D_ERROR_INVALID_ARGUMENT;
+    if(!tokens || !output_count || count<2)return VKD3D_ERROR_INVALID_ARGUMENT;
+    if(count>=QL_SHADER_DXBC_HEADER_BYTES/sizeof(DWORD) && tokens[0]==QL_SHADER_DXBC_FOURCC){
+        if(tokens[6]!=(DWORD)(count*sizeof(DWORD)))return VKD3D_ERROR_INVALID_ARGUMENT;
+        *output_count=count;return VKD3D_OK;
+    }
+    if(tokens[1]!=count)return VKD3D_ERROR_INVALID_ARGUMENT;
     BOOL needed=FALSE;
     for(UINT at=2;at<count;){
         UINT opcode=tokens[at]&0x7ffu,length=(tokens[at]>>24)&127u;

@@ -90,7 +90,19 @@ unsafe fn declared_ranges_query<T:Default+Clone>(
         || request.flags!=0 || request.reserved!=0 || !(TOKEN_MINIMUM..=TOKEN_LIMIT).contains(&request.token_count)
         || !matches!(request.stage,STAGE_VERTEX|STAGE_PIXEL|STAGE_COMPUTE|STAGE_GEOMETRY|STAGE_HULL|STAGE_DOMAIN){return INVALID;}
     let tokens=match unsafe{snapshot(request.tokens,request.token_count as usize)}{Ok(tokens)=>tokens,Err(status)=>return status};
-    if tokens[1]!=request.token_count{return INVALID;}
+    if tokens[0] == DXBC_FOURCC {
+        if tokens.len() < DXBC_HEADER_BYTES / 4 || tokens[6] != request.token_count * 4 {
+            return INVALID;
+        }
+        let bytes = unsafe {
+            core::slice::from_raw_parts(tokens.as_ptr().cast::<u8>(), tokens.len() * 4)
+        };
+        if parse_dxil_container(bytes).is_none() {
+            return INVALID;
+        }
+    } else if tokens[1] != request.token_count {
+        return INVALID;
+    }
     let owned=NativeRequest{tokens:tokens.as_ptr(),..request};
     let Ok(_compiler)=COMPILER.lock() else{return FAIL;};
     let mut required=0;
@@ -2001,7 +2013,21 @@ unsafe fn compile_native_mapped_with_sampling(
         Err(status) => return status,
     };
 
-    if tokens[1] != request.token_count {
+    let is_dxil = tokens[0] == DXBC_FOURCC;
+    if is_dxil {
+        if tokens.len() < DXBC_HEADER_BYTES / 4 || tokens[6] != request.token_count * 4 {
+            return INVALID;
+        }
+        let bytes = unsafe {
+            core::slice::from_raw_parts(tokens.as_ptr().cast::<u8>(), tokens.len() * 4)
+        };
+        let Some(info) = parse_dxil_container(bytes) else {
+            return INVALID;
+        };
+        if info.stage != request.stage || !supported_shader_model(info.major, info.minor, request.stage) {
+            return UNSUPPORTED;
+        }
+    } else if tokens[1] != request.token_count {
         return INVALID;
     }
 
@@ -2130,11 +2156,9 @@ unsafe fn compile_native_mapped_with_sampling(
         return FAIL;
     }
 
-    // The Windows runtime supplies SM4.0 graphics programs during device setup.
-    let supported_model = (metadata.major == SHADER_MODEL_MAJOR
-        && (SHADER_MODEL_MINOR..=SHADER_MODEL_MAX_MINOR).contains(&metadata.minor))
-        || (metadata.major == 4 && metadata.minor == 0
-            && matches!(request.stage, STAGE_VERTEX | STAGE_PIXEL | STAGE_GEOMETRY));
+    // The Windows runtime supplies SM4.0 graphics programs during device setup,
+    // SM 5.0/5.1 DXBC across all 6 stages, and SM 6.0..=6.2 DXIL across all 6 stages.
+    let supported_model = supported_shader_model(metadata.major, metadata.minor, request.stage);
     if metadata.stage != request.stage
         || !supported_model
         || metadata.restricted != 0
@@ -2143,16 +2167,34 @@ unsafe fn compile_native_mapped_with_sampling(
         return UNSUPPORTED;
     }
 
+    if is_dxil {
+        if request.stage == STAGE_COMPUTE {
+            proof.compute_group_declared = true;
+        }
+        for sig in &input {
+            if sig.register < REGISTER_LIMIT {
+                proof.inputs[sig.register as usize] |= sig.mask;
+                proof.read_inputs[sig.register as usize] |= sig.mask;
+            }
+        }
+        for sig in &output_signatures {
+            if sig.register < REGISTER_LIMIT {
+                proof.outputs[sig.register as usize] |= sig.mask;
+                proof.written_outputs[sig.register as usize] |= sig.mask;
+            }
+        }
+    }
+
     if request.stage == STAGE_COMPUTE && !proof.compute_group_declared {
         return UNSUPPORTED;
     }
 
-    if !general_graphics && (request.stage == STAGE_PIXEL || proof.vertex_operations)
+    if !is_dxil && !general_graphics && (request.stage == STAGE_PIXEL || proof.vertex_operations)
         && (proof.pixel_phase != PIXEL_FINISHED || proof.flow_depth != 0)
     {
         return UNSUPPORTED;
     }
-    if !general_graphics && matches!(request.stage, STAGE_VERTEX | STAGE_PIXEL) {
+    if !is_dxil && !general_graphics && matches!(request.stage, STAGE_VERTEX | STAGE_PIXEL) {
         for signature in &output_signatures {
             let register = signature.register as usize;
             let declared = proof.outputs[register];
@@ -2163,7 +2205,7 @@ unsafe fn compile_native_mapped_with_sampling(
             }
         }
     }
-    if !general_graphics && proof.pixel_multi_output && (proof.outputs[0] != 15 || proof.written_outputs[0] != 15) {
+    if !is_dxil && !general_graphics && proof.pixel_multi_output && (proof.outputs[0] != 15 || proof.written_outputs[0] != 15) {
         return UNSUPPORTED;
     }
     // Resource types share logical root indices, not physical descriptors.
@@ -2189,6 +2231,7 @@ unsafe fn compile_native_mapped_with_sampling(
     // Per-element layouts retain raw/structured strides and typed formats.
     // Typed declarations retain Vulkan texel formats; raw/structured views use DWORD storage.
     let mut compiled = OwnedCompilerOutput::default();
+    compiled.dxil = is_dxil;
     compiled.sampled = sampled;
     compiled.mixed_arrays=mixed_arrays;
     compiled.sampled_images = proof.sampled_images;

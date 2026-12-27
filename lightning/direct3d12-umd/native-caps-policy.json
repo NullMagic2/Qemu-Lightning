@@ -32,7 +32,7 @@
       "type": "D3D12DDICAPS_TYPE_0011_SHADER_MODELS",
       "schema": "D3D12DDI_D3D12_SHADER_MODELS_DATA_0011",
       "bytes_x64": 16,
-      "result": "Advertises D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011 (count=1) on native R0 adapters across VS/PS/GS/HS/DS/CS; backend-only diagnostic adapters (native_r0=0) still report count=0",
+      "result": "Advertises D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011, D3D12DDI_SHADER_MODEL_6_0_RELEASE_0011, D3D12DDI_SHADER_MODEL_6_1_RELEASE_0033, and D3D12DDI_SHADER_MODEL_6_2_RELEASE_0042 (count=4) on native R0 adapters across VS/PS/GS/HS/DS/CS via DXBC + DXIL (dxil-spirv); backend-only diagnostic adapters (native_r0=0) still report count=0",
       "pointer_policy": [
         "Snapshot descriptor",
         "Non-null writable count storage",
@@ -1542,7 +1542,7 @@
     "entry": "OpenAdapter12",
     "profile": "Mapped native R0 device/resource callbacks (profile 5)",
     "feature_level_support": true,
-    "advertised_baseline": "D3D12DDI_3DPIPELINELEVEL_11_0, D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011, ResourceBindingTier=1, ResourceHeapTier=1 (gated dynamically on host Vulkan prerequisites and guest 16384 2D dimension)",
+    "advertised_baseline": "D3D12DDI_3DPIPELINELEVEL_11_0, D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011, D3D12DDI_SHADER_MODEL_6_0_RELEASE_0011, D3D12DDI_SHADER_MODEL_6_1_RELEASE_0033, D3D12DDI_SHADER_MODEL_6_2_RELEASE_0042, ResourceBindingTier=1, ResourceHeapTier=1 (gated dynamically on host Vulkan prerequisites and guest 16384 2D dimension)",
     "remaining_boundaries": "Optional shader features (Doubles, native 10/16-bit MinPrecision, ROVs, ShaderSpecifiedStencilRef, TypedUAVLoadAdditionalFormats), higher resource/tiled/conservative-raster tiers, and Windows HLK / physical GPU qualification remain pending.",
     "backend_only_diagnostics": "QemuLightningInternalOpenBackendAdapter (native_r0=0) preserves the earlier no-DDI backend workflow separately."
   },

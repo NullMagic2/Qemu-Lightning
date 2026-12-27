@@ -9,8 +9,8 @@
 #define QL_SHADER_MAX_RESULTS 32u
 typedef struct { uint32_t version, bytes, input_limit, output_limit, result_limit, stages, native_ddi, reserved; uint8_t compiler_commit[20]; uint32_t alignment; } QL_SHADER_ABI;
 typedef struct { uint32_t version, bytes; uint64_t token, code_bytes; uint32_t stage, reserved; } QL_SHADER_RESULT;
-_Static_assert(sizeof(QL_SHADER_ABI)==56, "Rust shader ABI");
-_Static_assert(sizeof(QL_SHADER_RESULT)==32, "Rust result ABI");
+_Static_assert(sizeof(QL_SHADER_ABI) == 56u, "Rust shader ABI");
+_Static_assert(sizeof(QL_SHADER_RESULT) == 32u, "Rust result ABI");
 static const uint8_t QL_SHADER_COMPILER_COMMIT[20] = {0xc9,0x65,0xc1,0x35,0x1f,0xd6,0x91,0x5a,0x65,0xbb,0x7f,0x64,0x73,0x19,0x53,0x62,0x52,0xa2,0x4a,0x93};
 #define QL_SHADER_STAGES 7u
 #define QL_SHADER_OUTPUT_QUOTA 0x04000000u
@@ -25,6 +25,14 @@ static const uint8_t QL_SHADER_COMPILER_COMMIT[20] = {0xc9,0x65,0xc1,0x35,0x1f,0
 #define QL_SHADER_SHADER_MODEL_MAJOR 0x00000005u
 #define QL_SHADER_SHADER_MODEL_MINOR 0x00000000u
 #define QL_SHADER_SHADER_MODEL_MAX_MINOR 0x00000001u
+#define QL_SHADER_SHADER_MODEL_6_MAJOR 0x00000006u
+#define QL_SHADER_SHADER_MODEL_6_MAX_MINOR 0x00000002u
+#define QL_SHADER_DXBC_FOURCC 0x43425844u
+#define QL_SHADER_DXIL_FOURCC 0x4c495844u
+#define QL_SHADER_ILDB_FOURCC 0x42444c49u
+#define QL_SHADER_LLVM_BITCODE_MAGIC 0xdec04342u
+#define QL_SHADER_DXBC_HEADER_BYTES 0x00000020u
+#define QL_SHADER_DXIL_PROGRAM_HEADER_BYTES 0x00000018u
 #define QL_SHADER_COMPILER_FLAG_REPLACED 0x00000001u
 #define QL_SHADER_OBSERVATION_RESOURCE_OR_DOUBLE 0x00000001u
 #define QL_SHADER_SSBO_ALIGNMENT 0x00000010u
@@ -66,6 +74,9 @@ static const uint8_t QL_SHADER_COMPILER_COMMIT[20] = {0xc9,0x65,0xc1,0x35,0x1f,0
 #define QL_SHADER_SPIRV_BUILTIN_LAYER 0x00000009u
 #define QL_SHADER_SPIRV_DECORATION_BUILTIN 0x0000000bu
 #define QL_SHADER_SPIRV_VERSION_1_0 0x00010000u
+#define QL_SHADER_SPIRV_VERSION_1_6 0x00010600u
+extern uint8_t ql_dx12_dxil_probe_bytes(const uint8_t *bytes, size_t size, uint32_t *stage, uint32_t *major, uint32_t *minor);
+extern uint8_t ql_dx12_shader_code_probe(const uint32_t *code, uint32_t *stage, uint32_t *count);
 #define QL_SHADER_SPIRV_CAPABILITY_DRAW_PARAMETERS 4427u
 /* Optional native vertex extension: SPV_EXT_shader_viewport_index_layer */
 /* Only admitted extension: SPV_KHR_shader_draw_parameters */

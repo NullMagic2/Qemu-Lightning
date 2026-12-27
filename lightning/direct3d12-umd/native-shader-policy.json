@@ -2,7 +2,18 @@
   "module": "lightning.direct3d12_umd.native_shader_policy",
   "created": "2026-10-24",
   "public_native_interface_ready": true,
-  "advertised_shader_model": "D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011",
+  "advertised_shader_models": [
+    "D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011",
+    "D3D12DDI_SHADER_MODEL_6_0_RELEASE_0011",
+    "D3D12DDI_SHADER_MODEL_6_1_RELEASE_0033",
+    "D3D12DDI_SHADER_MODEL_6_2_RELEASE_0042"
+  ],
+  "dxil_translation": {
+    "container_detection": "DXBC container (FourCC 'DXBC') carrying a 'DXIL' or 'ILDB' chunk with validated DxilProgramHeader and LLVM bitcode magic ('BC\\xC0\\xDE')",
+    "translator": "vkd3d-proton v2.14 vkd3d_shader_compile_dxbc -> vkd3d_shader_compile_dxil (dxil-spirv)",
+    "stages": ["VS", "PS", "GS", "HS", "DS", "CS"],
+    "spirv_versions": "SPIR-V 1.0..=1.6 (Vulkan 1.3)"
+  },
   "general_sm51_entries": [
     "QemuLightningShaderNativeCompileMappedResources",
     "QemuLightningShaderNativeCompileGraphicsResources",
