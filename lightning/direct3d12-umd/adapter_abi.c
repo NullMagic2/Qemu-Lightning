@@ -105,7 +105,7 @@ static HRESULT APIENTRY supported_versions(D3D12DDI_HADAPTER adapter,
 
 /* The shader-model descriptor contains caller pointers. Snapshot it before
  * publishing a count, reject overflow and output aliases, and never touch model
- * array bytes beyond the returned zero count. No shader translator is installed. */
+ * array bytes beyond the returned count. Native R0 adapters advertise SM 5.1. */
 static BOOL disjoint_storage(const void *first, SIZE_T first_bytes,
     const void *second, SIZE_T second_bytes)
 {
@@ -125,6 +125,9 @@ static BOOL disjoint_storage(const void *first, SIZE_T first_bytes,
 UINT ql_dx12_native_runtime_implementation_blockers(void);
 static HRESULT minimum_runtime_caps(D3D12DDI_HADAPTER adapter,QLDX12_NATIVE_CAPABILITY_STATUS *caps)
 {
+    if (ql_dx12_adapter_native_r0_version((uintptr_t)adapter.pDrvPrivate) < QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE) {
+        return E_NOINTERFACE;
+    }
     const UINT missing=ql_dx12_native_runtime_implementation_blockers();
     trace_negotiation("NativeImplementationBlockers",missing);
     if(missing)return E_NOINTERFACE;

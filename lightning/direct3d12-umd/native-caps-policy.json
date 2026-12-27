@@ -6,21 +6,33 @@
   "advertised_native_device_interfaces": [
     "D3D12DDI_SUPPORTED_0003"
   ],
-  "native_device_creation": false,
-  "shader_translation": false,
+  "native_device_creation": true,
+  "shader_translation": true,
   "supported_getcaps_protocols": [
+    {
+      "type": "D3D12DDICAPS_TYPE_3DPIPELINESUPPORT",
+      "schema": "D3D12DDI_3DPIPELINELEVEL",
+      "bytes_x64": 4,
+      "result": "D3D12DDI_3DPIPELINELEVEL_11_0 for mapped R0 adapters (OpenAdapter12 / profile >= 5) once selected host Vulkan prerequisites and the 16384 guest 2D dimension limit are met; E_NOINTERFACE otherwise"
+    },
+    {
+      "type": "D3D12DDICAPS_TYPE_D3D12_OPTIONS",
+      "schema": "D3D12DDI_D3D12_OPTIONS_DATA_0003",
+      "bytes_x64": 36,
+      "result": "ResourceBindingTier=1 and ResourceHeapTier=1 for mapped R0 adapters when prerequisites pass; all optional tiers/flags (tiled resources, conservative rasterization, cross-node, min-precision, ROVs) remain zero"
+    },
     {
       "type": "D3D12DDICAPS_TYPE_SHADER",
       "schema": "D3D12DDI_SHADER_CAPS_0003",
       "bytes_x64": 20,
-      "result": "Only optional shader support fields; every feature false until native implementation and physical evidence intersect",
+      "result": "Only optional shader support fields; every optional feature (Doubles, native 10/16-bit MinPrecision, ShaderSpecifiedStencilRef, TypedUAVLoadAdditionalFormats, ROVs) remains false until native implementation and physical evidence intersect",
       "reject_other_shader_schema_sizes": true
     },
     {
       "type": "D3D12DDICAPS_TYPE_0011_SHADER_MODELS",
       "schema": "D3D12DDI_D3D12_SHADER_MODELS_DATA_0011",
       "bytes_x64": 16,
-      "result": "Empty translated model set; count-only and array calls return count0, no array writes",
+      "result": "Advertises D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011 (count=1) on native R0 adapters across VS/PS/GS/HS/DS/CS; backend-only diagnostic adapters (native_r0=0) still report count=0",
       "pointer_policy": [
         "Snapshot descriptor",
         "Non-null writable count storage",
@@ -1528,10 +1540,11 @@
   "public_gpuva_limit": "Node zero reports the per-resource address width from the mapped driver ceiling, Vulkan maxBufferSize and maxMemoryAllocationSize. The selected device must support bufferDeviceAddress.",
   "public_adapter_entry": {
     "entry": "OpenAdapter12",
-    "profile": "Existing mapped native R0 device/resource callbacks",
-    "feature_level_support": false,
-    "reason": "The mandatory maximum pipeline level and resource-binding/heap-tier contracts remain unavailable. Version negotiation does not assert a feature level.",
-    "backend_only_diagnostics": "QemuLightningInternalOpenBackendAdapter preserves the earlier no-DDI backend workflow separately."
+    "profile": "Mapped native R0 device/resource callbacks (profile 5)",
+    "feature_level_support": true,
+    "advertised_baseline": "D3D12DDI_3DPIPELINELEVEL_11_0, D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011, ResourceBindingTier=1, ResourceHeapTier=1 (gated dynamically on host Vulkan prerequisites and guest 16384 2D dimension)",
+    "remaining_boundaries": "Optional shader features (Doubles, native 10/16-bit MinPrecision, ROVs, ShaderSpecifiedStencilRef, TypedUAVLoadAdditionalFormats), higher resource/tiled/conservative-raster tiers, and Windows HLK / physical GPU qualification remain pending.",
+    "backend_only_diagnostics": "QemuLightningInternalOpenBackendAdapter (native_r0=0) preserves the earlier no-DDI backend workflow separately."
   },
   "public_linear_texture_layout": {
     "scope": "Mapped R0 original and extended layout headers, two or six indexed patterns",

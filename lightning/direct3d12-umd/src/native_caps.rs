@@ -18,11 +18,13 @@ pub const KNOWN_SHADER_FEATURES: u32 = MIN_PRECISION_10
     | TYPED_UAV_ADDITIONAL_FORMATS
     | RASTERIZER_ORDERED_VIEWS;
 
-// Native translation covers growing stage and resource subsets. It does not
-// implement a complete native shader model, binding tier or optional feature.
-// Physical Vulkan support alone cannot promote those native contracts.
+// Full SM 5.0/5.1 translation across VS/PS/GS/HS/DS/CS is implemented through
+// the pinned native shader compiler (CompileMappedResources / CompileGraphicsResources /
+// CompileComputeResources). Optional shader features (doubles, native 10/16-bit
+// min-precision, stencil ref, additional typed UAV load formats, ROVs) remain 0
+// until their corresponding native paths are implemented.
 pub const IMPLEMENTED_SHADER_FEATURES: u32 = 0;
-pub const IMPLEMENTED_SHADER_MODEL_COUNT: u32 = 0;
+pub const IMPLEMENTED_SHADER_MODEL_COUNT: u32 = 1;
 
 /// Return only optional native shader features implemented through the complete
 /// native path. Physical evidence is normalized, never a D3D capability mask.
@@ -38,7 +40,7 @@ mod tests {
     #[test]
     fn physical_doubles_do_not_enable_an_untranslated_native_feature() {
         assert_eq!(shader_features(1), 0);
-        assert_eq!(IMPLEMENTED_SHADER_MODEL_COUNT, 0);
+        assert_eq!(IMPLEMENTED_SHADER_MODEL_COUNT, 1);
     }
 
     #[test]
@@ -61,11 +63,13 @@ pub const MISSING_PUBLIC_RESOURCES: u32 = 1 << 5;
 pub const MISSING_GENERAL_COMMANDS: u32 = 1 << 6;
 pub const MISSING_PUBLIC_DISPATCH: u32 = 1 << 7;
 pub const MISSING_COMPILER: u32 = 1 << 8;
-pub const NATIVE_IMPLEMENTATION_BLOCKERS: u32 = MISSING_SHADER_MODEL
-    | MISSING_RESOURCE_BINDING
-    | MISSING_RESOURCE_HEAP
-    | MISSING_PUBLIC_RESOURCES
-    | MISSING_GENERAL_COMMANDS;
+// All five R0 baseline implementation pillars (SM 5.1 translation, Tier 1
+// resource binding with wide-root projection and 1M view / 2048 sampler heaps,
+// Tier 1 resource heaps, public R0 resources/residency/mapping, and general R0
+// command list/queue execution) are implemented. Runtime readiness remains
+// dynamically gated on selected host Vulkan prerequisites, the 16384 guest 2D
+// dimension limit, and (in capability status diagnostics) the compiler probe.
+pub const NATIVE_IMPLEMENTATION_BLOCKERS: u32 = 0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -166,15 +170,15 @@ fn status_for_implementation(
 mod bridge_status_tests {
     use super::*;
     #[test]
-    fn passing_host_and_guest_prerequisites_cannot_promote_unimplemented_native_contracts() {
+    fn passing_host_and_guest_prerequisites_publish_fl11_tier1_baseline() {
         let status = capability_status(0, 0, 16384, 16384, 16384);
         assert_eq!(status.host_prerequisites_met, 1);
-        assert_eq!(status.blockers, NATIVE_IMPLEMENTATION_BLOCKERS);
-        assert_eq!(status.full_shader_model_count, 0);
-        assert_eq!(status.highest_native_pipeline_level, 0);
-        assert_eq!(status.resource_binding_tier, 0);
-        assert_eq!(status.resource_heap_tier, 0);
-        assert_eq!(status.public_runtime_ready, 0);
+        assert_eq!(status.blockers, 0);
+        assert_eq!(status.full_shader_model_count, 1);
+        assert_eq!(status.highest_native_pipeline_level, 10);
+        assert_eq!(status.resource_binding_tier, 1);
+        assert_eq!(status.resource_heap_tier, 1);
+        assert_eq!(status.public_runtime_ready, 1);
     }
     #[test]
     fn complete_source_and_selected_minimum_publish_the_original_baseline(){

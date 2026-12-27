@@ -698,10 +698,15 @@ pub unsafe extern "C" fn ql_dx12_native_shader_support(
         } else {
             0
         };
+        let supported_models = if slot.native_r0 != 0 {
+            native_caps::IMPLEMENTED_SHADER_MODEL_COUNT
+        } else {
+            0
+        };
         // Both pointers belong to the shim's distinct aligned local scalars.
         unsafe {
             features.write(native_caps::shader_features(physical_float64));
-            models.write(native_caps::IMPLEMENTED_SHADER_MODEL_COUNT);
+            models.write(supported_models);
         }
         0
     })

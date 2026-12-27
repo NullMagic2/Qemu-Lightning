@@ -1,7 +1,14 @@
 {
   "module": "lightning.direct3d12_umd.native_shader_policy",
   "created": "2026-10-24",
-  "public_native_interface_ready": false,
+  "public_native_interface_ready": true,
+  "advertised_shader_model": "D3D12DDI_SHADER_MODEL_5_1_RELEASE_0011",
+  "general_sm51_entries": [
+    "QemuLightningShaderNativeCompileMappedResources",
+    "QemuLightningShaderNativeCompileGraphicsResources",
+    "QemuLightningShaderNativeCompileComputeResources",
+    "QemuLightningShaderNativeCompileGeometryStreamOutput"
+  ],
   "private_bundle": "QemuLightningInternalGetNativeShaderFunctions version 1 with exact bundle size; never a complete mandatory WDK core table",
   "genuine_wdk_callbacks": [
     "PFND3D12DDI_CALC_PRIVATE_ROOT_SIGNATURE_SIZE_0001",
