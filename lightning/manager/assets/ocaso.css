@@ -153,12 +153,20 @@ window.ql.filled buttonbox.ql-off.expanded { border-radius: 0; }
 .ql buttonbox.ql-usb-group { padding: 0 16px; border-radius: 13px; border: 1px solid @ql_glass80; background-color: @ql_glass68; }
 .ql buttonbox.ql-usb-row { padding: 7px 0; min-height: 54px; border-bottom: 1px solid alpha(@ql_dim, .18); }
 .ql buttonbox.ql-usb-row.last { border-bottom-width: 0; }
-.ql stackswitcher.ql-usb-mode { border-radius: 18px; padding: 3px; background-color: alpha(@ql_track, .82); }
-.ql .ql-usb-mode button, .ql .ql-usb-mode radiobutton { border-radius: 15px; padding: 6px 14px; min-height: 24px; border: 0; box-shadow: none; background-image: none; background-color: transparent; }
-.ql .ql-usb-mode button label, .ql .ql-usb-mode radiobutton label { font-size: 14px; font-weight: 500; }
-.ql .ql-usb-mode button:hover, .ql .ql-usb-mode radiobutton:hover { background-color: @ql_glass53; }
-.ql .ql-usb-mode button:checked, .ql .ql-usb-mode radiobutton:checked { background-image: linear-gradient(180deg, @ql_rose, @ql_accent 50%, @ql_depth); }
-.ql .ql-usb-mode button:checked label, .ql .ql-usb-mode radiobutton:checked label { color: #ffffff; font-weight: 600; }
-.ql .ql-usb-mode button:focus, .ql .ql-usb-mode radiobutton:focus { box-shadow: 0 0 0 2px alpha(@ql_accent, .35); }
-.ql .ql-usb-mode button:disabled, .ql .ql-usb-mode radiobutton:disabled { opacity: .45; }
-.ql button.ql-usb-chevron { min-width: 28px; min-height: 28px; border-radius: 14px; }
+.ql stackswitcher.ql-usb-mode { padding: 0; border-radius: 18px; background-color: transparent; }
+.ql .ql-usb-mode button, .ql .ql-usb-mode radiobutton { border-radius: 18px; padding: 0 8px; min-height: 35px; }
+.ql .ql-usb-mode button label, .ql .ql-usb-mode radiobutton label { font-size: 15px; font-weight: 500; }
+.ql .ql-usb-mode button:checked, .ql .ql-usb-mode radiobutton:checked { background-color: @ql_accent; }
+.ql .ql-usb-mode button:disabled, .ql .ql-usb-mode radiobutton:disabled { opacity: 1; background-color: transparent; }
+.ql .ql-usb-mode button:disabled label, .ql .ql-usb-mode radiobutton:disabled label { color: @ql_dim; background-color: transparent; opacity: 1; }
+.ql button.usb-picture { padding: 0; border: 0; border-radius: 10px; background-image: none; background-color: transparent; }
+.ql button.usb-picture:hover, .ql button.usb-picture:focus { background-color: alpha(@ql_accent, .11); }
+.ql button.usb-tile { min-width: 86px; min-height: 72px; padding: 0; border: 2px solid transparent; border-radius: 13px; background-color: @ql_glass53; }
+.ql button.usb-tile.usb-result { min-width: 186px; min-height: 102px; }
+.ql label.usb-caption { font-size: 13px; font-weight: 600; }
+.ql button.usb-tile:hover { background-color: @ql_glass95; }
+.ql button.usb-tile.selected { border-color: @ql_accent; background-color: alpha(@ql_accent, .1); }
+.ql button.usb-picture:focus, .ql button.usb-tile:focus { box-shadow: 0 0 0 2px alpha(@ql_accent, .35); }
+.ql button.usb-reset:disabled { opacity: .5; }
+.ql .ql-usb-mode.usb-compact button, .ql .ql-usb-mode.usb-compact radiobutton { padding: 0 4px; }
+.ql .ql-usb-mode.usb-compact button label, .ql .ql-usb-mode.usb-compact radiobutton label { font-size: 13px; }

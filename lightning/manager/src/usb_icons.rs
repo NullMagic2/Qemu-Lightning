@@ -101,8 +101,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_164_catalog_paths_and_32_fallbacks_are_indexed_and_valid() {
-        assert_eq!(CATALOG_PATHS.len(), 164);
+    fn all_catalog_paths_and_fallbacks_are_indexed_and_valid() {
+        assert_eq!(CATALOG_PATHS.len(), 169);
         assert_eq!(FALLBACK_KEYS.len(), 32);
         for &path in CATALOG_PATHS {
             let bytes = icon_bytes(path).unwrap_or_else(|| panic!("missing bytes for {path}"));

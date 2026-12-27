@@ -39,6 +39,42 @@ struct VerifiedIcon {
 /// Only real, confirmed USB IDs belong here; uncertain models fall back to
 /// their confirmed device type in `fallbacks.json` or `unknown` (156).
 const VERIFIED_ICONS: &[VerifiedIcon] = &[
+    // Shared identifiers need product evidence in addition to the USB ID.
+    VerifiedIcon {
+        vendor: 0x0781,
+        product: 0x5567,
+        alias: Some("sandisk 3.2gen1"),
+        path: "icons/165-black-molded-flash-drive.png",
+        fallback_key: "flash-drive",
+    },
+    VerifiedIcon {
+        vendor: 0x174c,
+        product: 0x55aa,
+        alias: Some("samsung ssd 850 evo"),
+        path: "icons/166-graphite-sata-ssd.png",
+        fallback_key: "ssd",
+    },
+    VerifiedIcon {
+        vendor: 0x07ca,
+        product: 0xb865,
+        alias: None,
+        path: "icons/167-indigo-tv-tuner.png",
+        fallback_key: "video-capture",
+    },
+    VerifiedIcon {
+        vendor: 0x0db0,
+        product: 0x0076,
+        alias: Some("mystic light"),
+        path: "icons/168-rgb-lighting-controller.png",
+        fallback_key: "unknown",
+    },
+    VerifiedIcon {
+        vendor: 0x056a,
+        product: 0x00d4,
+        alias: None,
+        path: "icons/169-bamboo-pen-tablet.png",
+        fallback_key: "pen-tablet",
+    },
     // SanDisk flash drives
     VerifiedIcon {
         vendor: 0x0781,
@@ -706,6 +742,24 @@ fn classify_device_kind(
     "unknown".into()
 }
 
+// This bridge reports its own product string. Use the underlying disk only
+// when a single whole drive is present and both SCSI fields identify it.
+fn bridge_drive_name(blocks: &[&BlockEntry]) -> Option<String> {
+    let mut disks = blocks.iter().filter(|b| !b.is_partition);
+    let disk = disks.next()?;
+    if disks.next().is_some() {
+        return None;
+    }
+    let vendor = read(&disk.canonical, "device/vendor")?;
+    let model = read(&disk.canonical, "device/model")?;
+    if !vendor.eq_ignore_ascii_case("Samsung")
+        || !model.to_ascii_lowercase().starts_with("ssd 850 evo ")
+    {
+        return None;
+    }
+    Some(format!("{vendor} {model}"))
+}
+
 pub fn scan() -> Result<Vec<HostDevice>> {
     let inputs = inputs();
     let all_blocks = scan_blocks();
@@ -737,6 +791,14 @@ pub fn scan() -> Result<Vec<HostDevice>> {
             .filter(|b| b.canonical.starts_with(&canonical))
             .collect();
 
+        let vendor = u16::from_str_radix(&vendor, 16)?;
+        let product = u16::from_str_radix(&product, 16)?;
+        let name = if (vendor, product) == (0x174c, 0x55aa) {
+            bridge_drive_name(&matching_blocks).unwrap_or(name)
+        } else {
+            name
+        };
+
         let capacity_bytes = matching_blocks
             .iter()
             .filter(|b| !b.is_partition)
@@ -764,12 +826,18 @@ pub fn scan() -> Result<Vec<HostDevice>> {
             }
         }
 
-        let device_kind = classify_device_kind(&name, &interfaces, &canonical, &inputs, &matching_blocks);
+        // The CTL-460 also advertises a boot mouse interface. Keep its own
+        // tablet row even when udev metadata is missing. Reservation is unchanged.
+        let device_kind = if (vendor, product) == (0x056a, 0x00d4) {
+            "pen-tablet".into()
+        } else {
+            classify_device_kind(&name, &interfaces, &canonical, &inputs, &matching_blocks)
+        };
 
         devices.push(HostDevice {
             device: UsbDevice {
-                vendor: u16::from_str_radix(&vendor, 16)?,
-                product: u16::from_str_radix(&product, 16)?,
+                vendor,
+                product,
                 bus: bus.parse()?,
                 address: address.parse()?,
                 name,
@@ -1071,6 +1139,61 @@ mod tests {
         assert!(!res3.exact);
         assert_eq!(res3.path, UNKNOWN_ICON_PATH);
         assert_eq!(res3.fallback_key, "unknown");
+    }
+
+    #[test]
+    fn identified_device_art_and_shared_ids() {
+        for (vendor, product, name, id) in [
+            (0x0781, 0x5567, "SanDisk 3.2Gen1", "165"),
+            (0x174c, 0x55aa, "Samsung SSD 850 EVO 1TB", "166"),
+            (0x07ca, 0xb865, "AVerMedia A865R", "167"),
+            (0x0db0, 0x0076, "MYSTIC LIGHT", "168"),
+            (0x056a, 0x00d4, "CTL-460", "169"),
+        ] {
+            let device = UsbDevice {
+                vendor,
+                product,
+                name: name.into(),
+                ..Default::default()
+            };
+            let icon = resolve_icon(&device);
+            assert!(icon.exact && icon.path.starts_with(&format!("icons/{id}-")));
+        }
+        for (vendor, product, name) in [
+            (0x0781, 0x5567, "Cruzer Blade"),
+            (0x174c, 0x55aa, "Best USB Device"),
+            (0x174c, 0x55aa, "Samsung SSD 870 EVO 1TB"),
+            (0x0db0, 0x0076, "Other HID"),
+        ] {
+            assert!(!resolve_icon(&UsbDevice {
+                vendor,
+                product,
+                name: name.into(),
+                ..Default::default()
+            }).exact);
+        }
+    }
+
+    #[test]
+    fn bridge_requires_one_identified_whole_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device");
+        fs::create_dir(&path).unwrap();
+        let disk = BlockEntry {
+            canonical: dir.path().into(),
+            name: "sda".into(),
+            is_partition: false,
+            sectors: None,
+            removable: None,
+            rotational: None,
+        };
+        assert!(bridge_drive_name(&[&disk]).is_none());
+        fs::write(path.join("vendor"), "Samsung ").unwrap();
+        fs::write(path.join("model"), "SSD 850 EVO 1TB ").unwrap();
+        assert_eq!(bridge_drive_name(&[&disk]).as_deref(), Some("Samsung SSD 850 EVO 1TB"));
+        assert!(bridge_drive_name(&[&disk, &disk]).is_none());
+        fs::write(path.join("model"), "SSD 870 EVO 1TB").unwrap();
+        assert!(bridge_drive_name(&[&disk]).is_none());
     }
 
     #[test]

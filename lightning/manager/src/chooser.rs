@@ -25,6 +25,7 @@ const PATH_GAP: i16 = 8;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
     Machine,
+    Icon,
     File,
     Folder,
 }
@@ -53,7 +54,13 @@ impl App {
         let files = chooser.chooser();
         files.set_local_only(true)?;
 
-        if pick == Pick::Machine {
+        if pick == Pick::Icon {
+            let images = files.add_pattern_filter(
+                tr("Icon images"),
+                "*.png;*.jpg;*.jpeg;*.webp;*.PNG;*.JPG;*.JPEG;*.WEBP",
+            )?;
+            files.set_filter(Some(&images))?;
+        } else if pick == Pick::Machine {
             let machines = files
                 .add_pattern_filter(tr("Qemu definitions and disk images"), MACHINE_PATTERNS)?;
             files.add_pattern_filter(tr("All files"), "*")?;

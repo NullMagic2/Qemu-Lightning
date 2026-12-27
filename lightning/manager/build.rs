@@ -1,5 +1,5 @@
 //! Build-time indexer for `<repo-root>/usb-device-icons/`.
-//! Validates all 164 catalog PNGs and 32 fallback mappings stay strictly inside
+//! Validates that all catalog PNGs and fallback mappings stay strictly inside
 //! `usb-device-icons/`, then embeds them via `include_bytes!` so packaged builds
 //! work from any working directory.
 use serde_json::Value;
@@ -112,6 +112,30 @@ fn main() {
     }
     out.push_str("];\n\n");
 
+    // Only explicit catalog links can add another view to a device's default list.
+    let by_id: BTreeMap<_, _> = entries.iter()
+        .map(|entry| (entry["id"].as_str().expect("Missing USB icon ID"), entry))
+        .collect();
+    assert_eq!(by_id.len(), entries.len(), "Duplicate USB icon ID");
+    out.push_str("pub const CATALOG_INFO: &[(&str, &str, &str, &str, &str, &str)] = &[\n");
+    for entry in entries {
+        let path = entry["file"].as_str().unwrap();
+        let name = entry["name"].as_str().expect("Missing USB icon name");
+        let category = entry["category"].as_str().expect("Missing USB icon category");
+        let base = match entry.get("variant_of") {
+            Some(id) => {
+                let parent = by_id[id.as_str().expect("Invalid variant ID")];
+                assert!(parent.get("variant_of").is_none(), "Invalid variant chain for {path}");
+                parent
+            }
+            None => entry,
+        };
+        let family = base["file"].as_str().unwrap();
+        let maker = base["manufacturer"].as_str().unwrap_or("");
+        let model = base["model"].as_str().unwrap_or("");
+        out.push_str(&format!("    ({path:?}, {name:?}, {category:?}, {maker:?}, {family:?}, {model:?}),\n"));
+    }
+    out.push_str("];\n");
     out.push_str("pub const FALLBACK_KEYS: &[(&str, &str)] = &[\n");
     for (key, rel) in &fallbacks {
         out.push_str(&format!("    ({key:?}, {rel:?}),\n"));

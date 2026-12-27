@@ -25,6 +25,8 @@ use hextk::{
 };
 use std::collections::HashSet;
 
+mod picker;
+
 const ICON_COL_WIDTH: i32 = 56;
 const ICON_SIZE: u32 = 52;
 const PAIRED_KEYBOARD_SIZE: u32 = 38;
@@ -42,12 +44,8 @@ struct Partitioned {
 /// Partition live and saved USB devices into storage drives, other devices,
 /// and whether unattached reserved keyboard+mouse inputs should be paired visually.
 fn partition_devices(list: &UsbList) -> Partitioned {
-    let mut devices: Vec<(UsbDevice, bool)> = list
-        .devices
-        .iter()
-        .cloned()
-        .map(|d| (d, true))
-        .collect();
+    let mut devices: Vec<(UsbDevice, bool)> =
+        list.devices.iter().cloned().map(|d| (d, true)).collect();
 
     for saved in &list.machine.usb_devices {
         let already_present = devices
@@ -122,7 +120,7 @@ pub fn fill(app: &App, page: &WidgetBox) -> UiResult {
             rows.push(storage_row(app, &list, &pending, device, live)?);
         }
         group_panel(page, rows)?;
-        storage_info_line(page)?;
+        storage_info_line(page, mode_labels(app, &list.machine).1)?;
     }
 
     if !partitioned.other.is_empty() || partitioned.paired_reserved_input {
@@ -134,7 +132,7 @@ pub fn fill(app: &App, page: &WidgetBox) -> UiResult {
             rows.push(other_row(app, &list, &pending, device, live, reserved)?);
         }
         if partitioned.paired_reserved_input {
-            rows.push(paired_reserved_row()?);
+            rows.push(paired_reserved_row(app, &list)?);
         }
         group_panel(page, rows)?;
     }
@@ -148,6 +146,11 @@ fn header(app: &App, page: &WidgetBox) -> UiResult {
     widgets::center(&title)?;
     widgets::grow(&line, title)?;
 
+    if layout(app) == Layout::Inline {
+        let hint = widgets::label(tr("Click a device icon to change it."), "ql-usb-info")?;
+        widgets::center(&hint)?;
+        widgets::add(&line, hint)?;
+    }
     let refresh = widgets::icon_button(
         Glyph::Restart,
         18,
@@ -185,13 +188,14 @@ fn group_panel(page: &WidgetBox, mut rows: Vec<Panel>) -> UiResult {
     widgets::add(page, group)
 }
 
-fn storage_info_line(page: &WidgetBox) -> UiResult {
+fn storage_info_line(page: &WidgetBox, guest: &str) -> UiResult {
     let line = widgets::row(8);
     let icon = icons::glyph(Glyph::Info, 16, Ink::Dim)?;
     widgets::center(&icon)?;
     widgets::add(&line, icon)?;
     let text = widgets::paragraph(
-        tr("Selecting 'Guest only' safely unmounts the drive from the host first."),
+        &tr("Selecting “{guest}” safely unmounts the drive from the host first.")
+            .replace("{guest}", guest),
         "ql-usb-info",
         96,
     )?;
@@ -201,17 +205,13 @@ fn storage_info_line(page: &WidgetBox) -> UiResult {
     widgets::add(page, line)
 }
 
-fn leading_device_icon(device: &UsbDevice) -> UiResult<OwnedWidget> {
+fn leading_device_icon(app: &App, device: &UsbDevice) -> UiResult<OwnedWidget> {
     let resolved = usb::resolve_icon(device);
-    let image = usb_icons::device_image(resolved.path, resolved.fallback_key, ICON_SIZE, ICON_SIZE)?;
-    widgets::margins(&image, [2, 0, 2, 0])?;
-    widgets::center(&image)?;
-    let holder = widgets::row(0);
-    holder.widget().set_size_request(ICON_COL_WIDTH, ICON_SIZE as i32);
-    widgets::align(&holder, WidgetLayoutAxis::Horizontal, WidgetAlignment::Center)?;
-    widgets::center(&holder)?;
-    widgets::add(&holder, image)?;
-    Ok(OwnedWidget::new(holder))
+    let button = picker::button(app, device, resolved.path, resolved.fallback_key, ICON_SIZE)?;
+    button
+        .widget()
+        .set_size_request(ICON_COL_WIDTH, ICON_SIZE as i32);
+    Ok(OwnedWidget::new(button))
 }
 
 fn storage_row(
@@ -242,57 +242,63 @@ fn storage_row(
     }
     let detail = subtitle_parts.join(" · ");
 
-    let control_row = widgets::row(6);
-    widgets::center(&control_row)?;
-
     let (switcher, _stack, shared_id) = build_storage_switcher(
         app,
-        list.machine.id,
+        &list.machine,
         &device,
         mode,
         live,
         has_host_mount,
         is_pending,
     )?;
-    widgets::add(&control_row, switcher.clone())?;
-
+    let control_row = widgets::panel(switcher.clone(), "ql-tabs")?;
+    widgets::center(&control_row)?;
     if mode == UsbStorageMode::SharedSmb {
-        let chevron = widgets::icon_button(
-            Glyph::Down,
-            14,
-            Ink::Normal,
-            tr("Sharing details"),
-            "ql-usb-chevron",
-        )?;
-        let anchor = chevron.widget().clone();
-        let app_clone = app.clone();
-        let dev_clone = device.clone();
-        let shared_path = list.machine.shared_folder.clone();
-        chevron.connect_clicked(move |_| {
-            let mut items = Vec::new();
-            let path_label = shared_path
+        if let Some(shared) = switcher.button(shared_id) {
+            let content = widgets::row(8);
+            widgets::align(
+                &content,
+                WidgetLayoutAxis::Horizontal,
+                WidgetAlignment::Center,
+            )?;
+            let title = tr("Shared (Private SMB)");
+            let label = widgets::label(title, "usb-shared")?;
+            widgets::name(&shared, title)?;
+            widgets::center(&label)?;
+            widgets::add(&content, label)?;
+            let arrow = icons::glyph(Glyph::Down, 16, Ink::Accent)?;
+            widgets::center(&arrow)?;
+            widgets::add(&content, arrow)?;
+            shared
+                .button()
+                .set_child(Some(&OwnedWidget::new(content)))?;
+            shared
+                .widget()
+                .set_tooltip_text(Some(tr("Sharing details")))?;
+            let anchor = shared.button().downgrade();
+            let owner = app.clone();
+            let path = list
+                .machine
+                .shared_folder
                 .as_ref()
-                .or_else(|| dev_clone.mount_points.first())
+                .or_else(|| device.mount_points.first())
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| tr("Private share").to_owned());
-            items.push(Item::new(Mark::Icon(Glyph::Folder), &path_label, || {}).checked(true));
-            for mp in &dev_clone.mount_points {
-                let text = mp.display().to_string();
-                if text != path_label {
-                    items.push(Item::new(Mark::Icon(Glyph::Disk), &text, || {}));
+            shared.connect_clicked(move |_| {
+                let folder = path.clone();
+                let app = owner.clone();
+                let item = Item::new(
+                    Mark::Icon(Glyph::Folder),
+                    tr("Shared folder (9p)"),
+                    move || {
+                        app.notice(tr("Shared folder (9p)"), &folder);
+                    },
+                )
+                .checked(true);
+                if let Some(anchor) = anchor.upgrade() {
+                    report(menu::open(&anchor.widget(), owner.context(), vec![item]));
                 }
-            }
-            report(menu::open(&anchor, app_clone.context(), items));
-        })?;
-        widgets::add(&control_row, chevron)?;
-    }
-
-    if let Some(shared_btn) = switcher.button(shared_id) {
-        if !has_host_mount && mode != UsbStorageMode::SharedSmb {
-            shared_btn.widget().set_sensitive(false)?;
-            shared_btn
-                .widget()
-                .set_tooltip_text(Some(tr("Mount the drive on the host to enable sharing.")))?;
+            })?;
         }
     }
 
@@ -302,14 +308,27 @@ fn storage_row(
         &device.name
     };
 
-    widgets::setting_with_leading(
-        Some(leading_device_icon(&device)?),
+    let stacked = layout(app) != Layout::Inline;
+    let row = widgets::setting_with_leading(
+        Some(leading_device_icon(app, &device)?),
         title,
         &detail,
-        Some(OwnedWidget::new(control_row)),
-        "ql-usb-row",
+        (!stacked).then(|| OwnedWidget::new(control_row.clone())),
+        if stacked { "usb-summary" } else { "ql-usb-row" },
         "ql-usb-name",
-    )
+    )?;
+    if !stacked {
+        return Ok(row);
+    }
+    let lines = widgets::column(6);
+    widgets::add(&lines, row)?;
+    widgets::align(
+        &control_row,
+        WidgetLayoutAxis::Horizontal,
+        WidgetAlignment::Start,
+    )?;
+    widgets::add(&lines, control_row)?;
+    widgets::panel(lines, "ql-usb-row")
 }
 
 fn mode_page_name(mode: UsbStorageMode) -> &'static str {
@@ -329,9 +348,62 @@ fn mode_from_page_name(name: &str) -> Option<UsbStorageMode> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Layout {
+    Inline,
+    Stacked,
+    Compact,
+}
+
+pub(crate) fn layout(app: &App) -> Layout {
+    let width = app.window().widget().allocation().width;
+    let sidebar = app
+        .sidebar_width()
+        .unwrap_or(if width < 850 { 205 } else { 280 });
+    match width - sidebar {
+        800.. => Layout::Inline,
+        640.. => Layout::Stacked,
+        _ => Layout::Compact,
+    }
+}
+
+fn mode_labels(app: &App, machine: &crate::model::Machine) -> (&'static str, &'static str) {
+    if layout(app) == Layout::Compact {
+        return (tr("Host"), tr("Guest"));
+    }
+    static UBUNTU: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ubuntu = !app.read(|s| s.remote)
+        && *UBUNTU.get_or_init(|| {
+            std::fs::read_to_string("/etc/os-release")
+                .unwrap_or_default()
+                .lines()
+                .any(|line| {
+                    line.strip_prefix("ID=")
+                        .is_some_and(|id| id.trim_matches('"') == "ubuntu")
+                })
+        });
+    let name = machine.name.to_lowercase();
+    let windows = ["windows", "win10", "win11"]
+        .iter()
+        .any(|part| name.contains(part))
+        || machine.firmware == crate::model::Firmware::WindowsSecure;
+    (
+        if ubuntu {
+            tr("Ubuntu only")
+        } else {
+            tr("Host only")
+        },
+        if windows {
+            tr("Windows only")
+        } else {
+            tr("Guest only")
+        },
+    )
+}
+
 fn build_storage_switcher(
     app: &App,
-    machine_id: uuid::Uuid,
+    machine: &crate::model::Machine,
     device: &UsbDevice,
     current: UsbStorageMode,
     live: bool,
@@ -339,11 +411,8 @@ fn build_storage_switcher(
     pending: bool,
 ) -> UiResult<(StackSwitcher, Stack, hextk::stack::StackChildId)> {
     let stack = Stack::new();
-    let shared_label = if current == UsbStorageMode::SharedSmb {
-        format!("{} ▾", tr("Shared (Private SMB)"))
-    } else {
-        tr("Shared").to_owned()
-    };
+    let machine_id = machine.id;
+    let (host, guest) = mode_labels(app, machine);
 
     let add_page = |name: &str, title: String| -> UiResult<hextk::stack::StackChildId> {
         let placeholder = widgets::row(0);
@@ -351,16 +420,38 @@ fn build_storage_switcher(
         Ok(stack.add_titled(OwnedWidget::new(placeholder), name.to_owned(), title)?)
     };
 
-    let _host_id = add_page("host", tr("Host only").to_owned())?;
-    let shared_id = add_page("shared", shared_label)?;
-    let guest_id = add_page("guest", tr("Guest only").to_owned())?;
+    let host_id = add_page("host", host.to_owned())?;
+    let shared_id = add_page("shared", tr("Shared").to_owned())?;
+    let guest_id = add_page("guest", guest.to_owned())?;
 
     // Initialize selection BEFORE attaching any callback so rebuilds never fire requests.
     stack.set_visible_child_name(mode_page_name(current))?;
 
     let switcher = StackSwitcher::new()?;
     switcher.set_stack(Some(&stack))?;
-    widgets::style(&switcher, "ql-usb-mode")?;
+    widgets::style(&switcher, "ql-sections ql-usb-mode")?;
+    switcher.refresh()?;
+    let compact = layout(app) == Layout::Compact;
+    let shared_width = match crate::i18n::current() {
+        crate::i18n::Language::En => 216,
+        crate::i18n::Language::El => 272,
+        _ => 254,
+    };
+    let shared_width = if compact {
+        widgets::style(&switcher, "usb-compact")?;
+        shared_width - 42
+    } else {
+        shared_width
+    };
+    for (id, width) in [
+        (host_id, if compact { 56 } else { 123 }),
+        (shared_id, shared_width),
+        (guest_id, if compact { 56 } else { 131 }),
+    ] {
+        if let Some(button) = switcher.button(id) {
+            button.widget().set_size_request(width, -1);
+        }
+    }
     widgets::name(&switcher, &device.name)?;
 
     if pending {
@@ -374,6 +465,8 @@ fn build_storage_switcher(
         if !has_host_mount && current != UsbStorageMode::SharedSmb {
             if let Some(btn) = switcher.button(shared_id) {
                 btn.widget().set_sensitive(false)?;
+                btn.widget()
+                    .set_tooltip_text(Some(tr("Mount the drive on the host to enable sharing.")))?;
             }
         }
     }
@@ -482,7 +575,7 @@ fn other_row(
     };
 
     widgets::setting_with_leading(
-        Some(leading_device_icon(&device)?),
+        Some(leading_device_icon(app, &device)?),
         title,
         &detail,
         control,
@@ -491,29 +584,33 @@ fn other_row(
     )
 }
 
-fn paired_reserved_row() -> UiResult<Panel> {
+fn paired_reserved_row(app: &App, list: &UsbList) -> UiResult<Panel> {
     let pair = widgets::row(0);
     pair.widget()
         .set_size_request(ICON_COL_WIDTH, ICON_SIZE as i32);
     widgets::align(&pair, WidgetLayoutAxis::Horizontal, WidgetAlignment::Center)?;
     widgets::center(&pair)?;
 
-    let kbd = usb_icons::device_image(
-        KEYBOARD_ICON,
-        "keyboard",
-        PAIRED_KEYBOARD_SIZE,
-        PAIRED_KEYBOARD_SIZE,
-    )?;
-    let mouse = usb_icons::device_image(
-        MOUSE_ICON,
-        "mouse",
-        PAIRED_MOUSE_SIZE,
-        PAIRED_MOUSE_SIZE,
-    )?;
-    widgets::center(&kbd)?;
-    widgets::center(&mouse)?;
-    widgets::add(&pair, kbd)?;
-    widgets::add(&pair, mouse)?;
+    for (kind, path, size) in [
+        ("keyboard", KEYBOARD_ICON, PAIRED_KEYBOARD_SIZE),
+        ("mouse", MOUSE_ICON, PAIRED_MOUSE_SIZE),
+    ] {
+        if let Some(device) = list.devices.iter().find(|d| {
+            d.device_kind == kind
+                && list.reserved.contains(&usb_id(d))
+                && !list
+                    .machine
+                    .usb_devices
+                    .iter()
+                    .any(|saved| usb::same_device(saved, d) || usb_id(saved) == usb_id(d))
+        }) {
+            widgets::add(&pair, picker::button(app, device, path, kind, size)?)?;
+        } else {
+            let image = usb_icons::device_image(path, kind, size, size)?;
+            widgets::center(&image)?;
+            widgets::add(&pair, image)?;
+        }
+    }
 
     let lock = icons::glyph(Glyph::Lock, 18, Ink::Dim)?;
     widgets::center(&lock)?;
@@ -566,7 +663,11 @@ mod tests {
         let changes = Rc::new(RefCell::new(Vec::new()));
         for changed in [false, true] {
             let stack = Stack::new();
-            for (name, title) in [("host", "Host only"), ("shared", "Shared"), ("guest", "Guest only")] {
+            for (name, title) in [
+                ("host", "Host only"),
+                ("shared", "Shared"),
+                ("guest", "Guest only"),
+            ] {
                 let p = widgets::row(0);
                 p.widget().show().unwrap();
                 stack
@@ -644,7 +745,12 @@ mod tests {
 
         let list = UsbList {
             machine,
-            devices: vec![drive.clone(), kbd.clone(), mouse.clone(), saved_reserved_kbd.clone()],
+            devices: vec![
+                drive.clone(),
+                kbd.clone(),
+                mouse.clone(),
+                saved_reserved_kbd.clone(),
+            ],
             reserved: vec![usb_id(&kbd), usb_id(&mouse), usb_id(&saved_reserved_kbd)],
         };
 
@@ -654,7 +760,13 @@ mod tests {
         assert!(parts.paired_reserved_input);
         // Saved reserved keyboard + missing saved controller must remain in `other`
         assert_eq!(parts.other.len(), 2);
-        assert!(parts.other.iter().any(|(d, live, res)| d.name == "Saved Keyboard" && *live && *res));
-        assert!(parts.other.iter().any(|(d, live, _)| d.name == "Xbox Wireless Controller" && !*live));
+        assert!(parts
+            .other
+            .iter()
+            .any(|(d, live, res)| d.name == "Saved Keyboard" && *live && *res));
+        assert!(parts
+            .other
+            .iter()
+            .any(|(d, live, _)| d.name == "Xbox Wireless Controller" && !*live));
     }
 }

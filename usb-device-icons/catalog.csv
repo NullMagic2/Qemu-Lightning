@@ -163,3 +163,8 @@ id,name,category,file
 162,Generic USB tablet,Mobile devices,generic/162-generic-usb-tablet.png
 163,Generic USB pen tablet,Input devices,generic/163-generic-usb-pen-tablet.png
 164,Generic USB microcontroller board,Specialty devices,generic/164-generic-usb-microcontroller.png
+165,Black molded USB flash drive,Flash drives,icons/165-black-molded-flash-drive.png
+166,Graphite 2.5-inch SATA SSD,External storage,icons/166-graphite-sata-ssd.png
+167,Indigo digital TV tuner,Cameras and video,icons/167-indigo-tv-tuner.png
+168,RGB lighting controller,Specialty devices,icons/168-rgb-lighting-controller.png
+169,Black pen tablet with red tab,Input devices,icons/169-bamboo-pen-tablet.png

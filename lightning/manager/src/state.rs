@@ -97,6 +97,12 @@ pub struct UsbList {
     pub reserved: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsbArtwork {
+    Catalog(&'static str),
+    Custom(std::sync::Arc<[u8]>),
+}
+
 #[derive(Default)]
 pub struct State {
     pub views: Vec<View>,
@@ -114,6 +120,8 @@ pub struct State {
     pub snapshots: Option<Vec<String>>,
     pub usb: Option<UsbList>,
     pub usb_pending: HashSet<String>,
+    pub usb_session_icons: std::collections::BTreeMap<String, UsbArtwork>,
+    pub usb_art_revision: u64,
 }
 
 impl State {

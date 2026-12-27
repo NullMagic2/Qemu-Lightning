@@ -231,7 +231,10 @@ fn page_key(app: &App, state: &State, tab: Tab) -> String {
             (state.remote, state.audio_open, state.advanced_audio_open,
              crate::shortcut::current(), crate::shortcut::release())
         ),
-        Tab::Usb => format!("{tab:?}{machine:?}{:?}", state.usb),
+        Tab::Usb => format!(
+            "{tab:?}{machine:?}{:?}",
+            (&state.usb, &state.usb_pending, state.usb_art_revision, pages::usb::layout(app))
+        ),
         Tab::Snapshots => format!("{tab:?}{machine:?}{:?}", state.snapshots),
         Tab::Applications => format!("{tab:?}{machine:?}{:?}{}",
             state.current().map(|view| view.owned), app.seamless().signature()),

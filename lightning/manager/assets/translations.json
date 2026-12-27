@@ -1549,5 +1549,140 @@
     "Atualizando…",
     "Ενημέρωση…",
     "Actualizando…"
+  ],
+  "Change device icon": [
+    "Alterar ícone do dispositivo",
+    "Αλλαγή εικονιδίου συσκευής",
+    "Cambiar icono del dispositivo"
+  ],
+  "Click a device icon to change it.": [
+    "Clique no ícone de um dispositivo para alterá-lo.",
+    "Κάντε κλικ στο εικονίδιο μιας συσκευής για να το αλλάξετε.",
+    "Haz clic en un icono de dispositivo para cambiarlo."
+  ],
+  "Search icons": [
+    "Buscar ícones",
+    "Αναζήτηση εικονιδίων",
+    "Buscar iconos"
+  ],
+  "Reset to default": [
+    "Restaurar padrão",
+    "Επαναφορά προεπιλογής",
+    "Restaurar predeterminado"
+  ],
+  "This session only": [
+    "Somente nesta sessão",
+    "Μόνο για αυτή τη συνεδρία",
+    "Solo en esta sesión"
+  ],
+  "No matching icons": [
+    "Nenhum ícone encontrado",
+    "Δεν βρέθηκαν εικονίδια",
+    "No se encontraron iconos"
+  ],
+  "Could not save icon": [
+    "Não foi possível salvar o ícone",
+    "Αδυναμία αποθήκευσης εικονιδίου",
+    "No se pudo guardar el icono"
+  ],
+  "Previous page": [
+    "Página anterior",
+    "Προηγούμενη σελίδα",
+    "Página anterior"
+  ],
+  "Next page": [
+    "Próxima página",
+    "Επόμενη σελίδα",
+    "Página siguiente"
+  ],
+  "Host": [
+    "Host",
+    "Οικοδεσπότης",
+    "Anfitrión"
+  ],
+  "Guest": [
+    "VM",
+    "Επισκέπτης",
+    "Invitado"
+  ],
+  "Windows only": [
+    "Só Windows",
+    "Μόνο Windows",
+    "Solo Windows"
+  ],
+  "Ubuntu only": [
+    "Só Ubuntu",
+    "Μόνο Ubuntu",
+    "Solo Ubuntu"
+  ],
+  "Selecting “{guest}” safely unmounts the drive from the host first.": [
+    "Ao selecionar “{guest}”, a unidade é desmontada com segurança do host primeiro.",
+    "Αν επιλέξετε «{guest}», ο δίσκος αποπροσαρτάται πρώτα με ασφάλεια από τον οικοδεσπότη.",
+    "Al seleccionar «{guest}», la unidad se desmonta primero del anfitrión de forma segura."
+  ],
+  "Shared folder (9p)": [
+    "Pasta compartilhada (9p)",
+    "Κοινόχρηστος φάκελος (9p)",
+    "Carpeta compartida (9p)"
+  ],
+  "Known variations": [
+    "Variações conhecidas",
+    "Γνωστές παραλλαγές",
+    "Variantes conocidas"
+  ],
+  "No other verified variations for this device.": [
+    "Não há outras variações verificadas deste dispositivo.",
+    "Δεν υπάρχουν άλλες επιβεβαιωμένες παραλλαγές.",
+    "No hay otras variantes verificadas de este dispositivo."
+  ],
+  "No verified variations. Using the generic icon.": [
+    "Sem variações verificadas. Usando o ícone genérico.",
+    "Χωρίς γνωστές παραλλαγές. Χρήση γενικού εικονιδίου.",
+    "Sin variantes verificadas. Se usa el icono genérico."
+  ],
+  "Custom icon…": [
+    "Ícone personalizado…",
+    "Προσαρμοσμένο εικονίδιο…",
+    "Icono personalizado…"
+  ],
+  "Custom icon": [
+    "Ícone personalizado",
+    "Προσαρμοσμένο εικονίδιο",
+    "Icono personalizado"
+  ],
+  "All flash drives": [
+    "Todos os pen drives",
+    "Όλες οι μνήμες USB",
+    "Todas las memorias USB"
+  ],
+  "All icons": [
+    "Todos os ícones",
+    "Όλα τα εικονίδια",
+    "Todos los iconos"
+  ],
+  "Browse icons": [
+    "Explorar ícones",
+    "Περιήγηση στα εικονίδια",
+    "Explorar iconos"
+  ],
+  "Icon images": [
+    "Imagens de ícones",
+    "Εικόνες εικονιδίων",
+    "Imágenes de iconos"
+  ],
+  "Choose a custom icon": [
+    "Escolher um ícone personalizado",
+    "Επιλογή προσαρμοσμένου εικονιδίου",
+    "Elegir un icono personalizado"
+  ],
+  "Could not open icon": [
+    "Não foi possível abrir o ícone",
+    "Αδυναμία ανοίγματος του εικονιδίου",
+    "No se pudo abrir el icono"
+  ],
+  "Choose a PNG, JPEG or WebP image up to 16 MB and 4096 × 4096 pixels.": [
+    "Escolha uma imagem PNG, JPEG ou WebP de até 16 MB e 4096 × 4096 pixels.",
+    "Επιλέξτε εικόνα PNG, JPEG ή WebP έως 16 MB και 4096 × 4096 pixel.",
+    "Elige una imagen PNG, JPEG o WebP de hasta 16 MB y 4096 × 4096 píxeles."
   ]
 }

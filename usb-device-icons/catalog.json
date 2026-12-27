@@ -3,31 +3,37 @@
     "id": "001",
     "name": "Silver loop flash drive",
     "category": "Flash drives",
-    "file": "icons/001-silver-loop-flash-drive.png"
+    "file": "icons/001-silver-loop-flash-drive.png",
+    "manufacturer": "SanDisk"
   },
   {
     "id": "002",
     "name": "Black slider flash drive",
     "category": "Flash drives",
-    "file": "icons/002-black-slider-flash-drive.png"
+    "file": "icons/002-black-slider-flash-drive.png",
+    "manufacturer": "SanDisk"
   },
   {
     "id": "003",
     "name": "Swivel dual USB drive",
     "category": "Flash drives",
-    "file": "icons/003-swivel-dual-usb-drive.png"
+    "file": "icons/003-swivel-dual-usb-drive.png",
+    "model": "Ultra Dual Drive Luxe",
+    "manufacturer": "SanDisk"
   },
   {
     "id": "004",
     "name": "Nano flash drive",
     "category": "Flash drives",
-    "file": "icons/004-nano-flash-drive.png"
+    "file": "icons/004-nano-flash-drive.png",
+    "manufacturer": "SanDisk"
   },
   {
     "id": "005",
     "name": "Blue USB-C flash drive",
     "category": "Flash drives",
-    "file": "icons/005-blue-usb-c-flash-drive.png"
+    "file": "icons/005-blue-usb-c-flash-drive.png",
+    "manufacturer": "Samsung"
   },
   {
     "id": "006",
@@ -39,7 +45,8 @@
     "id": "007",
     "name": "Blue loop flash drive",
     "category": "Flash drives",
-    "file": "icons/007-blue-loop-flash-drive.png"
+    "file": "icons/007-blue-loop-flash-drive.png",
+    "manufacturer": "Kingston"
   },
   {
     "id": "008",
@@ -51,13 +58,15 @@
     "id": "009",
     "name": "Metal loop flash drive",
     "category": "Flash drives",
-    "file": "icons/009-metal-loop-flash-drive.png"
+    "file": "icons/009-metal-loop-flash-drive.png",
+    "manufacturer": "Samsung"
   },
   {
     "id": "010",
     "name": "Red and black flash drive",
     "category": "Flash drives",
-    "file": "icons/010-red-and-black-flash-drive.png"
+    "file": "icons/010-red-and-black-flash-drive.png",
+    "manufacturer": "SanDisk"
   },
   {
     "id": "011",
@@ -69,19 +78,22 @@
     "id": "012",
     "name": "Clear purple flash drive",
     "category": "Flash drives",
-    "file": "icons/012-clear-purple-flash-drive.png"
+    "file": "icons/012-clear-purple-flash-drive.png",
+    "manufacturer": "Kingston"
   },
   {
     "id": "013",
     "name": "Silver portable SSD",
     "category": "External storage",
-    "file": "icons/013-silver-portable-ssd.png"
+    "file": "icons/013-silver-portable-ssd.png",
+    "manufacturer": "Samsung"
   },
   {
     "id": "014",
     "name": "Blue portable SSD",
     "category": "External storage",
-    "file": "icons/014-blue-portable-ssd.png"
+    "file": "icons/014-blue-portable-ssd.png",
+    "manufacturer": "Samsung"
   },
   {
     "id": "015",
@@ -147,13 +159,15 @@
     "id": "025",
     "name": "Black wireless gamepad",
     "category": "Controllers",
-    "file": "icons/025-black-wireless-gamepad.png"
+    "file": "icons/025-black-wireless-gamepad.png",
+    "manufacturer": "Microsoft"
   },
   {
     "id": "026",
     "name": "White gamepad",
     "category": "Controllers",
-    "file": "icons/026-white-gamepad.png"
+    "file": "icons/026-white-gamepad.png",
+    "manufacturer": "Sony"
   },
   {
     "id": "027",
@@ -267,7 +281,8 @@
     "id": "045",
     "name": "Audio interface",
     "category": "Audio",
-    "file": "icons/045-audio-interface.png"
+    "file": "icons/045-audio-interface.png",
+    "manufacturer": "Focusrite"
   },
   {
     "id": "046",
@@ -291,7 +306,8 @@
     "id": "049",
     "name": "HD webcam",
     "category": "Cameras and video",
-    "file": "icons/049-hd-webcam.png"
+    "file": "icons/049-hd-webcam.png",
+    "manufacturer": "Logitech"
   },
   {
     "id": "050",
@@ -357,7 +373,8 @@
     "id": "060",
     "name": "Coaxial TV tuner",
     "category": "Cameras and video",
-    "file": "icons/060-coaxial-tv-tuner.png"
+    "file": "icons/060-coaxial-tv-tuner.png",
+    "manufacturer": "AVerMedia"
   },
   {
     "id": "061",
@@ -411,7 +428,8 @@
     "id": "069",
     "name": "Pen tablet",
     "category": "Input devices",
-    "file": "icons/069-pen-tablet.png"
+    "file": "icons/069-pen-tablet.png",
+    "manufacturer": "Wacom"
   },
   {
     "id": "070",
@@ -501,7 +519,8 @@
     "id": "084",
     "name": "Security key",
     "category": "Connectivity",
-    "file": "icons/084-security-key.png"
+    "file": "icons/084-security-key.png",
+    "manufacturer": "Yubico"
   },
   {
     "id": "085",
@@ -639,7 +658,8 @@
     "id": "107",
     "name": "Black slider flash drive",
     "category": "Additional renders",
-    "file": "variants/107-black-slider-flash-drive.png"
+    "file": "variants/107-black-slider-flash-drive.png",
+    "variant_of": "002"
   },
   {
     "id": "108",
@@ -717,19 +737,22 @@
     "id": "120",
     "name": "Swivel dual USB drive",
     "category": "Additional renders",
-    "file": "variants/120-swivel-dual-usb-drive.png"
+    "file": "variants/120-swivel-dual-usb-drive.png",
+    "variant_of": "003"
   },
   {
     "id": "121",
     "name": "Blue loop drive",
     "category": "Additional renders",
-    "file": "variants/121-blue-loop-drive.png"
+    "file": "variants/121-blue-loop-drive.png",
+    "variant_of": "007"
   },
   {
     "id": "122",
     "name": "Clear purple drive",
     "category": "Additional renders",
-    "file": "variants/122-clear-purple-drive.png"
+    "file": "variants/122-clear-purple-drive.png",
+    "variant_of": "012"
   },
   {
     "id": "123",
@@ -747,13 +770,15 @@
     "id": "125",
     "name": "Slider drive, front",
     "category": "Additional renders",
-    "file": "variants/125-slider-drive-front.png"
+    "file": "variants/125-slider-drive-front.png",
+    "variant_of": "002"
   },
   {
     "id": "126",
     "name": "Blue SSD, front",
     "category": "Additional renders",
-    "file": "variants/126-blue-ssd-front.png"
+    "file": "variants/126-blue-ssd-front.png",
+    "variant_of": "014"
   },
   {
     "id": "127",
@@ -982,5 +1007,45 @@
     "name": "Generic USB microcontroller board",
     "category": "Specialty devices",
     "file": "generic/164-generic-usb-microcontroller.png"
+  },
+  {
+    "id": "165",
+    "name": "Black molded USB flash drive",
+    "category": "Flash drives",
+    "file": "icons/165-black-molded-flash-drive.png",
+    "model": "3.2Gen1",
+    "manufacturer": "SanDisk"
+  },
+  {
+    "id": "166",
+    "name": "Graphite 2.5-inch SATA SSD",
+    "category": "External storage",
+    "file": "icons/166-graphite-sata-ssd.png",
+    "model": "SSD 850 EVO",
+    "manufacturer": "Samsung"
+  },
+  {
+    "id": "167",
+    "name": "Indigo digital TV tuner",
+    "category": "Cameras and video",
+    "file": "icons/167-indigo-tv-tuner.png",
+    "model": "A865R",
+    "manufacturer": "AVerMedia"
+  },
+  {
+    "id": "168",
+    "name": "RGB lighting controller",
+    "category": "Specialty devices",
+    "file": "icons/168-rgb-lighting-controller.png",
+    "model": "Mystic Light",
+    "manufacturer": "MSI"
+  },
+  {
+    "id": "169",
+    "name": "Black pen tablet with red tab",
+    "category": "Input devices",
+    "file": "icons/169-bamboo-pen-tablet.png",
+    "model": "Bamboo CTL-460",
+    "manufacturer": "Wacom"
   }
 ]

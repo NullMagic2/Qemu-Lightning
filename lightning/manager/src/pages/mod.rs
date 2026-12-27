@@ -9,7 +9,7 @@ pub mod controls;
 mod settings;
 mod snapshots;
 pub mod tabs;
-mod usb;
+pub(crate) mod usb;
 
 use crate::{
     app::App,
