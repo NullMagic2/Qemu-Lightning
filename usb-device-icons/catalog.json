@@ -1,0 +1,986 @@
+[
+  {
+    "id": "001",
+    "name": "Silver loop flash drive",
+    "category": "Flash drives",
+    "file": "icons/001-silver-loop-flash-drive.png"
+  },
+  {
+    "id": "002",
+    "name": "Black slider flash drive",
+    "category": "Flash drives",
+    "file": "icons/002-black-slider-flash-drive.png"
+  },
+  {
+    "id": "003",
+    "name": "Swivel dual USB drive",
+    "category": "Flash drives",
+    "file": "icons/003-swivel-dual-usb-drive.png"
+  },
+  {
+    "id": "004",
+    "name": "Nano flash drive",
+    "category": "Flash drives",
+    "file": "icons/004-nano-flash-drive.png"
+  },
+  {
+    "id": "005",
+    "name": "Blue USB-C flash drive",
+    "category": "Flash drives",
+    "file": "icons/005-blue-usb-c-flash-drive.png"
+  },
+  {
+    "id": "006",
+    "name": "Rugged flash drive",
+    "category": "Flash drives",
+    "file": "icons/006-rugged-flash-drive.png"
+  },
+  {
+    "id": "007",
+    "name": "Blue loop flash drive",
+    "category": "Flash drives",
+    "file": "icons/007-blue-loop-flash-drive.png"
+  },
+  {
+    "id": "008",
+    "name": "Keypad flash drive",
+    "category": "Flash drives",
+    "file": "icons/008-keypad-flash-drive.png"
+  },
+  {
+    "id": "009",
+    "name": "Metal loop flash drive",
+    "category": "Flash drives",
+    "file": "icons/009-metal-loop-flash-drive.png"
+  },
+  {
+    "id": "010",
+    "name": "Red and black flash drive",
+    "category": "Flash drives",
+    "file": "icons/010-red-and-black-flash-drive.png"
+  },
+  {
+    "id": "011",
+    "name": "Brushed metal flash drive",
+    "category": "Flash drives",
+    "file": "icons/011-brushed-metal-flash-drive.png"
+  },
+  {
+    "id": "012",
+    "name": "Clear purple flash drive",
+    "category": "Flash drives",
+    "file": "icons/012-clear-purple-flash-drive.png"
+  },
+  {
+    "id": "013",
+    "name": "Silver portable SSD",
+    "category": "External storage",
+    "file": "icons/013-silver-portable-ssd.png"
+  },
+  {
+    "id": "014",
+    "name": "Blue portable SSD",
+    "category": "External storage",
+    "file": "icons/014-blue-portable-ssd.png"
+  },
+  {
+    "id": "015",
+    "name": "Rugged portable SSD",
+    "category": "External storage",
+    "file": "icons/015-rugged-portable-ssd.png"
+  },
+  {
+    "id": "016",
+    "name": "NVMe enclosure",
+    "category": "External storage",
+    "file": "icons/016-nvme-enclosure.png"
+  },
+  {
+    "id": "017",
+    "name": "Black portable HDD",
+    "category": "External storage",
+    "file": "icons/017-black-portable-hdd.png"
+  },
+  {
+    "id": "018",
+    "name": "Rugged portable HDD",
+    "category": "External storage",
+    "file": "icons/018-rugged-portable-hdd.png"
+  },
+  {
+    "id": "019",
+    "name": "Desktop HDD",
+    "category": "External storage",
+    "file": "icons/019-desktop-hdd.png"
+  },
+  {
+    "id": "020",
+    "name": "Red portable HDD",
+    "category": "External storage",
+    "file": "icons/020-red-portable-hdd.png"
+  },
+  {
+    "id": "021",
+    "name": "Optical disc drive",
+    "category": "External storage",
+    "file": "icons/021-optical-disc-drive.png"
+  },
+  {
+    "id": "022",
+    "name": "Hard drive dock",
+    "category": "External storage",
+    "file": "icons/022-hard-drive-dock.png"
+  },
+  {
+    "id": "023",
+    "name": "Ridged desktop HDD",
+    "category": "External storage",
+    "file": "icons/023-ridged-desktop-hdd.png"
+  },
+  {
+    "id": "024",
+    "name": "Floppy drive",
+    "category": "External storage",
+    "file": "icons/024-floppy-drive.png"
+  },
+  {
+    "id": "025",
+    "name": "Black wireless gamepad",
+    "category": "Controllers",
+    "file": "icons/025-black-wireless-gamepad.png"
+  },
+  {
+    "id": "026",
+    "name": "White gamepad",
+    "category": "Controllers",
+    "file": "icons/026-white-gamepad.png"
+  },
+  {
+    "id": "027",
+    "name": "Retro oval gamepad",
+    "category": "Controllers",
+    "file": "icons/027-retro-oval-gamepad.png"
+  },
+  {
+    "id": "028",
+    "name": "Retro classic gamepad",
+    "category": "Controllers",
+    "file": "icons/028-retro-classic-gamepad.png"
+  },
+  {
+    "id": "029",
+    "name": "Flight stick",
+    "category": "Controllers",
+    "file": "icons/029-flight-stick.png"
+  },
+  {
+    "id": "030",
+    "name": "Arcade stick",
+    "category": "Controllers",
+    "file": "icons/030-arcade-stick.png"
+  },
+  {
+    "id": "031",
+    "name": "Racing wheel",
+    "category": "Controllers",
+    "file": "icons/031-racing-wheel.png"
+  },
+  {
+    "id": "032",
+    "name": "Throttle quadrant",
+    "category": "Controllers",
+    "file": "icons/032-throttle-quadrant.png"
+  },
+  {
+    "id": "033",
+    "name": "Black offset gamepad",
+    "category": "Controllers",
+    "file": "icons/033-black-offset-gamepad.png"
+  },
+  {
+    "id": "034",
+    "name": "Macro pad",
+    "category": "Controllers",
+    "file": "icons/034-macro-pad.png"
+  },
+  {
+    "id": "035",
+    "name": "Gaming keypad",
+    "category": "Controllers",
+    "file": "icons/035-gaming-keypad.png"
+  },
+  {
+    "id": "036",
+    "name": "Blue gamepad",
+    "category": "Controllers",
+    "file": "icons/036-blue-gamepad.png"
+  },
+  {
+    "id": "037",
+    "name": "Podcast microphone",
+    "category": "Audio",
+    "file": "icons/037-podcast-microphone.png"
+  },
+  {
+    "id": "038",
+    "name": "Studio microphone",
+    "category": "Audio",
+    "file": "icons/038-studio-microphone.png"
+  },
+  {
+    "id": "039",
+    "name": "Spherical microphone",
+    "category": "Audio",
+    "file": "icons/039-spherical-microphone.png"
+  },
+  {
+    "id": "040",
+    "name": "Pink desktop microphone",
+    "category": "Audio",
+    "file": "icons/040-pink-desktop-microphone.png"
+  },
+  {
+    "id": "041",
+    "name": "Gaming headset",
+    "category": "Audio",
+    "file": "icons/041-gaming-headset.png"
+  },
+  {
+    "id": "042",
+    "name": "Stereo headset",
+    "category": "Audio",
+    "file": "icons/042-stereo-headset.png"
+  },
+  {
+    "id": "043",
+    "name": "Mono headset",
+    "category": "Audio",
+    "file": "icons/043-mono-headset.png"
+  },
+  {
+    "id": "044",
+    "name": "Speakerphone",
+    "category": "Audio",
+    "file": "icons/044-speakerphone.png"
+  },
+  {
+    "id": "045",
+    "name": "Audio interface",
+    "category": "Audio",
+    "file": "icons/045-audio-interface.png"
+  },
+  {
+    "id": "046",
+    "name": "USB sound card",
+    "category": "Audio",
+    "file": "icons/046-usb-sound-card.png"
+  },
+  {
+    "id": "047",
+    "name": "Headphone DAC",
+    "category": "Audio",
+    "file": "icons/047-headphone-dac.png"
+  },
+  {
+    "id": "048",
+    "name": "Audio mixer",
+    "category": "Audio",
+    "file": "icons/048-audio-mixer.png"
+  },
+  {
+    "id": "049",
+    "name": "HD webcam",
+    "category": "Cameras and video",
+    "file": "icons/049-hd-webcam.png"
+  },
+  {
+    "id": "050",
+    "name": "Desktop webcam",
+    "category": "Cameras and video",
+    "file": "icons/050-desktop-webcam.png"
+  },
+  {
+    "id": "051",
+    "name": "Ring light webcam",
+    "category": "Cameras and video",
+    "file": "icons/051-ring-light-webcam.png"
+  },
+  {
+    "id": "052",
+    "name": "Conference camera",
+    "category": "Cameras and video",
+    "file": "icons/052-conference-camera.png"
+  },
+  {
+    "id": "053",
+    "name": "Mirrorless camera",
+    "category": "Cameras and video",
+    "file": "icons/053-mirrorless-camera.png"
+  },
+  {
+    "id": "054",
+    "name": "Action camera",
+    "category": "Cameras and video",
+    "file": "icons/054-action-camera.png"
+  },
+  {
+    "id": "055",
+    "name": "Camcorder",
+    "category": "Cameras and video",
+    "file": "icons/055-camcorder.png"
+  },
+  {
+    "id": "056",
+    "name": "Digital microscope",
+    "category": "Cameras and video",
+    "file": "icons/056-digital-microscope.png"
+  },
+  {
+    "id": "057",
+    "name": "Video capture box",
+    "category": "Cameras and video",
+    "file": "icons/057-video-capture-box.png"
+  },
+  {
+    "id": "058",
+    "name": "HDMI capture stick",
+    "category": "Cameras and video",
+    "file": "icons/058-hdmi-capture-stick.png"
+  },
+  {
+    "id": "059",
+    "name": "TV tuner stick",
+    "category": "Cameras and video",
+    "file": "icons/059-tv-tuner-stick.png"
+  },
+  {
+    "id": "060",
+    "name": "Coaxial TV tuner",
+    "category": "Cameras and video",
+    "file": "icons/060-coaxial-tv-tuner.png"
+  },
+  {
+    "id": "061",
+    "name": "Optical mouse",
+    "category": "Input devices",
+    "file": "icons/061-optical-mouse.png"
+  },
+  {
+    "id": "062",
+    "name": "Vertical mouse",
+    "category": "Input devices",
+    "file": "icons/062-vertical-mouse.png"
+  },
+  {
+    "id": "063",
+    "name": "Gaming mouse",
+    "category": "Input devices",
+    "file": "icons/063-gaming-mouse.png"
+  },
+  {
+    "id": "064",
+    "name": "Trackball",
+    "category": "Input devices",
+    "file": "icons/064-trackball.png"
+  },
+  {
+    "id": "065",
+    "name": "Slim keyboard",
+    "category": "Input devices",
+    "file": "icons/065-slim-keyboard.png"
+  },
+  {
+    "id": "066",
+    "name": "Mechanical keyboard",
+    "category": "Input devices",
+    "file": "icons/066-mechanical-keyboard.png"
+  },
+  {
+    "id": "067",
+    "name": "Numeric keypad",
+    "category": "Input devices",
+    "file": "icons/067-numeric-keypad.png"
+  },
+  {
+    "id": "068",
+    "name": "Touchpad",
+    "category": "Input devices",
+    "file": "icons/068-touchpad.png"
+  },
+  {
+    "id": "069",
+    "name": "Pen tablet",
+    "category": "Input devices",
+    "file": "icons/069-pen-tablet.png"
+  },
+  {
+    "id": "070",
+    "name": "Pen display",
+    "category": "Input devices",
+    "file": "icons/070-pen-display.png"
+  },
+  {
+    "id": "071",
+    "name": "Presentation remote",
+    "category": "Input devices",
+    "file": "icons/071-presentation-remote.png"
+  },
+  {
+    "id": "072",
+    "name": "3D mouse",
+    "category": "Input devices",
+    "file": "icons/072-3d-mouse.png"
+  },
+  {
+    "id": "073",
+    "name": "Wi-Fi adapter",
+    "category": "Connectivity",
+    "file": "icons/073-wi-fi-adapter.png"
+  },
+  {
+    "id": "074",
+    "name": "Bluetooth adapter",
+    "category": "Connectivity",
+    "file": "icons/074-bluetooth-adapter.png"
+  },
+  {
+    "id": "075",
+    "name": "Ethernet adapter",
+    "category": "Connectivity",
+    "file": "icons/075-ethernet-adapter.png"
+  },
+  {
+    "id": "076",
+    "name": "Mobile modem",
+    "category": "Connectivity",
+    "file": "icons/076-mobile-modem.png"
+  },
+  {
+    "id": "077",
+    "name": "Compact USB hub",
+    "category": "Connectivity",
+    "file": "icons/077-compact-usb-hub.png"
+  },
+  {
+    "id": "078",
+    "name": "Multiport adapter",
+    "category": "Connectivity",
+    "file": "icons/078-multiport-adapter.png"
+  },
+  {
+    "id": "079",
+    "name": "Switched USB hub",
+    "category": "Connectivity",
+    "file": "icons/079-switched-usb-hub.png"
+  },
+  {
+    "id": "080",
+    "name": "Docking station",
+    "category": "Connectivity",
+    "file": "icons/080-docking-station.png"
+  },
+  {
+    "id": "081",
+    "name": "SD card reader",
+    "category": "Connectivity",
+    "file": "icons/081-sd-card-reader.png"
+  },
+  {
+    "id": "082",
+    "name": "MicroSD reader",
+    "category": "Connectivity",
+    "file": "icons/082-microsd-reader.png"
+  },
+  {
+    "id": "083",
+    "name": "Smart card reader",
+    "category": "Connectivity",
+    "file": "icons/083-smart-card-reader.png"
+  },
+  {
+    "id": "084",
+    "name": "Security key",
+    "category": "Connectivity",
+    "file": "icons/084-security-key.png"
+  },
+  {
+    "id": "085",
+    "name": "Laser printer",
+    "category": "Printers and scanners",
+    "file": "icons/085-laser-printer.png"
+  },
+  {
+    "id": "086",
+    "name": "Inkjet printer",
+    "category": "Printers and scanners",
+    "file": "icons/086-inkjet-printer.png"
+  },
+  {
+    "id": "087",
+    "name": "Receipt printer",
+    "category": "Printers and scanners",
+    "file": "icons/087-receipt-printer.png"
+  },
+  {
+    "id": "088",
+    "name": "Label printer",
+    "category": "Printers and scanners",
+    "file": "icons/088-label-printer.png"
+  },
+  {
+    "id": "089",
+    "name": "Flatbed scanner",
+    "category": "Printers and scanners",
+    "file": "icons/089-flatbed-scanner.png"
+  },
+  {
+    "id": "090",
+    "name": "Portable scanner",
+    "category": "Printers and scanners",
+    "file": "icons/090-portable-scanner.png"
+  },
+  {
+    "id": "091",
+    "name": "Handheld barcode scanner",
+    "category": "Printers and scanners",
+    "file": "icons/091-handheld-barcode-scanner.png"
+  },
+  {
+    "id": "092",
+    "name": "Desktop barcode scanner",
+    "category": "Printers and scanners",
+    "file": "icons/092-desktop-barcode-scanner.png"
+  },
+  {
+    "id": "093",
+    "name": "Smartphone",
+    "category": "Mobile devices",
+    "file": "icons/093-smartphone.png"
+  },
+  {
+    "id": "094",
+    "name": "Tablet",
+    "category": "Mobile devices",
+    "file": "icons/094-tablet.png"
+  },
+  {
+    "id": "095",
+    "name": "E-reader",
+    "category": "Mobile devices",
+    "file": "icons/095-e-reader.png"
+  },
+  {
+    "id": "096",
+    "name": "GPS receiver",
+    "category": "Mobile devices",
+    "file": "icons/096-gps-receiver.png"
+  },
+  {
+    "id": "097",
+    "name": "USB desk fan",
+    "category": "Specialty devices",
+    "file": "icons/097-usb-desk-fan.png"
+  },
+  {
+    "id": "098",
+    "name": "Fingerprint reader",
+    "category": "Specialty devices",
+    "file": "icons/098-fingerprint-reader.png"
+  },
+  {
+    "id": "099",
+    "name": "Microcontroller board",
+    "category": "Specialty devices",
+    "file": "icons/099-microcontroller-board.png"
+  },
+  {
+    "id": "100",
+    "name": "Serial adapter",
+    "category": "Specialty devices",
+    "file": "icons/100-serial-adapter.png"
+  },
+  {
+    "id": "101",
+    "name": "MIDI keyboard",
+    "category": "Music controllers",
+    "file": "music/101-midi-keyboard.png"
+  },
+  {
+    "id": "102",
+    "name": "RGB pad controller",
+    "category": "Music controllers",
+    "file": "music/102-rgb-pad-controller.png"
+  },
+  {
+    "id": "103",
+    "name": "DJ controller",
+    "category": "Music controllers",
+    "file": "music/103-dj-controller.png"
+  },
+  {
+    "id": "104",
+    "name": "Electronic drum pad",
+    "category": "Music controllers",
+    "file": "music/104-electronic-drum-pad.png"
+  },
+  {
+    "id": "105",
+    "name": "Compact audio interface",
+    "category": "Additional renders",
+    "file": "variants/105-compact-audio-interface.png"
+  },
+  {
+    "id": "106",
+    "name": "Flight stick with silver base",
+    "category": "Additional renders",
+    "file": "variants/106-flight-stick-with-silver-base.png"
+  },
+  {
+    "id": "107",
+    "name": "Black slider flash drive",
+    "category": "Additional renders",
+    "file": "variants/107-black-slider-flash-drive.png"
+  },
+  {
+    "id": "108",
+    "name": "Textured portable HDD",
+    "category": "Additional renders",
+    "file": "variants/108-textured-portable-hdd.png"
+  },
+  {
+    "id": "109",
+    "name": "Compact black HDD",
+    "category": "Additional renders",
+    "file": "variants/109-compact-black-hdd.png"
+  },
+  {
+    "id": "110",
+    "name": "White portable HDD",
+    "category": "Additional renders",
+    "file": "variants/110-white-portable-hdd.png"
+  },
+  {
+    "id": "111",
+    "name": "Ribbed portable HDD",
+    "category": "Additional renders",
+    "file": "variants/111-ribbed-portable-hdd.png"
+  },
+  {
+    "id": "112",
+    "name": "Ribbed portable SSD",
+    "category": "Additional renders",
+    "file": "variants/112-ribbed-portable-ssd.png"
+  },
+  {
+    "id": "113",
+    "name": "Rounded desktop HDD",
+    "category": "Additional renders",
+    "file": "variants/113-rounded-desktop-hdd.png"
+  },
+  {
+    "id": "114",
+    "name": "Slim optical drive",
+    "category": "Additional renders",
+    "file": "variants/114-slim-optical-drive.png"
+  },
+  {
+    "id": "115",
+    "name": "Open drive dock",
+    "category": "Additional renders",
+    "file": "variants/115-open-drive-dock.png"
+  },
+  {
+    "id": "116",
+    "name": "Finned SSD enclosure",
+    "category": "Additional renders",
+    "file": "variants/116-finned-ssd-enclosure.png"
+  },
+  {
+    "id": "117",
+    "name": "Metal loop drive",
+    "category": "Additional renders",
+    "file": "variants/117-metal-loop-drive.png"
+  },
+  {
+    "id": "118",
+    "name": "Compact flash drive",
+    "category": "Additional renders",
+    "file": "variants/118-compact-flash-drive.png"
+  },
+  {
+    "id": "119",
+    "name": "Silver flash drive",
+    "category": "Additional renders",
+    "file": "variants/119-silver-flash-drive.png"
+  },
+  {
+    "id": "120",
+    "name": "Swivel dual USB drive",
+    "category": "Additional renders",
+    "file": "variants/120-swivel-dual-usb-drive.png"
+  },
+  {
+    "id": "121",
+    "name": "Blue loop drive",
+    "category": "Additional renders",
+    "file": "variants/121-blue-loop-drive.png"
+  },
+  {
+    "id": "122",
+    "name": "Clear purple drive",
+    "category": "Additional renders",
+    "file": "variants/122-clear-purple-drive.png"
+  },
+  {
+    "id": "123",
+    "name": "Blue keypad drive",
+    "category": "Additional renders",
+    "file": "variants/123-blue-keypad-drive.png"
+  },
+  {
+    "id": "124",
+    "name": "Cylindrical rugged drive",
+    "category": "Additional renders",
+    "file": "variants/124-cylindrical-rugged-drive.png"
+  },
+  {
+    "id": "125",
+    "name": "Slider drive, front",
+    "category": "Additional renders",
+    "file": "variants/125-slider-drive-front.png"
+  },
+  {
+    "id": "126",
+    "name": "Blue SSD, front",
+    "category": "Additional renders",
+    "file": "variants/126-blue-ssd-front.png"
+  },
+  {
+    "id": "127",
+    "name": "Portable SSD, front",
+    "category": "Additional renders",
+    "file": "variants/127-portable-ssd-front.png"
+  },
+  {
+    "id": "128",
+    "name": "Orange drive, front",
+    "category": "Additional renders",
+    "file": "variants/128-orange-drive-front.png"
+  },
+  {
+    "id": "129",
+    "name": "MIDI keyboard, angled",
+    "category": "Additional renders",
+    "file": "variants/129-midi-keyboard-angled.png"
+  },
+  {
+    "id": "130",
+    "name": "RGB pads, angled",
+    "category": "Additional renders",
+    "file": "variants/130-rgb-pads-angled.png"
+  },
+  {
+    "id": "131",
+    "name": "DJ controller, angled",
+    "category": "Additional renders",
+    "file": "variants/131-dj-controller-angled.png"
+  },
+  {
+    "id": "132",
+    "name": "Drum pad, angled",
+    "category": "Additional renders",
+    "file": "variants/132-drum-pad-angled.png"
+  },
+  {
+    "id": "133",
+    "name": "Generic USB printer",
+    "category": "Printers and scanners",
+    "file": "generic/133-generic-usb-printer.png"
+  },
+  {
+    "id": "134",
+    "name": "Generic USB webcam",
+    "category": "Cameras and video",
+    "file": "generic/134-generic-usb-webcam.png"
+  },
+  {
+    "id": "135",
+    "name": "Generic USB game controller",
+    "category": "Controllers",
+    "file": "generic/135-generic-usb-controller.png"
+  },
+  {
+    "id": "136",
+    "name": "Generic USB flash drive",
+    "category": "Flash drives",
+    "file": "generic/136-generic-usb-flash-drive.png"
+  },
+  {
+    "id": "137",
+    "name": "Generic USB SSD",
+    "category": "External storage",
+    "file": "generic/137-generic-usb-ssd.png"
+  },
+  {
+    "id": "138",
+    "name": "Generic USB hard drive",
+    "category": "External storage",
+    "file": "generic/138-generic-usb-hdd.png"
+  },
+  {
+    "id": "139",
+    "name": "Generic USB optical drive",
+    "category": "External storage",
+    "file": "generic/139-generic-usb-optical-drive.png"
+  },
+  {
+    "id": "140",
+    "name": "Generic USB card reader",
+    "category": "Connectivity",
+    "file": "generic/140-generic-usb-card-reader.png"
+  },
+  {
+    "id": "141",
+    "name": "Generic USB keyboard",
+    "category": "Input devices",
+    "file": "generic/141-generic-usb-keyboard.png"
+  },
+  {
+    "id": "142",
+    "name": "Generic USB mouse",
+    "category": "Input devices",
+    "file": "generic/142-generic-usb-mouse.png"
+  },
+  {
+    "id": "143",
+    "name": "Generic USB microphone",
+    "category": "Audio",
+    "file": "generic/143-generic-usb-microphone.png"
+  },
+  {
+    "id": "144",
+    "name": "Generic USB headset",
+    "category": "Audio",
+    "file": "generic/144-generic-usb-headset.png"
+  },
+  {
+    "id": "145",
+    "name": "Generic USB speaker",
+    "category": "Audio",
+    "file": "generic/145-generic-usb-speaker.png"
+  },
+  {
+    "id": "146",
+    "name": "Generic USB audio interface",
+    "category": "Audio",
+    "file": "generic/146-generic-usb-audio-interface.png"
+  },
+  {
+    "id": "147",
+    "name": "Generic USB MIDI keyboard",
+    "category": "Music controllers",
+    "file": "generic/147-generic-usb-midi-keyboard.png"
+  },
+  {
+    "id": "148",
+    "name": "Generic USB joystick",
+    "category": "Controllers",
+    "file": "generic/148-generic-usb-joystick.png"
+  },
+  {
+    "id": "149",
+    "name": "Generic USB hub",
+    "category": "Connectivity",
+    "file": "generic/149-generic-usb-hub.png"
+  },
+  {
+    "id": "150",
+    "name": "Generic USB Wi-Fi adapter",
+    "category": "Connectivity",
+    "file": "generic/150-generic-usb-wifi-adapter.png"
+  },
+  {
+    "id": "151",
+    "name": "Generic USB Bluetooth adapter",
+    "category": "Connectivity",
+    "file": "generic/151-generic-usb-bluetooth-adapter.png"
+  },
+  {
+    "id": "152",
+    "name": "Generic USB Ethernet adapter",
+    "category": "Connectivity",
+    "file": "generic/152-generic-usb-ethernet-adapter.png"
+  },
+  {
+    "id": "153",
+    "name": "Generic USB serial adapter",
+    "category": "Specialty devices",
+    "file": "generic/153-generic-usb-serial-adapter.png"
+  },
+  {
+    "id": "154",
+    "name": "Generic USB security key",
+    "category": "Connectivity",
+    "file": "generic/154-generic-usb-security-key.png"
+  },
+  {
+    "id": "155",
+    "name": "Generic USB docking station",
+    "category": "Connectivity",
+    "file": "generic/155-generic-usb-dock.png"
+  },
+  {
+    "id": "156",
+    "name": "Unknown USB device",
+    "category": "Unknown device",
+    "file": "generic/156-generic-usb-unknown.png"
+  },
+  {
+    "id": "157",
+    "name": "Generic USB scanner",
+    "category": "Printers and scanners",
+    "file": "generic/157-generic-usb-scanner.png"
+  },
+  {
+    "id": "158",
+    "name": "Generic USB barcode scanner",
+    "category": "Printers and scanners",
+    "file": "generic/158-generic-usb-barcode-scanner.png"
+  },
+  {
+    "id": "159",
+    "name": "Generic USB digital camera",
+    "category": "Cameras and video",
+    "file": "generic/159-generic-usb-camera.png"
+  },
+  {
+    "id": "160",
+    "name": "Generic USB video capture adapter",
+    "category": "Cameras and video",
+    "file": "generic/160-generic-usb-video-capture.png"
+  },
+  {
+    "id": "161",
+    "name": "Generic USB smartphone",
+    "category": "Mobile devices",
+    "file": "generic/161-generic-usb-smartphone.png"
+  },
+  {
+    "id": "162",
+    "name": "Generic USB tablet",
+    "category": "Mobile devices",
+    "file": "generic/162-generic-usb-tablet.png"
+  },
+  {
+    "id": "163",
+    "name": "Generic USB pen tablet",
+    "category": "Input devices",
+    "file": "generic/163-generic-usb-pen-tablet.png"
+  },
+  {
+    "id": "164",
+    "name": "Generic USB microcontroller board",
+    "category": "Specialty devices",
+    "file": "generic/164-generic-usb-microcontroller.png"
+  }
+]

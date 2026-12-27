@@ -1,0 +1,165 @@
+id,name,category,file
+001,"Silver loop flash drive",Flash drives,icons/001-silver-loop-flash-drive.png
+002,"Black slider flash drive",Flash drives,icons/002-black-slider-flash-drive.png
+003,"Swivel dual USB drive",Flash drives,icons/003-swivel-dual-usb-drive.png
+004,"Nano flash drive",Flash drives,icons/004-nano-flash-drive.png
+005,"Blue USB-C flash drive",Flash drives,icons/005-blue-usb-c-flash-drive.png
+006,"Rugged flash drive",Flash drives,icons/006-rugged-flash-drive.png
+007,"Blue loop flash drive",Flash drives,icons/007-blue-loop-flash-drive.png
+008,"Keypad flash drive",Flash drives,icons/008-keypad-flash-drive.png
+009,"Metal loop flash drive",Flash drives,icons/009-metal-loop-flash-drive.png
+010,"Red and black flash drive",Flash drives,icons/010-red-and-black-flash-drive.png
+011,"Brushed metal flash drive",Flash drives,icons/011-brushed-metal-flash-drive.png
+012,"Clear purple flash drive",Flash drives,icons/012-clear-purple-flash-drive.png
+013,"Silver portable SSD",External storage,icons/013-silver-portable-ssd.png
+014,"Blue portable SSD",External storage,icons/014-blue-portable-ssd.png
+015,"Rugged portable SSD",External storage,icons/015-rugged-portable-ssd.png
+016,"NVMe enclosure",External storage,icons/016-nvme-enclosure.png
+017,"Black portable HDD",External storage,icons/017-black-portable-hdd.png
+018,"Rugged portable HDD",External storage,icons/018-rugged-portable-hdd.png
+019,"Desktop HDD",External storage,icons/019-desktop-hdd.png
+020,"Red portable HDD",External storage,icons/020-red-portable-hdd.png
+021,"Optical disc drive",External storage,icons/021-optical-disc-drive.png
+022,"Hard drive dock",External storage,icons/022-hard-drive-dock.png
+023,"Ridged desktop HDD",External storage,icons/023-ridged-desktop-hdd.png
+024,"Floppy drive",External storage,icons/024-floppy-drive.png
+025,"Black wireless gamepad",Controllers,icons/025-black-wireless-gamepad.png
+026,"White gamepad",Controllers,icons/026-white-gamepad.png
+027,"Retro oval gamepad",Controllers,icons/027-retro-oval-gamepad.png
+028,"Retro classic gamepad",Controllers,icons/028-retro-classic-gamepad.png
+029,"Flight stick",Controllers,icons/029-flight-stick.png
+030,"Arcade stick",Controllers,icons/030-arcade-stick.png
+031,"Racing wheel",Controllers,icons/031-racing-wheel.png
+032,"Throttle quadrant",Controllers,icons/032-throttle-quadrant.png
+033,"Black offset gamepad",Controllers,icons/033-black-offset-gamepad.png
+034,"Macro pad",Controllers,icons/034-macro-pad.png
+035,"Gaming keypad",Controllers,icons/035-gaming-keypad.png
+036,"Blue gamepad",Controllers,icons/036-blue-gamepad.png
+037,"Podcast microphone",Audio,icons/037-podcast-microphone.png
+038,"Studio microphone",Audio,icons/038-studio-microphone.png
+039,"Spherical microphone",Audio,icons/039-spherical-microphone.png
+040,"Pink desktop microphone",Audio,icons/040-pink-desktop-microphone.png
+041,"Gaming headset",Audio,icons/041-gaming-headset.png
+042,"Stereo headset",Audio,icons/042-stereo-headset.png
+043,"Mono headset",Audio,icons/043-mono-headset.png
+044,"Speakerphone",Audio,icons/044-speakerphone.png
+045,"Audio interface",Audio,icons/045-audio-interface.png
+046,"USB sound card",Audio,icons/046-usb-sound-card.png
+047,"Headphone DAC",Audio,icons/047-headphone-dac.png
+048,"Audio mixer",Audio,icons/048-audio-mixer.png
+049,"HD webcam",Cameras and video,icons/049-hd-webcam.png
+050,"Desktop webcam",Cameras and video,icons/050-desktop-webcam.png
+051,"Ring light webcam",Cameras and video,icons/051-ring-light-webcam.png
+052,"Conference camera",Cameras and video,icons/052-conference-camera.png
+053,"Mirrorless camera",Cameras and video,icons/053-mirrorless-camera.png
+054,"Action camera",Cameras and video,icons/054-action-camera.png
+055,"Camcorder",Cameras and video,icons/055-camcorder.png
+056,"Digital microscope",Cameras and video,icons/056-digital-microscope.png
+057,"Video capture box",Cameras and video,icons/057-video-capture-box.png
+058,"HDMI capture stick",Cameras and video,icons/058-hdmi-capture-stick.png
+059,"TV tuner stick",Cameras and video,icons/059-tv-tuner-stick.png
+060,"Coaxial TV tuner",Cameras and video,icons/060-coaxial-tv-tuner.png
+061,"Optical mouse",Input devices,icons/061-optical-mouse.png
+062,"Vertical mouse",Input devices,icons/062-vertical-mouse.png
+063,"Gaming mouse",Input devices,icons/063-gaming-mouse.png
+064,"Trackball",Input devices,icons/064-trackball.png
+065,"Slim keyboard",Input devices,icons/065-slim-keyboard.png
+066,"Mechanical keyboard",Input devices,icons/066-mechanical-keyboard.png
+067,"Numeric keypad",Input devices,icons/067-numeric-keypad.png
+068,"Touchpad",Input devices,icons/068-touchpad.png
+069,"Pen tablet",Input devices,icons/069-pen-tablet.png
+070,"Pen display",Input devices,icons/070-pen-display.png
+071,"Presentation remote",Input devices,icons/071-presentation-remote.png
+072,"3D mouse",Input devices,icons/072-3d-mouse.png
+073,"Wi-Fi adapter",Connectivity,icons/073-wi-fi-adapter.png
+074,"Bluetooth adapter",Connectivity,icons/074-bluetooth-adapter.png
+075,"Ethernet adapter",Connectivity,icons/075-ethernet-adapter.png
+076,"Mobile modem",Connectivity,icons/076-mobile-modem.png
+077,"Compact USB hub",Connectivity,icons/077-compact-usb-hub.png
+078,"Multiport adapter",Connectivity,icons/078-multiport-adapter.png
+079,"Switched USB hub",Connectivity,icons/079-switched-usb-hub.png
+080,"Docking station",Connectivity,icons/080-docking-station.png
+081,"SD card reader",Connectivity,icons/081-sd-card-reader.png
+082,"MicroSD reader",Connectivity,icons/082-microsd-reader.png
+083,"Smart card reader",Connectivity,icons/083-smart-card-reader.png
+084,"Security key",Connectivity,icons/084-security-key.png
+085,"Laser printer",Printers and scanners,icons/085-laser-printer.png
+086,"Inkjet printer",Printers and scanners,icons/086-inkjet-printer.png
+087,"Receipt printer",Printers and scanners,icons/087-receipt-printer.png
+088,"Label printer",Printers and scanners,icons/088-label-printer.png
+089,"Flatbed scanner",Printers and scanners,icons/089-flatbed-scanner.png
+090,"Portable scanner",Printers and scanners,icons/090-portable-scanner.png
+091,"Handheld barcode scanner",Printers and scanners,icons/091-handheld-barcode-scanner.png
+092,"Desktop barcode scanner",Printers and scanners,icons/092-desktop-barcode-scanner.png
+093,"Smartphone",Mobile devices,icons/093-smartphone.png
+094,"Tablet",Mobile devices,icons/094-tablet.png
+095,"E-reader",Mobile devices,icons/095-e-reader.png
+096,"GPS receiver",Mobile devices,icons/096-gps-receiver.png
+097,"USB desk fan",Specialty devices,icons/097-usb-desk-fan.png
+098,"Fingerprint reader",Specialty devices,icons/098-fingerprint-reader.png
+099,"Microcontroller board",Specialty devices,icons/099-microcontroller-board.png
+100,"Serial adapter",Specialty devices,icons/100-serial-adapter.png
+101,"MIDI keyboard",Music controllers,music/101-midi-keyboard.png
+102,"RGB pad controller",Music controllers,music/102-rgb-pad-controller.png
+103,"DJ controller",Music controllers,music/103-dj-controller.png
+104,"Electronic drum pad",Music controllers,music/104-electronic-drum-pad.png
+105,"Compact audio interface",Additional renders,variants/105-compact-audio-interface.png
+106,"Flight stick with silver base",Additional renders,variants/106-flight-stick-with-silver-base.png
+107,"Black slider flash drive",Additional renders,variants/107-black-slider-flash-drive.png
+108,"Textured portable HDD",Additional renders,variants/108-textured-portable-hdd.png
+109,"Compact black HDD",Additional renders,variants/109-compact-black-hdd.png
+110,"White portable HDD",Additional renders,variants/110-white-portable-hdd.png
+111,"Ribbed portable HDD",Additional renders,variants/111-ribbed-portable-hdd.png
+112,"Ribbed portable SSD",Additional renders,variants/112-ribbed-portable-ssd.png
+113,"Rounded desktop HDD",Additional renders,variants/113-rounded-desktop-hdd.png
+114,"Slim optical drive",Additional renders,variants/114-slim-optical-drive.png
+115,"Open drive dock",Additional renders,variants/115-open-drive-dock.png
+116,"Finned SSD enclosure",Additional renders,variants/116-finned-ssd-enclosure.png
+117,"Metal loop drive",Additional renders,variants/117-metal-loop-drive.png
+118,"Compact flash drive",Additional renders,variants/118-compact-flash-drive.png
+119,"Silver flash drive",Additional renders,variants/119-silver-flash-drive.png
+120,"Swivel dual USB drive",Additional renders,variants/120-swivel-dual-usb-drive.png
+121,"Blue loop drive",Additional renders,variants/121-blue-loop-drive.png
+122,"Clear purple drive",Additional renders,variants/122-clear-purple-drive.png
+123,"Blue keypad drive",Additional renders,variants/123-blue-keypad-drive.png
+124,"Cylindrical rugged drive",Additional renders,variants/124-cylindrical-rugged-drive.png
+125,"Slider drive, front",Additional renders,variants/125-slider-drive-front.png
+126,"Blue SSD, front",Additional renders,variants/126-blue-ssd-front.png
+127,"Portable SSD, front",Additional renders,variants/127-portable-ssd-front.png
+128,"Orange drive, front",Additional renders,variants/128-orange-drive-front.png
+129,"MIDI keyboard, angled",Additional renders,variants/129-midi-keyboard-angled.png
+130,"RGB pads, angled",Additional renders,variants/130-rgb-pads-angled.png
+131,"DJ controller, angled",Additional renders,variants/131-dj-controller-angled.png
+132,"Drum pad, angled",Additional renders,variants/132-drum-pad-angled.png
+133,Generic USB printer,Printers and scanners,generic/133-generic-usb-printer.png
+134,Generic USB webcam,Cameras and video,generic/134-generic-usb-webcam.png
+135,Generic USB game controller,Controllers,generic/135-generic-usb-controller.png
+136,Generic USB flash drive,Flash drives,generic/136-generic-usb-flash-drive.png
+137,Generic USB SSD,External storage,generic/137-generic-usb-ssd.png
+138,Generic USB hard drive,External storage,generic/138-generic-usb-hdd.png
+139,Generic USB optical drive,External storage,generic/139-generic-usb-optical-drive.png
+140,Generic USB card reader,Connectivity,generic/140-generic-usb-card-reader.png
+141,Generic USB keyboard,Input devices,generic/141-generic-usb-keyboard.png
+142,Generic USB mouse,Input devices,generic/142-generic-usb-mouse.png
+143,Generic USB microphone,Audio,generic/143-generic-usb-microphone.png
+144,Generic USB headset,Audio,generic/144-generic-usb-headset.png
+145,Generic USB speaker,Audio,generic/145-generic-usb-speaker.png
+146,Generic USB audio interface,Audio,generic/146-generic-usb-audio-interface.png
+147,Generic USB MIDI keyboard,Music controllers,generic/147-generic-usb-midi-keyboard.png
+148,Generic USB joystick,Controllers,generic/148-generic-usb-joystick.png
+149,Generic USB hub,Connectivity,generic/149-generic-usb-hub.png
+150,Generic USB Wi-Fi adapter,Connectivity,generic/150-generic-usb-wifi-adapter.png
+151,Generic USB Bluetooth adapter,Connectivity,generic/151-generic-usb-bluetooth-adapter.png
+152,Generic USB Ethernet adapter,Connectivity,generic/152-generic-usb-ethernet-adapter.png
+153,Generic USB serial adapter,Specialty devices,generic/153-generic-usb-serial-adapter.png
+154,Generic USB security key,Connectivity,generic/154-generic-usb-security-key.png
+155,Generic USB docking station,Connectivity,generic/155-generic-usb-dock.png
+156,Unknown USB device,Unknown device,generic/156-generic-usb-unknown.png
+157,Generic USB scanner,Printers and scanners,generic/157-generic-usb-scanner.png
+158,Generic USB barcode scanner,Printers and scanners,generic/158-generic-usb-barcode-scanner.png
+159,Generic USB digital camera,Cameras and video,generic/159-generic-usb-camera.png
+160,Generic USB video capture adapter,Cameras and video,generic/160-generic-usb-video-capture.png
+161,Generic USB smartphone,Mobile devices,generic/161-generic-usb-smartphone.png
+162,Generic USB tablet,Mobile devices,generic/162-generic-usb-tablet.png
+163,Generic USB pen tablet,Input devices,generic/163-generic-usb-pen-tablet.png
+164,Generic USB microcontroller board,Specialty devices,generic/164-generic-usb-microcontroller.png

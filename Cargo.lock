@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "lightning-manager"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "lightning-manager-core"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "libc",

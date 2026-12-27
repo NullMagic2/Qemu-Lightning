@@ -12,7 +12,7 @@ use std::{
     path::Path,
     process::Command,
 };
-const VERSION: &str = "0.3.0-51";
+const VERSION: &str = "0.4.0";
 /// HexTk opens these when it runs, so they are invisible to dpkg-shlibdeps.
 const HEXTK_LIBRARIES: &str = "libvulkan1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libegl1, libgl1, libgles2, fontconfig, fonts-noto-core";
 /// The Windows guest tools packaged from share/qemu-lightning.
