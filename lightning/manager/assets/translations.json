@@ -1469,5 +1469,85 @@
     "Esta máquina virtual pertence a outro usuário.",
     "Αυτή η εικονική μηχανή ανήκει σε άλλον χρήστη.",
     "Esta máquina virtual pertenece a otro usuario."
+  ],
+  "Storage drives": [
+    "Unidades de armazenamento",
+    "Μονάδες αποθήκευσης",
+    "Unidades de almacenamiento"
+  ],
+  "Other USB devices": [
+    "Outros dispositivos USB",
+    "Άλλες συσκευές USB",
+    "Otros dispositivos USB"
+  ],
+  "Refresh USB devices": [
+    "Atualizar dispositivos USB",
+    "Ανανέωση συσκευών USB",
+    "Actualizar dispositivos USB"
+  ],
+  "Host only": [
+    "Somente host",
+    "Μόνο κεντρικός",
+    "Solo anfitrión"
+  ],
+  "Shared": [
+    "Compartilhado",
+    "Κοινόχρηστο",
+    "Compartido"
+  ],
+  "Shared (Private SMB)": [
+    "Compartilhado (SMB privado)",
+    "Κοινόχρηστο (Ιδιωτικό SMB)",
+    "Compartido (SMB privado)"
+  ],
+  "Guest only": [
+    "Somente convidado",
+    "Μόνο επισκέπτης",
+    "Solo invitado"
+  ],
+  "Reserved for host": [
+    "Reservado para o host",
+    "Δεσμευμένο για τον κεντρικό",
+    "Reservado para el anfitrión"
+  ],
+  "Keyboard and mouse": [
+    "Teclado e mouse",
+    "Πληκτρολόγιο και ποντίκι",
+    "Teclado y ratón"
+  ],
+  "Selecting 'Guest only' safely unmounts the drive from the host first.": [
+    "Selecionar 'Somente convidado' desmonta a unidade com segurança do host primeiro.",
+    "Η επιλογή «Μόνο επισκέπτης» αποπροσαρτά πρώτα με ασφάλεια τη μονάδα από τον κεντρικό υπολογιστή.",
+    "Seleccionar 'Solo invitado' desmonta primero la unidad del anfitrión de forma segura."
+  ],
+  "Sharing details": [
+    "Detalhes do compartilhamento",
+    "Λεπτομέρειες κοινής χρήσης",
+    "Detalles de uso compartido"
+  ],
+  "Private share": [
+    "Compartilhamento privado",
+    "Ιδιωτικός κοινόχρηστος φάκελος",
+    "Carpeta compartida privada"
+  ],
+  "Mount the drive on the host to enable sharing.": [
+    "Monte a unidade no host para ativar o compartilhamento.",
+    "Προσαρτήστε τη μονάδα στον κεντρικό υπολογιστή για κοινή χρήση.",
+    "Monta la unidad en el anfitrión para activar el uso compartido."
+  ],
+  "Disconnected (saved)": [
+    "Desconectado (salvo)",
+    "Αποσυνδεδεμένο (αποθηκευμένο)",
+    "Desconectado (guardado)"
+  ],
+  "Not mounted": [
+    "Não montado",
+    "Μη προσαρτημένο",
+    "No montado"
+  ],
+  "Updating…": [
+    "Atualizando…",
+    "Ενημέρωση…",
+    "Actualizando…"
   ]
 }

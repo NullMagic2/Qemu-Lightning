@@ -26,5 +26,8 @@ lightning-viewer = { path = "../viewer" }
 serde_json = "1.0"
 uuid = { version = "1.0", features = ["v4", "serde"] }
 
+[build-dependencies]
+serde_json = "1.0"
+
 [dev-dependencies]
 tempfile = "3"

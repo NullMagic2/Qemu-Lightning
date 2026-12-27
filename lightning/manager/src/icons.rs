@@ -60,6 +60,8 @@ pub enum Glyph {
     Trash,
     Text,
     Check,
+    Lock,
+    Info,
 }
 
 /// Which theme colour an icon takes.
@@ -114,6 +116,8 @@ fn outline(glyph: Glyph) -> &'static str {
         Glyph::Trash => "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5",
         Glyph::Text => "M5 3h10l4 4v14H5zM8 11h8M8 15h8",
         Glyph::Check => "M4 12l6 6L20 6",
+        Glyph::Lock => "M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z",
+        Glyph::Info => "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20Zm0 9v5m0-8h.01",
     }
 }
 

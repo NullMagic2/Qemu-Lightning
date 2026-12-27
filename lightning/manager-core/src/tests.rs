@@ -527,6 +527,7 @@ fn usb_selection_requires_exact_identity_and_rejects_duplicates() {
         bus: 1,
         address: 2,
         name: "Fixture".into(),
+        ..Default::default()
     };
     machine.usb_devices.push(device.clone());
     assert!(machine.validate().is_ok());
@@ -1492,6 +1493,7 @@ fn launch_skips_unverified_saved_usb_and_preserves_the_virtual_pointer() {
     vm.firmware = Firmware::Bios;
     vm.usb_devices.push(UsbDevice {
         vendor: 1008, product: 35146, bus: 255, address: 255, name: "Mouse".into(),
+        ..Default::default()
     });
     let args = runtime.arguments(&vm, root.path()).unwrap();
     assert!(!args.iter().any(|a| a.starts_with("usb-host,")));

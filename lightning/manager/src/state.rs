@@ -113,6 +113,7 @@ pub struct State {
     pub advanced_audio_open: bool,
     pub snapshots: Option<Vec<String>>,
     pub usb: Option<UsbList>,
+    pub usb_pending: HashSet<String>,
 }
 
 impl State {
@@ -191,6 +192,7 @@ impl State {
         self.advanced_audio_open = false;
         self.snapshots = None;
         self.usb = None;
+        self.usb_pending.clear();
     }
 
     pub fn any_active(&self) -> bool {

@@ -19,7 +19,7 @@ pub mod runtime;
 pub mod storage;
 mod transfer_cd;
 pub mod transfers;
-mod usb;
+pub mod usb;
 pub mod worker;
 
 #[cfg(test)]

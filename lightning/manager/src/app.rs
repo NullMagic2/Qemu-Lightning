@@ -589,6 +589,7 @@ impl App {
         self.update(|state| {
             state.snapshots = None;
             state.usb = None;
+            state.usb_pending.clear();
         });
         self.request(Request::List);
     }
@@ -627,6 +628,12 @@ impl App {
             }
             _ if message.starts_with(model::DISK_IN_USE) => self.disk_conflict(message),
             _ => {
+                self.update(|state| {
+                    if !state.usb_pending.is_empty() {
+                        state.usb_pending.clear();
+                        state.usb = None;
+                    }
+                });
                 self.error(tr(message));
             }
         }

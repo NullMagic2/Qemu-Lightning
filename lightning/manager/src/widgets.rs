@@ -294,6 +294,50 @@ pub fn setting(
     panel(line, "ql-row")
 }
 
+/// A settings row with a custom leading widget (such as a 56 px USB artwork column).
+pub fn setting_with_leading(
+    leading: Option<OwnedWidget>,
+    title: &str,
+    detail: &str,
+    control: Option<OwnedWidget>,
+    row_class: &str,
+    title_class: &str,
+) -> UiResult<Panel> {
+    const GAP: i16 = 10;
+    const TEXT_GAP: i16 = 2;
+    let line = row(GAP);
+
+    if let Some(leading) = leading {
+        leading
+            .widget_state()
+            .set_alignment(WidgetLayoutAxis::Vertical, WidgetAlignment::Center);
+        line.pack_start(leading, false, false, 0)?;
+    }
+    let text = column(TEXT_GAP);
+    center(&text)?;
+    add(&text, label(title, title_class)?)?;
+
+    if !detail.is_empty() {
+        const DETAIL_CHARACTERS: i32 = 64;
+        add(&text, paragraph(detail, "ql-dim", DETAIL_CHARACTERS)?)?;
+    }
+    grow(&line, text)?;
+
+    if let Some(control) = control {
+        control
+            .widget_state()
+            .set_alignment(WidgetLayoutAxis::Vertical, WidgetAlignment::Center);
+        control
+            .widget_state()
+            .set_alignment(WidgetLayoutAxis::Horizontal, WidgetAlignment::End);
+        control
+            .widget_state()
+            .set_expand(WidgetLayoutAxis::Horizontal, false)?;
+        line.pack_end(control, false, false, 0)?;
+    }
+    panel(line, row_class)
+}
+
 /// A list is a window with styles of its own, and gets its screen only when it opens.
 fn share_theme(menu: &Menu) {
     let Some(window) = menu.toplevel() else {

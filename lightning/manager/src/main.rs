@@ -35,11 +35,12 @@ mod storage;
 mod tests;
 mod tiles;
 mod titlebar;
+mod usb_icons;
 mod widgets;
 mod window;
 
 pub(crate) use lightning_manager_core::{
-    apps, backend, drag, model, runtime, transfers, worker, APPLICATION_ID,
+    apps, backend, drag, model, runtime, transfers, usb, worker, APPLICATION_ID,
 };
 use options::Options;
 use std::{

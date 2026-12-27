@@ -247,6 +247,143 @@ impl Backend {
                     .snapshot(change, inputs)?;
                 Ok(Reply::Applications { id, data })
             }
+            Request::SetUsbStorageMode { id, device, mode } => {
+                let machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
+                let running = self.runtime.alive(&machine)?;
+                let live_scan = crate::usb::scan().unwrap_or_default();
+
+                match mode {
+                    crate::model::UsbStorageMode::HostOnly => {
+                        let mounts_to_clear: Vec<PathBuf> = live_scan
+                            .iter()
+                            .find(|h| crate::usb::same_device(&h.device, &device))
+                            .map(|h| h.device.mount_points.clone())
+                            .unwrap_or_else(|| device.mount_points.clone());
+
+                        if running {
+                            let mut qmp = self.runtime.qmp(&machine)?;
+                            let children = qmp.execute("qom-list", json!({"path":"/machine/peripheral"}))?;
+                            let key = usb_id(&device);
+                            if children
+                                .as_array()
+                                .context("Invalid QOM list")?
+                                .iter()
+                                .any(|child| child["name"] == key)
+                            {
+                                qmp.execute("device_del", json!({"id": key}))?;
+                            }
+                        }
+                        self.store.edit_machine(id, |m| {
+                            m.usb_devices.retain(|old| {
+                                !crate::usb::same_device(old, &device) && usb_id(old) != usb_id(&device)
+                            });
+                            if let Some(shared) = &m.shared_folder {
+                                if mounts_to_clear.iter().any(|mp| mp == shared) {
+                                    m.shared_folder = None;
+                                }
+                            }
+                            m.validate()
+                        })?;
+                        Ok(Reply::Done("Storage drive returned to host only.".into()))
+                    }
+                    crate::model::UsbStorageMode::SharedSmb => {
+                        let verified = crate::usb::check(&live_scan, &device)?;
+                        let mount_point = verified
+                            .device
+                            .mount_points
+                            .iter()
+                            .find(|mp| !crate::usb::is_protected_mount(mp) && mp.is_dir())
+                            .cloned()
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "Shared (Private SMB) is unavailable because this drive is not mounted on the host. Mount the drive first and retry."
+                                )
+                            })?;
+
+                        if running {
+                            let mut qmp = self.runtime.qmp(&machine)?;
+                            let children = qmp.execute("qom-list", json!({"path":"/machine/peripheral"}))?;
+                            let key = usb_id(&verified.device);
+                            if children
+                                .as_array()
+                                .context("Invalid QOM list")?
+                                .iter()
+                                .any(|child| child["name"] == key)
+                            {
+                                qmp.execute("device_del", json!({"id": key}))?;
+                            }
+                        }
+
+                        self.store.edit_machine(id, |m| {
+                            m.usb_devices.retain(|old| {
+                                !crate::usb::same_device(old, &verified.device)
+                                    && usb_id(old) != usb_id(&verified.device)
+                            });
+                            m.shared_folder = Some(mount_point.clone());
+                            m.validate()
+                        })?;
+                        Ok(Reply::Done(format!(
+                            "Sharing {} via private share.",
+                            mount_point.display()
+                        )))
+                    }
+                    crate::model::UsbStorageMode::GuestOnly => {
+                        let verified = crate::usb::check(&live_scan, &device)?;
+                        validate_usb_access(&verified.device)?;
+                        let mounts_to_clear = verified.device.mount_points.clone();
+
+                        // End any private share first so host & guest never contend on the same drive.
+                        if machine.shared_folder.as_ref().is_some_and(|s| mounts_to_clear.iter().any(|mp| mp == s)) {
+                            self.store.edit_machine(id, |m| {
+                                m.shared_folder = None;
+                                m.validate()
+                            })?;
+                        }
+
+                        // Flush writes and safely unmount every affected volume before exclusive capture.
+                        crate::usb::unmount_storage_device(&verified.device)?;
+
+                        let target = verified.device.clone();
+                        let update = |m: &mut Machine| {
+                            m.usb_devices.retain(|old| {
+                                !crate::usb::same_device(old, &target) && usb_id(old) != usb_id(&target)
+                            });
+                            m.usb_devices.push(target.clone());
+                            if let Some(shared) = &m.shared_folder {
+                                if mounts_to_clear.iter().any(|mp| mp == shared) {
+                                    m.shared_folder = None;
+                                }
+                            }
+                            m.validate()
+                        };
+                        if running {
+                            update(&mut machine.clone())?;
+                            let mut qmp = self.runtime.qmp(&machine)?;
+                            qmp.execute(
+                                "device_add",
+                                json!({
+                                    "driver": "usb-host",
+                                    "id": usb_id(&target),
+                                    "hostbus": target.bus,
+                                    "hostaddr": target.address,
+                                    "vendorid": target.vendor,
+                                    "productid": target.product
+                                }),
+                            )?;
+                        }
+                        self.store.edit_machine(id, update)?;
+                        Ok(Reply::Done(
+                            if running {
+                                "Drive safely unmounted and captured exclusively by the VM."
+                            } else {
+                                "Drive saved for exclusive VM capture on next start."
+                            }
+                            .into(),
+                        ))
+                    }
+                }
+            }
             Request::CaptureUsb {
                 id,
                 device,

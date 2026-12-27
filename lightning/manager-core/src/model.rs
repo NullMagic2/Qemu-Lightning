@@ -53,13 +53,33 @@ pub struct Forward {
     pub lan: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct UsbDevice {
     pub vendor: u16,
     pub product: u16,
     pub bus: u8,
     pub address: u8,
     pub name: String,
+    #[serde(default)]
+    pub is_storage: bool,
+    #[serde(default)]
+    pub device_kind: String,
+    #[serde(default)]
+    pub capacity_bytes: Option<u64>,
+    #[serde(default)]
+    pub serial: Option<String>,
+    #[serde(default)]
+    pub mount_points: Vec<PathBuf>,
+    #[serde(default)]
+    pub block_devices: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum UsbStorageMode {
+    #[default]
+    HostOnly,
+    SharedSmb,
+    GuestOnly,
 }
 
 pub fn usb_id(device: &UsbDevice) -> String {
@@ -512,6 +532,11 @@ pub enum Request {
         id: Uuid,
         device: UsbDevice,
         capture: bool,
+    },
+    SetUsbStorageMode {
+        id: Uuid,
+        device: UsbDevice,
+        mode: UsbStorageMode,
     },
     SetMuted { id: Uuid, muted: bool },
     SetNetwork {
