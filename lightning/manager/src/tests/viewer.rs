@@ -494,3 +494,50 @@ fn mode_switch_redraws_even_when_the_surface_is_reused() {
         assert_eq!(viewer.text_mode(), text);
     }
 }
+
+#[test]
+fn ramfb_800x600_boot_text_fills_fullscreen_until_native_mode_takes_over() {
+    let (mut viewer, server) = pair();
+    let hello_text = wire::HelloPayload {
+        width: 800,
+        height: 600,
+        console_count: 1,
+        flags: wire::HELLO_FLAG_MODE_KNOWN | wire::HELLO_FLAG_VGA_TEXT,
+    };
+    server.send(wire::MSG_HELLO, &hello_text, &[]);
+    let stride = 800 * 4;
+    let file = tempfile::tempfile().unwrap();
+    file.set_len((stride * 600) as u64).unwrap();
+    let shm = wire::ScanoutShmPayload {
+        width: 800,
+        height: 600,
+        stride,
+        format: 0,
+        size: (stride * 600) as u64,
+    };
+    server.send(wire::MSG_SCANOUT_SHM, &shm, &[std::os::fd::AsRawFd::as_raw_fd(&file)]);
+    let _ = read(&mut viewer);
+    assert!(viewer.text_mode(), "800x600 UEFI/SeaBIOS ramfb boot console must enable fullscreen text fill");
+
+    let fullscreen = crate::display::picture::Target {
+        width: 1920,
+        height: 1080,
+        radius: 0,
+        step: 1,
+        fill_text: true,
+    };
+    assert_eq!(
+        crate::display::picture::place(800, 600, fullscreen.for_mode(viewer.text_mode())),
+        Area { x: 0, y: 0, width: 1920, height: 1080 }
+    );
+
+    let hello_native = wire::HelloPayload {
+        width: 800,
+        height: 600,
+        console_count: 1,
+        flags: wire::HELLO_FLAG_MODE_KNOWN,
+    };
+    server.send(wire::MSG_HELLO, &hello_native, &[]);
+    let _ = read(&mut viewer);
+    assert!(!viewer.text_mode(), "native graphics surface must restore aspect-ratio placement");
+}

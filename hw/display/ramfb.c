@@ -73,6 +73,9 @@ static DisplaySurface *ramfb_create_display_surface(int width, int height,
 
     surface = qemu_create_displaysurface_from(width, height,
                                               format, stride, data);
+    /* Early-boot firmware consoles (UEFI ConOut / bootmgfw and SeaBIOS ramfb text)
+     * render text glyphs into ramfb until the guest OS display driver takes over. */
+    surface->flags |= QEMU_VGA_TEXT_FLAG;
     pixman_image_set_destroy_function(surface->image,
                                       ramfb_unmap_display_surface, NULL);
 

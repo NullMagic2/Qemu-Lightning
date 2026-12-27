@@ -53,6 +53,9 @@ void lightning_display_blank(void *opaque)
         if (!surface || (s->ramfb && !s->policy.post.native_display)) {
             surface = qemu_create_displaysurface(LIGHTNING_SCANOUT_MODE_0_WIDTH,
                                                  LIGHTNING_SCANOUT_MODE_0_HEIGHT);
+            if (s->ramfb && !s->policy.post.native_display) {
+                surface->flags |= QEMU_VGA_TEXT_FLAG;
+            }
             qemu_console_set_surface(s->console, surface);
         }
         memset(surface_data(surface), 0, surface_stride(surface) * surface_height(surface));

@@ -386,15 +386,17 @@ impl Display {
         if drawn && !self.0.shown.replace(true) {
             self.render_later();
         }
+        if let Some(placed) = outbox.placed {
+            self.0.screen.set_placed(placed);
+            self.fit_frame();
+        } else if outbox.blank {
+            self.fit_frame();
+        }
         report(
             self.0
                 .screen
                 .show(outbox.placed, outbox.strips, outbox.direct),
         );
-
-        if outbox.placed.is_some() || outbox.blank {
-            self.fit_frame();
-        }
         if let Some(cursor) = outbox.cursor {
             self.0.screen.set_cursor(cursor);
         }

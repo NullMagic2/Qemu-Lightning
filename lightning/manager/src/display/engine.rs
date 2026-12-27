@@ -160,7 +160,12 @@ pub enum Address {
 }
 
 pub(super) fn legacy_text_size(size: Option<(u32, u32)>) -> bool {
-    matches!(size, Some((640 | 720, 350 | 400)) | Some((720, 348)))
+    matches!(
+        size,
+        Some((640 | 720, 350 | 400))
+            | Some((720, 348 | 480))
+            | Some((1056 | 1188, 350 | 400 | 480))
+    )
 }
 
 /// A frame that the window draws from the guest's own memory.
@@ -636,7 +641,15 @@ mod tests {
 
     #[test]
     fn legacy_text_hint_is_limited_to_typical_character_grids() {
-        for grid in [(720, 400), (640, 350), (720, 348)] {
+        for grid in [
+            (720, 400),
+            (640, 350),
+            (640, 400),
+            (720, 348),
+            (720, 480),
+            (1056, 400),
+            (1188, 480),
+        ] {
             assert!(legacy_text_size(Some(grid)));
         }
         for size in [None, Some((640, 480)), Some((800, 600)), Some((1920, 1080))] {

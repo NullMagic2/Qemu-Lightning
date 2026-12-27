@@ -698,8 +698,11 @@ static void lv_gfx_switch(DisplayChangeListener *dcl, DisplaySurface *ds)
     LightningViewerState *s = container_of(dcl, LightningViewerState, dcl);
 
     s->current_surface = ds;
-    if (!s->current_dmabuf && ds && viewer_sync_shm_surface(s, ds)) {
-        viewer_send_shm(s);
+    if (!s->current_dmabuf && ds) {
+        viewer_send_mode(s, false);
+        if (viewer_sync_shm_surface(s, ds)) {
+            viewer_send_shm(s);
+        }
     }
 }
 

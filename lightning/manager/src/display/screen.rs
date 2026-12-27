@@ -369,6 +369,10 @@ impl Screen {
         let _ = self.0.area.widget().queue_draw();
     }
 
+    pub fn set_placed(&self, placed: Area) {
+        self.0.placed.set(placed);
+    }
+
     /// Show what the display thread has finished.
     pub fn show(
         &self,
