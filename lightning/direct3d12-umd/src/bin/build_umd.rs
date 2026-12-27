@@ -297,13 +297,33 @@ fn main() -> io::Result<()> {
     checked(Command::new(&dx12_emitter).arg(&output))?;
 
     // Emit the KMD allocation descriptor header via the graphics-driver emitter.
+    let host_driver = output.join("liblightning_graphics_driver_host.rlib");
+    checked(
+        Command::new(&host_rustc)
+            .args([
+                "--edition=2021",
+                "-Dwarnings",
+                "--crate-type=rlib",
+                "--crate-name=lightning_graphics_driver",
+                "--cfg",
+                "feature=\"std\"",
+            ])
+            .arg(graphics_root.join("lightning/graphics-driver/src/lib.rs"))
+            .arg("--extern")
+            .arg(&host_extern)
+            .arg("-o")
+            .arg(&host_driver),
+    )?;
     let driver_emitter = output.join("emit-driver-headers");
     checked(
         Command::new(&host_rustc)
             .args(["--edition=2021", "-Dwarnings"])
+            .arg(format!("-Ldependency={}", output.display()))
             .arg(graphics_root.join("lightning/graphics-driver/src/bin/emit_headers.rs"))
             .arg("--extern")
             .arg(&host_extern)
+            .arg("--extern")
+            .arg(format!("lightning_graphics_driver={}", host_driver.display()))
             .arg("-o")
             .arg(&driver_emitter),
     )?;

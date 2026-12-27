@@ -297,7 +297,13 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     let win_driver_rlib = output.join("liblightning_graphics_driver_win.rlib");
     checked(
         windows_rustc()
-            .args(["-Dwarnings", "--crate-type=rlib", "--cfg", "feature=\"std\""])
+            .args([
+                "-Dwarnings",
+                "--crate-type=rlib",
+                "--crate-name=lightning_graphics_driver",
+                "--cfg",
+                "feature=\"std\"",
+            ])
             .arg(source.join("src/lib.rs"))
             .arg("--extern")
             .arg(&win_extern)
@@ -309,6 +315,9 @@ pub fn build(layout: &Layout) -> io::Result<()> {
         windows_rustc()
             .args(["-Dwarnings", "-Clink-arg=-static-libgcc"])
             .arg(format!("-Clinker={}", display_linker.to_string_lossy()))
+            .arg(format!("-Ldependency={}", output.display()))
+            .arg("--extern")
+            .arg(&win_extern)
             .arg(source.join("src/bin/driver_installer.rs"))
             .arg("--extern")
             .arg(format!(

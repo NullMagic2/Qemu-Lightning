@@ -408,7 +408,7 @@ NTSTATUS APIENTRY QlgMiniportFormatHistoryBuffer(HANDLE context, DXGKARG_FORMATH
     NTSTATUS status;
     if (!context || !args)
         return STATUS_INVALID_PARAMETER;
-    status = qlg_format_history_buffer(args->pHistoryBuffer, args->HistoryBufferSize,
+    status = qlg_format_history_buffer((const uint8_t *)args->pHistoryBuffer, args->HistoryBufferSize,
                                        args->pFormattedBuffer, args->FormattedBufferSize,
                                        args->Offset, &written, &precision, &next);
     if (status != STATUS_SUCCESS)
