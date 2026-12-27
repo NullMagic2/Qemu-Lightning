@@ -35,15 +35,16 @@ static BOOLEAN describe(QLG_PRESENT_SURFACE *surface, const DXGK_ALLOCATIONLIST 
 static NTSTATUS native_composed_present(const QLG_OBJECT *context,DXGKARG_PRESENT *args)
 {
     QLV_NATIVE_PRESENT_PACKET packet;
-    if(!context || context->kind!=QLG_KIND_CONTEXT || !context->parent || !args->Flags.Blt ||
-        args->Flags.Flip || args->Flags.ColorFill || args->NumSrcAllocations!=1 || args->NumDstAllocations!=1 ||
-        !args->pAllocationInfo || args->PrivateDriverDataSize!=sizeof(packet) || !args->pPrivateDriverData)
+    if(!context || context->kind!=QLG_KIND_CONTEXT || !context->parent ||
+        args->Flags.Flip || args->Flags.ColorFill || args->NumSrcAllocations==0 || args->NumDstAllocations!=1 ||
+        !args->pAllocationInfo || args->PrivateDriverDataSize<sizeof(packet) || !args->pPrivateDriverData)
         return STATUS_INVALID_PARAMETER;
     RtlCopyMemory(&packet,args->pPrivateDriverData,sizeof(packet));
     if(packet.magic!=QLV_NATIVE_PRESENT_MAGIC || packet.version!=QLV_NATIVE_PRESENT_VERSION || packet.bytes!=sizeof(packet))
         return STATUS_INVALID_PARAMETER;
     for(UINT i=0;i<2;++i){
-        const QLG_OBJECT *opened=args->pAllocationInfo[i].hDeviceSpecificAllocation;
+        const UINT slot=i?args->NumSrcAllocations:0;
+        const QLG_OBJECT *opened=args->pAllocationInfo[slot].hDeviceSpecificAllocation;
         const QLG_OBJECT *image=opened && opened->kind==QLG_KIND_OPEN && opened->parent==context->parent?opened->resource:NULL;
         if(!image || image->kind!=QLG_KIND_ALLOCATION || !image->has_native_image_allocation ||
             image->adapter!=context->adapter || !image->shared_image_lease)return STATUS_INVALID_PARAMETER;
@@ -76,9 +77,9 @@ NTSTATUS APIENTRY QlgMiniportPresent(const HANDLE context, DXGKARG_PRESENT *args
         return native_composed_present((const QLG_OBJECT*)context,args);
 #endif
 
-    /* MMIO flips have no DMA packet. The scheduler orders the flip and calls
-     * SetVidPnSourceAddress to latch it at the requested vertical blank. */
-    if (args->Flags.Flip && args->Flags.FlipWithNoWait &&
+    /* MMIO and WDDM 2.0+ virtual flips have no DMA packet. The scheduler orders
+     * the flip and calls SetVidPnSourceAddress to latch it at vertical blank. */
+    if (args->Flags.Flip &&
         !args->Flags.Blt && !args->Flags.ColorFill &&
         !args->pDmaBuffer && !args->DmaSize &&
         !args->pDmaBufferPrivateData && !args->DmaBufferPrivateDataSize) {

@@ -957,7 +957,8 @@ impl ImageBlitInput {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ql_dx12_native_image_blit_record(storage:usize,cookie:u64,source:usize,source_cookie:u64,destination:usize,destination_cookie:u64,input:*const ImageBlitInput)->i32 {
     if input.is_null(){return INVALID;}
-    record_image_blit(storage,cookie,source,source_cookie,destination,destination_cookie,unsafe{input.read()},false)
+    let value=unsafe{input.read()};
+    record_image_blit(storage,cookie,source,source_cookie,destination,destination_cookie,value,value.flags&8!=0)
 }
 fn record_image_blit(storage:usize,cookie:u64,source:usize,source_cookie:u64,destination:usize,destination_cookie:u64,input:ImageBlitInput,present:bool)->i32 {
     if source==destination && input.source_subresource==input.destination_subresource{return INVALID;}
@@ -972,9 +973,11 @@ fn record_image_blit(storage:usize,cookie:u64,source:usize,source_cookie:u64,des
         if src.resource_type()!=native_images::IMAGE_RESOURCE_TEXTURE2D || dst.resource_type()!=native_images::IMAGE_RESOURCE_TEXTURE2D || sf.scalar!=3 || df.scalar!=3 || dst.sample_count()!=1{return Err(NO_INTERFACE);}
         if (src.sample_count()>1)!=(input.flags&1!=0) || (src.format()!=dst.format() && input.flags&2==0){return Err(INVALID);}
         native_objects::with_device_admission(device,device_cookie,||{let list=unsafe{&(*REGISTRY.0.get()).lists[index]};
-            for(image,resource,generation,sub,required)in[(&src,source,source_cookie,input.source_subresource,native_resources::COPY_SOURCE),(&dst,destination,destination_cookie,input.destination_subresource,native_resources::COPY_DEST)]{
-                let required=if present{0}else{required};
-                let state=image_use_state_at(list,image,resource,generation,sub as u32,required);if !image.supports_state(required)||(state!=0&&(required==0||state&required!=required)){return Err(INVALID);}
+            for(image,resource,generation,sub,copy_state)in[(&src,source,source_cookie,input.source_subresource,native_resources::COPY_SOURCE),(&dst,destination,destination_cookie,input.destination_subresource,native_resources::COPY_DEST)]{
+                let required=if present{0}else{copy_state};
+                let state=image_use_state_at(list,image,resource,generation,sub as u32,required);
+                let allowed=if present{state==0 || (image.supports_state(copy_state) && state&copy_state==copy_state)}else{state==0 || state&copy_state==copy_state};
+                if !image.supports_state(required)||!allowed{return Err(INVALID);}
             }Ok(())})
     })();
     if let Err(e)=valid{native_images::release_initialized_image(src);native_images::release_initialized_image(dst);binding_failed(index);return e;}
@@ -10832,6 +10835,10 @@ mod predication_tests;
 mod bc_texture_tests;
 
 #[cfg(test)]
+#[path="native_present_tests.rs"]
+mod present_tests;
+
+#[cfg(test)]
 mod buffer_clear_rectangle_tests {
     use super::{buffer_clear_span,ClearRect};
     #[test]fn clips_view_relative_elements_and_preserves_structured_stride(){assert_eq!(buffer_clear_span(120,24,12,ClearRect{left:1,top:-2,right:99,bottom:3}),Some((132,12)));assert_eq!(buffer_clear_span(16,68,4,ClearRect{left:-4,top:0,right:2,bottom:1}),Some((16,8)));assert_eq!(buffer_clear_span(16,68,4,ClearRect{left:16,top:0,right:99,bottom:1}),Some((80,4)));}
@@ -10908,21 +10915,33 @@ pub fn present_added_work(storage:usize,cookie:u64)->u32{
     with_registry(|r|{let l=&r.lists[r.list(storage,cookie).expect("present pins list")];
         u32::from(l.graphics_stream.count!=0 || l.dispatched || l.copy.is_some() || l.clear.is_some() || l.image_transition.is_some() || l.image_copy_recorded || l.resolve.is_some())})
 }
-fn present_blit_input(input:&PresentInput,src:&ImageLease,dst:&ImageLease,index:u32)->Result<ImageBlitInput,i32>{
-    let a=src.subresource_extent(input.source_subresource as u64).ok_or(INVALID)?;
-    let b=dst.subresource_extent(input.destination_subresource as u64).ok_or(INVALID)?;
-    let mut v=ImageBlitInput{source_subresource:input.source_subresource as u64,destination_subresource:input.destination_subresource as u64,
+fn clip_present_dirty_rect(rect:[i32;4],dst_extent:(u32,u32))->Option<[u32;4]>{
+    let left=rect[0].max(0) as u32;
+    let top=rect[1].max(0) as u32;
+    let right=(rect[2].max(0) as u32).min(dst_extent.0);
+    let bottom=(rect[3].max(0) as u32).min(dst_extent.1);
+    (left<right && top<bottom).then_some([left,top,right,bottom])
+}
+fn build_present_blit_input(source_subresource:u32,destination_subresource:u32,a:(u32,u32,u32),b:(u32,u32,u32),src_samples:u32,src_format:u32,dst_format:u32,dirty_rect:Option<[i32;4]>)->Result<Option<ImageBlitInput>,i32>{
+    let mut v=ImageBlitInput{source_subresource:source_subresource as u64,destination_subresource:destination_subresource as u64,
         source_right:a.0,source_bottom:a.1,destination_right:b.0,destination_bottom:b.1,
-        flags:u32::from(src.sample_count()>1)|(u32::from(src.format()!=dst.format())<<1)|4,rotation:1,..ImageBlitInput::default()};
-    if input.rect_count!=0 {
-        if input.rects==0{return Err(INVALID);}
-        let rect=unsafe{*((input.rects as *const [i32;4]).add(index as usize))};
-        if rect.iter().any(|v|*v<0){return Err(INVALID);}
+        flags:u32::from(src_samples>1)|(u32::from(src_format!=dst_format)<<1)|4|8,rotation:1,..ImageBlitInput::default()};
+    if let Some(rect)=dirty_rect {
+        let Some([left,top,right,bottom])=clip_present_dirty_rect(rect,(b.0,b.1)) else {return Ok(None);};
         // Keep the full viewport/source transform. Scissor alone selects the
         // dirty destination pixels, including fractional scaled source positions.
-        v.clip_left=rect[0]as u32;v.clip_top=rect[1]as u32;v.clip_right=rect[2]as u32;v.clip_bottom=rect[3]as u32;
+        v.clip_left=left;v.clip_top=top;v.clip_right=right;v.clip_bottom=bottom;
     }
-    if !v.valid_bounds(a,b){return Err(INVALID);}Ok(v)
+    if !v.valid_bounds(a,b){return Err(INVALID);}Ok(Some(v))
+}
+fn present_blit_input(input:&PresentInput,src:&ImageLease,dst:&ImageLease,index:u32)->Result<Option<ImageBlitInput>,i32>{
+    let a=src.subresource_extent(input.source_subresource as u64).ok_or(INVALID)?;
+    let b=dst.subresource_extent(input.destination_subresource as u64).ok_or(INVALID)?;
+    let dirty_rect=if input.rect_count!=0 {
+        if input.rects==0{return Err(INVALID);}
+        Some(unsafe{*((input.rects as *const [i32;4]).add(index as usize))})
+    }else{None};
+    build_present_blit_input(input.source_subresource,input.destination_subresource,a,b,src.sample_count(),src.format(),dst.format(),dirty_rect)
 }
 /// Record into the runtime-provided list once, before any potentially retried
 /// queue handoff. Ordinary recording/pending owners retain every selected image.
@@ -10941,11 +10960,12 @@ pub unsafe extern "C" fn ql_dx12_native_present_compose(storage:usize,cookie:u64
     let result=(||{
         // Validate all rectangles before appending any work.
         let count=input.rect_count.max(1);
-        for i in 0..count{present_blit_input(&input,&src,&dst,i)?;}
+        for i in 0..count{let _=present_blit_input(&input,&src,&dst,i)?;}
         for i in 0..count {
-            let value=present_blit_input(&input,&src,&dst,i)?;
-            let status=record_image_blit(storage,cookie,input.source,input.source_cookie,input.destination,input.destination_cookie,value,true);
-            if status<0{return Err(status);}
+            if let Some(value)=present_blit_input(&input,&src,&dst,i)? {
+                let status=record_image_blit(storage,cookie,input.source,input.source_cookie,input.destination,input.destination_cookie,value,true);
+                if status<0{return Err(status);}
+            }
         }Ok(())
     })();
     native_images::release_initialized_image(src);native_images::release_initialized_image(dst);

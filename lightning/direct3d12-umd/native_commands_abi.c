@@ -1960,20 +1960,24 @@ static void APIENTRY r0_present(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HCOMMANDQUEU
     HRESULT status=child(list.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&cookie,&lease);
     if(FAILED(status))return;
     const BOOL compose=args && args->hDstResource.pDrvPrivate!=NULL;
-    if(!args || !output || args->SurfacesToPresent!=1 || !args->phSurfacesToPresent ||
-        args->VidPnSourceID || (args->DirtyRects && !args->pDirtyRects) ||
-        args->Flags.Reserved || (args->Flags.Blt && args->Flags.Flip) ||
-        (compose?(!args->Flags.Blt || args->Flags.Flip || !args->pPrivateDriverData || args->PrivateDriverDataSize<sizeof(QLV_NATIVE_PRESENT_PACKET)):
-            (args->phSurfacesToPresent[0].SubResourceIndex || args->DstSubResourceIndex || args->PrivateDriverDataSize))){
+    if(!args || !output || args->SurfacesToPresent==0 || !args->phSurfacesToPresent ||
+        (args->DirtyRects && !args->pDirtyRects) ||
+        (args->Flags.Blt && args->Flags.Flip) ||
+        (compose && (args->Flags.Flip || !args->pPrivateDriverData ||
+            args->PrivateDriverDataSize<sizeof(QLV_NATIVE_PRESENT_PACKET)))){
         status=E_INVALIDARG;
     }else{
         const D3D12DDI_ARG_PRESENTSURFACE surface=args->phSurfacesToPresent[0];
         QLDX12_NATIVE_PRESENT_INPUT input={.source=(uintptr_t)surface.hSurface.pDrvPrivate,
             .destination=(uintptr_t)args->hDstResource.pDrvPrivate,.source_subresource=surface.SubResourceIndex,
-            .destination_subresource=args->DstSubResourceIndex,.rect_count=args->DirtyRects,.rects=(uintptr_t)args->pDirtyRects};
+            .destination_subresource=compose?args->DstSubResourceIndex:0,.rect_count=args->DirtyRects,.rects=(uintptr_t)args->pDirtyRects};
         QLDX12_NATIVE_PRESENT_OUTPUT handoff={0};
         status=ql_dx12_native_cookie_for(queue.pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_QUEUE,&queue_cookie);
         if(SUCCEEDED(status))status=ql_dx12_native_cookie_for(surface.hSurface.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&input.source_cookie);
+        for(UINT i=1;SUCCEEDED(status) && i<args->SurfacesToPresent;++i){
+            UINT64 extra_cookie=0;
+            status=ql_dx12_native_cookie_for(args->phSurfacesToPresent[i].hSurface.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&extra_cookie);
+        }
         if(SUCCEEDED(status) && compose)status=ql_dx12_native_cookie_for(args->hDstResource.pDrvPrivate,QLDX12_NATIVE_KIND_RESOURCE,&input.destination_cookie);
         // Record once: a busy queue handoff must never append the copy again.
         if(SUCCEEDED(status) && compose)status=ql_dx12_native_present_compose((uintptr_t)list.pDrvPrivate,cookie,&input);
@@ -1988,7 +1992,11 @@ static void APIENTRY r0_present(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HCOMMANDQUEU
             D3D12DDI_PRESENT_0003 result={0};result.hSrcAllocation=handoff.source_allocation;
             result.hDstAllocation=handoff.destination_allocation;result.hContext=(HANDLE)handoff.context;
             result.AddedGpuWork=handoff.added_work!=0;result.BackBufferMultiplicity=1;
-            if(compose)CopyMemory(args->pPrivateDriverData,&handoff.packet,sizeof(handoff.packet));
+            if(compose){
+                CopyMemory(args->pPrivateDriverData,&handoff.packet,sizeof(handoff.packet));
+            }else if(args->pPrivateDriverData && args->PrivateDriverDataSize){
+                ZeroMemory(args->pPrivateDriverData,args->PrivateDriverDataSize);
+            }
             *output=result;
         }
     }

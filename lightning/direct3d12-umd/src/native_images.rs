@@ -388,7 +388,7 @@ impl HeapShape {
             && matches!(self.memory_pool,IMAGE_MEMORY_L0|IMAGE_MEMORY_L1)
             && (self.heap_flags&IMAGE_HEAP_PRIMARY==0 || self.memory_pool==IMAGE_MEMORY_L1)
             && self.cpu_page == IMAGE_CPU_NOT_AVAILABLE
-            && matches!(self.heap_flags,0|2|0x22|IMAGE_HEAP_PRIMARY|IMAGE_HEAP_RT_DS|0x30)
+            && matches!(self.heap_flags,0|2|0x22|IMAGE_HEAP_PRIMARY|0x12|IMAGE_HEAP_RT_DS|0x30|0x32)
             && self.creation_node <= IMAGE_NODE_MASK
             && self.visible_node <= IMAGE_NODE_MASK
             && self.reserved == 0
@@ -1827,7 +1827,15 @@ pub fn primary_info(image:&ImageLease)->Result<PrimaryInfo,i32>{
     })
 }
 
-/// Composition may read/write any admitted native image, not only scanout heaps.
+/// Returns whether this retained image was created on a scanout PRIMARY heap.
+pub fn is_primary(image:&ImageLease)->bool{
+    with_registry(|r|{
+        let p=&r[image.index];
+        p.state==State::Live && p.claim.resource_cookie==image.resource_cookie && p.references!=0 && p.primary
+    })
+}
+/// Composition and Flip-model swapchain backbuffers may use any admitted native
+/// image allocation, not only direct-scanout PRIMARY heaps.
 pub fn present_allocation(image:&ImageLease)->Result<(u32,u32),i32>{
     with_registry(|r|{
         let p=&r[image.index];

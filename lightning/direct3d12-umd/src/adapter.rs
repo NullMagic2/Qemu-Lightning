@@ -6547,11 +6547,16 @@ pub unsafe extern "C" fn ql_dx12_native_primary_present(list:usize,list_cookie:u
             let result=(||{
                 native_commands::present_image_state(list,list_cookie,&source,input.source,input.source_cookie,input.source_subresource)?;
                 if input.destination==0 {
-                    if input.source_subresource!=0{return Err(E_INVALIDARG);}
-                    let info=native_images::primary_info(&source)?;
-                    let status=native_objects::register_primary(device.0,device.1,(&info as *const native_images::PrimaryInfo).cast());
-                    if status!=0{return Err(status);}
-                    Ok(native_commands::PresentOutput{source_allocation:info.allocation,context,
+                    let source_allocation=if native_images::is_primary(&source) {
+                        if input.source_subresource!=0{return Err(E_INVALIDARG);}
+                        let info=native_images::primary_info(&source)?;
+                        let status=native_objects::register_primary(device.0,device.1,(&info as *const native_images::PrimaryInfo).cast());
+                        if status!=0{return Err(status);}
+                        info.allocation
+                    }else{
+                        native_images::present_allocation(&source)?.0
+                    };
+                    Ok(native_commands::PresentOutput{source_allocation,context,
                         added_work:native_commands::present_added_work(list,list_cookie),..native_commands::PresentOutput::default()})
                 }else{
                     let destination=native_images::retain_initialized_image(device.0,device.1,input.destination,input.destination_cookie)?;
@@ -6559,7 +6564,8 @@ pub unsafe extern "C" fn ql_dx12_native_primary_present(list:usize,list_cookie:u
                         native_commands::present_image_state(list,list_cookie,&destination,input.destination,input.destination_cookie,input.destination_subresource)?;
                         let(source_allocation,source_blob)=native_images::present_allocation(&source)?;
                         let(destination_allocation,destination_blob)=native_images::present_allocation(&destination)?;
-                        Ok(native_commands::PresentOutput{source_allocation,destination_allocation,context,added_work:1,reserved:0,
+                        Ok(native_commands::PresentOutput{source_allocation,destination_allocation,context,
+                            added_work:native_commands::present_added_work(list,list_cookie),reserved:0,
                             packet:native_commands::PresentPacket{magic:0x31544e5352504c51,version:1,bytes:32,
                                 source_blob,destination_blob,source_subresource:input.source_subresource,destination_subresource:input.destination_subresource}})
                     })();native_images::release_initialized_image(destination);result

@@ -623,7 +623,7 @@ static void check_present_residency(void)
     CHECK(QlgMiniportPresent(&context, &present) == STATUS_SUCCESS);
     CHECK(present.pPatchLocationListOut == patches + 1);
 
-    /* The MMIO flip path supplies no DMA or patch buffers. */
+    /* The MMIO and WDDM 2.0+ virtual flip paths supply no DMA or patch buffers. */
     RtlZeroMemory(&present, sizeof(present));
     present.pAllocationList = allocations;
     present.Flags.Flip = 1;
@@ -631,6 +631,8 @@ static void check_present_residency(void)
     CHECK(QlgMiniportPresent(&context, &present) == STATUS_SUCCESS);
     CHECK(!present.pDmaBuffer && !present.pDmaBufferPrivateData &&
           !present.pPatchLocationListOut && !present.MultipassOffset);
+    present.Flags.FlipWithNoWait = 0;
+    CHECK(QlgMiniportPresent(&context, &present) == STATUS_SUCCESS);
     present.Flags.Flip = 0;
     present.Flags.FlipWithNoWait = 0;
     present.Flags.Blt = 1;
