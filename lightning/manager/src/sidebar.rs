@@ -90,7 +90,7 @@ impl Sidebar {
                     (
                         id,
                         view.machine.name.clone(),
-                        Power::of(view),
+                        state.power_of(view),
                         state.selected == Some(id),
                     )
                 })

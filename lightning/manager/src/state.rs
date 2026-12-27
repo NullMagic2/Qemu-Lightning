@@ -3,6 +3,7 @@
 //! Created: 2026-12-25
 //! Architecture: Plain data with no toolkit types, so selection and filtering are unit tested.
 use crate::model::{Machine, UsbDevice, View};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,6 +101,9 @@ pub struct UsbList {
 pub struct State {
     pub views: Vec<View>,
     pub selected: Option<Uuid>,
+    /// VMs running in another manager window of the same user that this window
+    /// explicitly connected to by clicking Start.
+    pub attached: HashSet<Uuid>,
     pub query: String,
     pub tab: Tab,
     /// The display fills the window; the desktop may also have made the window full screen.
@@ -118,6 +122,28 @@ impl State {
             .find(|view| Some(view.machine.id) == self.selected)
     }
 
+    /// True when this window may show and connect to a running VM's live session:
+    /// the current OS user owns the VM, and either this window started it or the
+    /// user explicitly clicked Start in this window to attach to it.
+    pub fn is_attached(&self, view: &View) -> bool {
+        view.user_owned && (view.owned || self.attached.contains(&view.machine.id))
+    }
+
+    /// Power state presented by this manager window. A second manager instance
+    /// starts disconnected (Powered off) until the user explicitly clicks Start.
+    pub fn power_of(&self, view: &View) -> Power {
+        let actual = Power::of(view);
+        if actual == Power::Off || self.is_attached(view) {
+            actual
+        } else {
+            Power::Off
+        }
+    }
+
+    pub fn attach(&mut self, id: Uuid) {
+        self.attached.insert(id);
+    }
+
     /// Machines whose names contain the search text, in library order.
     pub fn listed(&self) -> Vec<&View> {
         let query = self.query.trim().to_lowercase();
@@ -131,9 +157,18 @@ impl State {
     pub fn replace(&mut self, views: Vec<View>) -> bool {
         let previous = self.selected;
         self.views = views;
+        self.attached.retain(|id| {
+            self.views
+                .iter()
+                .any(|v| v.machine.id == *id && v.user_owned && Power::of(v) != Power::Off)
+        });
 
         if self.current().is_none() {
-            self.selected = self.views.first().map(|view| view.machine.id);
+            self.selected = self
+                .views
+                .iter()
+                .find(|view| view.user_owned)
+                .map(|view| view.machine.id);
         }
         let changed = self.selected != previous;
 

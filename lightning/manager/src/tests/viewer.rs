@@ -241,6 +241,36 @@ fn sealed_shm_exports_zero_copy_dmabuf_when_udmabuf_is_available() {
 }
 
 #[test]
+fn vga_character_grid_stays_text_mode_even_when_hello_lacks_vga_text_flag() {
+    let (mut viewer, server) = pair();
+    let hello = wire::HelloPayload {
+        width: 720,
+        height: 400,
+        console_count: 1,
+        flags: wire::HELLO_FLAG_MODE_KNOWN,
+    };
+    server.send(wire::MSG_HELLO, &hello, &[]);
+    let stride = 720 * 4;
+    let size = (stride * 400) as usize;
+    let pixels = crate::display::direct::SharedPixels::new(size);
+    if let crate::display::direct::SharedPixels::Mapped { ref memfd, .. } = pixels {
+        let meta = wire::ScanoutShmPayload {
+            width: 720,
+            height: 400,
+            stride,
+            format: 0x3432_5258,
+            size: size as u64,
+        };
+        server.send(wire::MSG_SCANOUT_SHM, &meta, &[memfd.as_raw_fd()]);
+        let _ = read(&mut viewer);
+        assert!(
+            viewer.text_mode(),
+            "720x400 SHM surface must stretch as text mode in fullscreen even before QEMU_VGA_TEXT_FLAG arrives"
+        );
+    }
+}
+
+#[test]
 #[ignore]
 fn bench_ordinary_memory_gpu_and_cpu_paths() {
     use crate::display::{

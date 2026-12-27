@@ -476,17 +476,33 @@ impl Display {
     }
 
     pub fn render(&self, app: &App, power: Option<Power>, expanded: bool) -> UiResult {
-        self.0.screen.set_fullscreen(expanded && app.is_fullscreen());
+        let fullscreen = expanded && app.is_fullscreen();
+        self.0.screen.set_fullscreen(fullscreen);
+        let radius = if !expanded {
+            RADIUS
+        } else if fullscreen {
+            0
+        } else {
+            corners::radius(app.window())
+        };
+        self.0.screen.set_radius(radius);
         let live = power.is_some_and(Power::on) && self.0.shown.get();
         let detached = self.0.detached.get();
         let problem = self.0.problem.borrow().clone();
-        let machine = app.read(|state| state.current().map(|view| view.machine.name.clone()));
+        let (machine, user_owned) = app.read(|state| {
+            match state.current() {
+                Some(view) => (Some(view.machine.name.clone()), view.user_owned),
+                None => (None, true),
+            }
+        });
         let shortcut = crate::shortcut::current().label();
         self.0.footer.render(app, expanded, &shortcut)?;
         if !expanded {
             widgets::set_shown(&self.0.expand.widget(), false)?;
         }
-        let key = format!("{power:?}{expanded}{live}{detached}{problem:?}{machine:?}{shortcut}");
+        let key = format!(
+            "{power:?}{expanded}{live}{detached}{problem:?}{machine:?}{user_owned}{shortcut}"
+        );
 
         if self.0.expanded.replace(expanded) != expanded {
             let glyph = if expanded {
@@ -508,7 +524,7 @@ impl Display {
         widgets::clear(&self.0.message)?;
 
         if !live || paused {
-            self.notice(app, power, problem.as_deref())?;
+            self.notice(app, power, user_owned, problem.as_deref())?;
         }
         let caption = tr(if expanded {
             "Leave full screen"
@@ -521,15 +537,22 @@ impl Display {
     }
 
     /// Text and the one useful button over an empty or paused screen.
-    fn notice(&self, app: &App, power: Option<Power>, problem: Option<&str>) -> UiResult {
+    fn notice(
+        &self,
+        app: &App,
+        power: Option<Power>,
+        user_owned: bool,
+        problem: Option<&str>,
+    ) -> UiResult {
         let message = &self.0.message;
         let detached = self.0.detached.get();
-        let text = match (power, problem) {
-            (_, Some(_)) => "Needs attention",
-            (None, _) => "No machine selected",
-            (Some(Power::Running), _) if detached => "Display open in another window",
-            (Some(Power::Running), _) => "Connecting to the display…",
-            (Some(power), _) => power.title(),
+        let text = match (power, user_owned, problem) {
+            (Some(_), false, _) => "This virtual machine belongs to another user.",
+            (_, _, Some(_)) => "Needs attention",
+            (None, _, _) => "No machine selected",
+            (Some(Power::Running), _, _) if detached => "Display open in another window",
+            (Some(Power::Running), _, _) => "Connecting to the display…",
+            (Some(power), _, _) => power.title(),
         };
         let title = widgets::label(tr(text), "")?;
         widgets::align(
@@ -539,7 +562,7 @@ impl Display {
         )?;
         let logo = app
             .read(|state| state.current().and_then(|view| icons::guest(&view.machine)))
-            .filter(|_| problem.is_none() && power == Some(Power::Off));
+            .filter(|_| user_owned && problem.is_none() && power == Some(Power::Off));
 
         if let Some(logo) = logo {
             let logo = icons::picture(logo, LOGO, LOGO)?;
@@ -547,31 +570,35 @@ impl Display {
         }
         widgets::add(message, title)?;
 
-        if let Some(problem) = problem {
+        if let Some(problem) = problem.filter(|_| user_owned) {
             let detail = widgets::paragraph(problem, "ql-detail", NOTICE_CHARACTERS)?;
             widgets::add(message, detail)?;
         }
-        let button = match (power, problem) {
-            (_, Some(_)) => {
-                let button = widgets::button(None, tr("Reconnect display"), "ql-berry")?;
-                let app = app.clone();
-                button.connect_clicked(move |_| app.reconnect_display())?;
-                Some(button)
+        let button = if !user_owned {
+            None
+        } else {
+            match (power, problem) {
+                (_, Some(_)) => {
+                    let button = widgets::button(None, tr("Reconnect display"), "ql-berry")?;
+                    let app = app.clone();
+                    button.connect_clicked(move |_| app.reconnect_display())?;
+                    Some(button)
+                }
+                (Some(Power::Running), _) if detached => {
+                    let button = widgets::button(None, tr("Reconnect display"), "ql-berry")?;
+                    let app = app.clone();
+                    button.connect_clicked(move |_| app.reconnect_display())?;
+                    Some(button)
+                }
+                (Some(Power::Off), _) => {
+                    let button = widgets::button(None, tr("Start"), "ql-berry")?;
+                    let app = app.clone();
+                    button.connect_clicked(move |_| app.toggle_power())?;
+                    Some(button)
+                }
+                (Some(Power::Paused), _) => Some(controls::toggle(app, Power::Paused, true)?),
+                _ => None,
             }
-            (Some(Power::Running), _) if detached => {
-                let button = widgets::button(None, tr("Reconnect display"), "ql-berry")?;
-                let app = app.clone();
-                button.connect_clicked(move |_| app.reconnect_display())?;
-                Some(button)
-            }
-            (Some(Power::Off), _) => {
-                let button = widgets::button(None, tr("Start"), "ql-berry")?;
-                let app = app.clone();
-                button.connect_clicked(move |_| app.toggle_power())?;
-                Some(button)
-            }
-            (Some(Power::Paused), _) => Some(controls::toggle(app, Power::Paused, true)?),
-            _ => None,
         };
 
         if let Some(button) = button {
@@ -588,10 +615,12 @@ impl Display {
 
     /// An expanded display fills the window and shares its corners.
     fn expand(&self, app: &App, expanded: bool) -> UiResult {
-        let radius = if expanded {
-            corners::radius(app.window())
-        } else {
+        let radius = if !expanded {
             RADIUS
+        } else if app.is_fullscreen() {
+            0
+        } else {
+            corners::radius(app.window())
         };
         self.0.screen.set_radius(radius);
 

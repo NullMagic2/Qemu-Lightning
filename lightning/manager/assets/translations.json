@@ -1464,5 +1464,10 @@
     "Tela aberta em outra janela",
     "Η οθόνη είναι ανοιχτή σε άλλο παράθυρο",
     "Pantalla abierta en otra ventana"
+  ],
+  "This virtual machine belongs to another user.": [
+    "Esta máquina virtual pertence a outro usuário.",
+    "Αυτή η εικονική μηχανή ανήκει σε άλλον χρήστη.",
+    "Esta máquina virtual pertenece a otro usuario."
   ]
 }

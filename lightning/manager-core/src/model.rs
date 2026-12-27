@@ -240,10 +240,25 @@ pub struct Machine {
     /// With NAT, restrict outbound traffic to the internet. Requires lightning-network.
     #[serde(default)]
     pub internet_only: bool,
+    /// Host OS UID that owns this VM definition, when recorded.
+    #[serde(default)]
+    pub owner_uid: Option<u32>,
 }
 
 fn enabled_by_default() -> bool {
     true
+}
+
+pub fn current_uid() -> u32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid` is thread-safe and has no preconditions.
+        unsafe { libc::geteuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
 }
 
 impl Machine {
@@ -279,6 +294,7 @@ impl Machine {
             guest_agent: false,
             guest_packages: Vec::new(),
             internet_only: false,
+            owner_uid: Some(current_uid()),
         }
     }
 
@@ -463,6 +479,9 @@ pub struct View {
     /// True when this manager session launched the running VM (and owns its helper processes).
     #[serde(default = "default_owned")]
     pub owned: bool,
+    /// True when the current OS user owns this VM.
+    #[serde(default = "default_owned")]
+    pub user_owned: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

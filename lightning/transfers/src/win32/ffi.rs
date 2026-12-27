@@ -41,6 +41,7 @@ pub const E_OUTOFMEMORY: Hr = 0x8007_000eu32 as i32;
 pub const STG_E_INVALIDFUNCTION: Hr = 0x8003_0001u32 as i32;
 pub const STG_E_ACCESSDENIED: Hr = 0x8003_0005u32 as i32;
 pub const STG_E_READFAULT: Hr = 0x8003_001eu32 as i32;
+pub const HRESULT_ERROR_CANCELLED: Hr = 0x8007_04c7u32 as i32;
 pub const OLE_E_ADVISENOTSUPPORTED: Hr = 0x8004_0003u32 as i32;
 pub const DV_E_FORMATETC: Hr = 0x8004_0064u32 as i32;
 pub const DV_E_LINDEX: Hr = 0x8004_0068u32 as i32;
@@ -460,6 +461,8 @@ extern "system" {
         show: i32,
     ) -> isize;
     pub fn SHCreateStdEnumFmtEtc(count: u32, formats: *const FormatEtc, out: OutHandle) -> Hr;
+    pub fn SHSimpleIDListFromPath(path: *const u16) -> Handle;
+    pub fn SHCreateItemFromIDList(pidl: Handle, riid: *const Guid, out: OutHandle) -> Hr;
     pub fn ILCreateFromPathW(path: *const u16) -> Handle;
     pub fn ILGetSize(pidl: Handle) -> u32;
     pub fn ILFree(pidl: Handle);

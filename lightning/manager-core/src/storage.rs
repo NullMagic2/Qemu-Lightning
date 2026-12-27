@@ -271,7 +271,7 @@ pub fn open_machine(image_tool: &Path, path: &Path) -> Result<Machine> {
     let path = path
         .canonicalize()
         .context("The selected VM file could not be opened")?;
-    let machine = if path.extension().and_then(|v| v.to_str()) == Some("json") {
+    let mut machine = if path.extension().and_then(|v| v.to_str()) == Some("json") {
         let mut bytes = Vec::new();
         File::open(&path)?
             .take(MAX_DEFINITION_BYTES + 1)
@@ -325,6 +325,7 @@ pub fn open_machine(image_tool: &Path, path: &Path) -> Result<Machine> {
         });
         machine
     };
+    machine.owner_uid = Some(crate::model::current_uid());
     machine.validate()?;
     Ok(machine)
 }

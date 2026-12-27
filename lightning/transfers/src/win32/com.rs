@@ -33,32 +33,24 @@ const IID_ISEQUENTIALSTREAM: Guid = Guid::new(
 const IID_IDATAOBJECT: Guid = Guid::ole_iid(0x10e);
 const IID_IDROPSOURCE: Guid = Guid::ole_iid(0x121);
 const IID_IDROPTARGET: Guid = Guid::ole_iid(0x122);
-const IID_ISHELLBROWSER: Guid = Guid::ole_iid(0x0002_14e2);
-const IID_ISHELLVIEW: Guid = Guid::ole_iid(0x0002_14e3);
 const IID_ISHELLFOLDER: Guid = Guid::ole_iid(0x0002_14e6);
-const CLSID_SHELLWINDOWS: Guid = Guid::new(
-    0x9ba0_5972,
-    0xf6a8,
-    0x11cf,
-    [0xa4, 0x42, 0x00, 0xa0, 0xc9, 0x0a, 0x8f, 0x39],
+const IID_ISHELLITEM: Guid = Guid::new(
+    0x4382_6d1e,
+    0xe718,
+    0x42ee,
+    [0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe],
 );
-const IID_ISHELLWINDOWS: Guid = Guid::new(
-    0x85cb_6900,
-    0x4d95,
-    0x11cf,
-    [0x96, 0x0c, 0x00, 0x80, 0xc7, 0xf4, 0xee, 0x85],
+const CLSID_PROGRESS_DIALOG: Guid = Guid::new(
+    0xf838_3852,
+    0xfcd3,
+    0x11d1,
+    [0xa6, 0xb9, 0x00, 0x60, 0x97, 0xdf, 0x5b, 0xd4],
 );
-const IID_ISERVICEPROVIDER: Guid = Guid::new(
-    0x6d51_40c1,
-    0x7436,
-    0x11ce,
-    [0x80, 0x34, 0x00, 0xaa, 0x00, 0x60, 0x09, 0xfa],
-);
-const SID_STOPLEVELBROWSER: Guid = Guid::new(
-    0x4c96_be40,
-    0x915c,
-    0x11cf,
-    [0x99, 0xd3, 0x00, 0xaa, 0x00, 0x4a, 0xe8, 0x37],
+const IID_IOPERATIONS_PROGRESS_DIALOG: Guid = Guid::new(
+    0x0c9f_b851,
+    0xe5c9,
+    0x43eb,
+    [0xa3, 0x70, 0xf0, 0x67, 0x7b, 0x13, 0x87, 0x4c],
 );
 const IID_IDATAOBJECTASYNCCAPABILITY: Guid = Guid::new(
     0x3d8b_0590,
@@ -713,143 +705,31 @@ struct IShellFolderVtable {
         unsafe extern "system" fn(ffi::Handle, ffi::Handle, *const Guid, ffi::OutHandle) -> Hr,
 }
 
-#[repr(C)]
-#[derive(Default)]
-struct Variant {
-    vt: u16,
-    reserved1: u16,
-    reserved2: u16,
-    reserved3: u16,
-    data: [u64; 2],
-}
-
-const _: () = assert!(std::mem::size_of::<Variant>() == 24);
-
-#[repr(C)]
-struct IShellWindowsVtable {
-    base: UnknownVtable,
-    before_find_window_sw: [usize; 12],
-    find_window_sw: unsafe extern "system" fn(
-        ffi::Handle,
-        *mut Variant,
-        *mut Variant,
-        i32,
-        *mut i32,
-        i32,
-        ffi::OutHandle,
-    ) -> Hr,
-}
-
-#[repr(C)]
-struct IServiceProviderVtable {
-    base: UnknownVtable,
-    query_service:
-        unsafe extern "system" fn(ffi::Handle, *const Guid, *const Guid, ffi::OutHandle) -> Hr,
-}
-
-#[repr(C)]
-struct IShellBrowserVtable {
-    base: UnknownVtable,
-    before_query_active_shell_view: [usize; 12],
-    query_active_shell_view: unsafe extern "system" fn(ffi::Handle, ffi::OutHandle) -> Hr,
-}
-
-#[repr(C)]
-struct IShellViewVtable {
-    base: UnknownVtable,
-    before_get_item_object: [usize; 12],
-    get_item_object:
-        unsafe extern "system" fn(ffi::Handle, u32, *const Guid, ffi::OutHandle) -> Hr,
-}
-
-/// Obtain the live Desktop `IDropTarget` hosted inside `explorer.exe` itself via
-/// `CLSID_ShellWindows` -> `IShellWindows::FindWindowSW(SWC_DESKTOP)` ->
-/// `IServiceProvider::QueryService(SID_STopLevelBrowser, IID_IShellBrowser)` ->
-/// `IShellBrowser::QueryActiveShellView` -> `IShellView::GetItemObject(SVGIO_BACKGROUND, IID_IDropTarget)`.
-fn explorer_desktop_drop_target() -> io::Result<ComPtr> {
-    const CLSCTX_INPROC_OR_LOCAL_SERVER: u32 = 1 | 4;
-    const SWC_DESKTOP: i32 = 8;
-    const SWFO_NEEDDISPATCH: i32 = 1;
-    const SVGIO_BACKGROUND: u32 = 0;
-
-    let shell_windows = ComPtr::create(|out| unsafe {
-        ffi::CoCreateInstance(
-            &CLSID_SHELLWINDOWS,
-            ptr::null_mut(),
-            CLSCTX_INPROC_OR_LOCAL_SERVER,
-            &IID_ISHELLWINDOWS,
-            out,
-        )
-    })?;
-    let mut empty_loc = Variant::default();
-    let mut empty_root = Variant::default();
-    let mut desktop_hwnd: i32 = 0;
-    let disp = ComPtr::create(|out| unsafe {
-        (shell_windows.vtable::<IShellWindowsVtable>().find_window_sw)(
-            shell_windows.as_raw(),
-            &mut empty_loc,
-            &mut empty_root,
-            SWC_DESKTOP,
-            &mut desktop_hwnd,
-            SWFO_NEEDDISPATCH,
-            out,
-        )
-    })?;
-    let provider = disp.query_interface(&IID_ISERVICEPROVIDER)?;
-    let browser = ComPtr::create(|out| unsafe {
-        (provider.vtable::<IServiceProviderVtable>().query_service)(
-            provider.as_raw(),
-            &SID_STOPLEVELBROWSER,
-            &IID_ISHELLBROWSER,
-            out,
-        )
-    })?;
-    let view = ComPtr::create(|out| unsafe {
-        (browser.vtable::<IShellBrowserVtable>().query_active_shell_view)(browser.as_raw(), out)
-    })?;
-    let _ = IID_ISHELLVIEW;
-    ComPtr::create(|out| unsafe {
-        (view.vtable::<IShellViewVtable>().get_item_object)(
-            view.as_raw(),
-            SVGIO_BACKGROUND,
-            &IID_IDROPTARGET,
-            out,
-        )
-    })
-}
-
-/// Drop `data` onto the Windows Desktop, preferring `explorer.exe`'s live Desktop `IShellView`
-/// `IDropTarget` (so the copy runs inside `explorer.exe` with Windows 11's modern speed-graph
-/// progress window and places icons at `point`), falling back to `SHBindToObject` on `folder_pidl`.
+/// Drop `data` directly onto the filesystem Desktop folder (`FOLDERID_Desktop`) via `SHBindToObject`
+/// and `IShellFolder::CreateViewObject(IID_IDropTarget)`.
 pub fn drop_on_desktop(
     folder_pidl: ffi::Handle,
     owner: Hwnd,
     data: &ComPtr,
     point: ffi::Point,
-) -> io::Result<bool> {
-    let (drop_target, via_explorer) = match explorer_desktop_drop_target() {
-        Ok(target) => (target, true),
-        Err(_) => {
-            let folder = ComPtr::create(|out| unsafe {
-                ffi::SHBindToObject(
-                    ptr::null_mut(),
-                    folder_pidl,
-                    ptr::null_mut(),
-                    &IID_ISHELLFOLDER,
-                    out,
-                )
-            })?;
-            let target = ComPtr::create(|out| unsafe {
-                (folder.vtable::<IShellFolderVtable>().create_view_object)(
-                    folder.as_raw(),
-                    owner.as_raw(),
-                    &IID_IDROPTARGET,
-                    out,
-                )
-            })?;
-            (target, false)
-        }
-    };
+) -> io::Result<()> {
+    let folder = ComPtr::create(|out| unsafe {
+        ffi::SHBindToObject(
+            ptr::null_mut(),
+            folder_pidl,
+            ptr::null_mut(),
+            &IID_ISHELLFOLDER,
+            out,
+        )
+    })?;
+    let drop_target = ComPtr::create(|out| unsafe {
+        (folder.vtable::<IShellFolderVtable>().create_view_object)(
+            folder.as_raw(),
+            owner.as_raw(),
+            &IID_IDROPTARGET,
+            out,
+        )
+    })?;
     let mut effect = DROPEFFECT_COPY;
     check_hr(unsafe {
         (drop_target.vtable::<DropTargetVtable>().enter)(
@@ -884,8 +764,157 @@ pub fn drop_on_desktop(
             point,
             &mut effect,
         )
-    })?;
-    Ok(via_explorer)
+    })
+}
+
+pub const PDOPS_RUNNING: u32 = 1;
+pub const PDOPS_PAUSED: u32 = 2;
+pub const PDOPS_CANCELLED: u32 = 3;
+
+#[repr(C)]
+struct IOperationsProgressDialogVtable {
+    base: UnknownVtable,
+    start_progress_dialog: unsafe extern "system" fn(ffi::Handle, ffi::Handle, u32) -> Hr,
+    stop_progress_dialog: unsafe extern "system" fn(ffi::Handle) -> Hr,
+    set_operation: unsafe extern "system" fn(ffi::Handle, u32) -> Hr,
+    set_mode: unsafe extern "system" fn(ffi::Handle, u32) -> Hr,
+    update_progress: unsafe extern "system" fn(ffi::Handle, u64, u64, u64, u64, u64, u64) -> Hr,
+    update_locations:
+        unsafe extern "system" fn(ffi::Handle, ffi::Handle, ffi::Handle, ffi::Handle) -> Hr,
+    reset_timer: unsafe extern "system" fn(ffi::Handle) -> Hr,
+    pause_timer: unsafe extern "system" fn(ffi::Handle) -> Hr,
+    resume_timer: unsafe extern "system" fn(ffi::Handle) -> Hr,
+    get_milliseconds: unsafe extern "system" fn(ffi::Handle, *mut u64, *mut u64) -> Hr,
+    get_operation_status: unsafe extern "system" fn(ffi::Handle, *mut u32) -> Hr,
+}
+
+fn simple_shell_item(path: &std::path::Path) -> Option<ComPtr> {
+    let wide = super::wide_os(path.as_os_str());
+    let pidl = unsafe { ffi::SHSimpleIDListFromPath(wide.as_ptr()) };
+    if pidl.is_null() {
+        return None;
+    }
+    let item = ComPtr::create(|out| unsafe {
+        ffi::SHCreateItemFromIDList(pidl, &IID_ISHELLITEM, out)
+    })
+    .ok();
+    unsafe {
+        ffi::ILFree(pidl);
+    }
+    item
+}
+
+/// Native Windows Explorer copy progress window (`CLSID_ProgressDialog` / `IOperationsProgressDialog`)
+/// with real-time byte/speed graph updates, Pause/Resume, and Cancel support.
+pub struct OperationsProgressDialog {
+    inner: ComPtr,
+}
+
+impl OperationsProgressDialog {
+    pub fn start_copy(show_destination: bool) -> io::Result<Self> {
+        const CLSCTX_INPROC_SERVER: u32 = 1;
+        const OPPROGDLG_ENABLEPAUSE: u32 = 0x80;
+        const OPPROGDLG_DONTDISPLAYSOURCEPATH: u32 = 0x200;
+        const OPPROGDLG_DONTDISPLAYDESTPATH: u32 = 0x400;
+        const SPACTION_COPYING: u32 = 2;
+        const PDM_RUN: u32 = 1;
+
+        let inner = ComPtr::create(|out| unsafe {
+            ffi::CoCreateInstance(
+                &CLSID_PROGRESS_DIALOG,
+                ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_IOPERATIONS_PROGRESS_DIALOG,
+                out,
+            )
+        })?;
+        let mut flags = OPPROGDLG_ENABLEPAUSE | OPPROGDLG_DONTDISPLAYSOURCEPATH;
+        if !show_destination {
+            flags |= OPPROGDLG_DONTDISPLAYDESTPATH;
+        }
+        check_hr(unsafe {
+            (inner
+                .vtable::<IOperationsProgressDialogVtable>()
+                .start_progress_dialog)(inner.as_raw(), ptr::null_mut(), flags)
+        })?;
+        let _ = unsafe {
+            (inner
+                .vtable::<IOperationsProgressDialogVtable>()
+                .set_operation)(inner.as_raw(), SPACTION_COPYING)
+        };
+        let _ = unsafe {
+            (inner.vtable::<IOperationsProgressDialogVtable>().set_mode)(inner.as_raw(), PDM_RUN)
+        };
+        Ok(Self { inner })
+    }
+
+    pub fn update(&self, bytes_done: u64, bytes_total: u64, items_done: u64, items_total: u64) {
+        let total_b = bytes_total.max(bytes_done).max(1);
+        let total_i = items_total.max(items_done).max(1);
+        unsafe {
+            let _ = (self
+                .inner
+                .vtable::<IOperationsProgressDialogVtable>()
+                .update_progress)(
+                self.inner.as_raw(),
+                bytes_done,
+                total_b,
+                bytes_done,
+                total_b,
+                items_done,
+                total_i,
+            );
+        }
+    }
+
+    pub fn set_locations(
+        &self,
+        target_dir: Option<&std::path::Path>,
+        current_item: &std::path::Path,
+    ) {
+        let target = target_dir.and_then(simple_shell_item);
+        let item = simple_shell_item(current_item);
+        if target.is_none() && item.is_none() {
+            return;
+        }
+        unsafe {
+            let _ = (self
+                .inner
+                .vtable::<IOperationsProgressDialogVtable>()
+                .update_locations)(
+                self.inner.as_raw(),
+                ptr::null_mut(),
+                target.as_ref().map_or(ptr::null_mut(), ComPtr::as_raw),
+                item.as_ref().map_or(ptr::null_mut(), ComPtr::as_raw),
+            );
+        }
+    }
+
+    pub fn status(&self) -> u32 {
+        let mut status = PDOPS_RUNNING;
+        let hr = unsafe {
+            (self
+                .inner
+                .vtable::<IOperationsProgressDialogVtable>()
+                .get_operation_status)(self.inner.as_raw(), &mut status)
+        };
+        if hr < 0 {
+            PDOPS_RUNNING
+        } else {
+            status
+        }
+    }
+}
+
+impl Drop for OperationsProgressDialog {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = (self
+                .inner
+                .vtable::<IOperationsProgressDialogVtable>()
+                .stop_progress_dialog)(self.inner.as_raw());
+        }
+    }
 }
 
 // ============================================================================
@@ -964,6 +993,9 @@ unsafe extern "system" fn stream_read(
         match reader.read_bytes(&mut slice[total..]) {
             Ok(0) => break,
             Ok(n) => total += n,
+            Err(err) if err.raw_os_error() == Some(ffi::HRESULT_ERROR_CANCELLED) => {
+                return ffi::HRESULT_ERROR_CANCELLED;
+            }
             Err(_) => return ffi::STG_E_READFAULT,
         }
     }
@@ -1041,6 +1073,9 @@ unsafe extern "system" fn stream_copy_to(
         let n = match reader.read_bytes(&mut buf[..want]) {
             Ok(0) => break,
             Ok(n) => n,
+            Err(err) if err.raw_os_error() == Some(ffi::HRESULT_ERROR_CANCELLED) => {
+                return ffi::HRESULT_ERROR_CANCELLED;
+            }
             Err(_) => return ffi::STG_E_READFAULT,
         };
         total_read += n as u64;
@@ -1150,6 +1185,7 @@ pub trait VirtualDataProvider: 'static {
     fn hglobal_formats(&self) -> Vec<u16>;
     fn render_hglobal(&self, format: u16) -> Option<Vec<u8>>;
     fn open_file_stream(&self, index: usize) -> Option<ComPtr>;
+    fn on_start_operation(&self) {}
     fn on_end_operation(&self) {}
 }
 
@@ -1385,6 +1421,7 @@ unsafe extern "system" fn vasync_get_mode(this: ffi::Handle, out: *mut i32) -> H
 unsafe extern "system" fn vasync_start(this: ffi::Handle, _reserved: ffi::Handle) -> Hr {
     let obj = &*vdata_from_async(this);
     obj.in_operation.store(true, Ordering::Release);
+    obj.provider.on_start_operation();
     ffi::S_OK
 }
 

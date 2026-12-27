@@ -100,6 +100,7 @@ fn settings_page_and_modals_construct() -> UiResult {
             state: "stopped".into(),
             details: String::new(),
             owned: true,
+            user_owned: true,
         }]);
     });
     let page = widgets::column(0);
@@ -194,7 +195,7 @@ fn inline_audio_controls_and_expansion_survive_refresh() -> UiResult {
     app.update(|s| {
         s.replace(vec![crate::model::View {
             muted: None,
-            machine: m.clone(), state: "stopped".into(), details: String::new(), owned: true,
+            machine: m.clone(), state: "stopped".into(), details: String::new(), owned: true, user_owned: true,
         }]);
     });
     let build = || -> UiResult<OwnedWidget> {

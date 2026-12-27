@@ -3,16 +3,20 @@
 //! Created: 2026-12-26
 //! Architecture:
 //!   - Host -> Guest: COM `VirtualFilesData` (`CFSTR_FILEDESCRIPTORW` + `CFSTR_FILECONTENTS` IStream
-//!     + `IDataObjectAsyncCapability`) streams directly from host via `HOST_STREAM_READ`, triggering
-//!     Windows Explorer's native copy progress dialog with zero intermediate guest staging copies.
+//!     + `IDataObjectAsyncCapability`) streams directly from host via `HOST_STREAM_READ` while
+//!     driving Windows' native `IOperationsProgressDialog` (`CLSID_ProgressDialog`) on every chunk,
+//!     so even multi-GB single-file copies display real-time byte/speed progress, Pause, and Cancel.
 //!   - Guest -> Host: `serve_guest_stream_reads` serves byte-range reads from Windows files directly
 //!     to the host's read-only FUSE mount so Ubuntu / Nautilus shows its native copy progress dialog.
 
 use super::{
     win32::{
         clipboard,
-        com::{self, ComPtr, StreamReader, VirtualDataProvider, DROPEFFECT_COPY},
-        shell_drop,
+        com::{
+            self, ComPtr, OleInitGuard, OperationsProgressDialog, StreamReader,
+            VirtualDataProvider, DROPEFFECT_COPY, PDOPS_CANCELLED, PDOPS_PAUSED,
+        },
+        ffi, shell_drop, window as w32,
     },
     wire, Client,
 };
@@ -23,9 +27,280 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
+    thread,
+    time::{Duration, Instant},
 };
+
+/// Show the native Windows copy progress dialog immediately for transfers >= 4 MiB,
+/// or after 300 ms if a smaller/multi-file transfer is still streaming.
+const IMMEDIATE_PROGRESS_BYTES: u64 = 4 * 1024 * 1024;
+const DELAYED_PROGRESS_MS: u64 = 300;
+const PROGRESS_IDLE_CLOSE_MS: u64 = 1500;
+const PROGRESS_TICK_MS: u64 = 40;
+
+struct ProgressState {
+    total_files: u64,
+    total_bytes: u64,
+    target_dir: Option<PathBuf>,
+    active_streams: usize,
+    in_async_op: bool,
+    started_at: Option<Instant>,
+    last_activity: Instant,
+    bytes_done: u64,
+    files_done: u64,
+    current_name: String,
+    paused: bool,
+    cancelled: bool,
+    finished: bool,
+    worker_running: bool,
+}
+
+struct TransferProgress {
+    state: Mutex<ProgressState>,
+}
+
+impl TransferProgress {
+    fn new(entries: &[VirtualEntry], target_dir: Option<PathBuf>) -> Arc<Self> {
+        let mut total_files = 0u64;
+        let mut total_bytes = 0u64;
+        for entry in entries {
+            if !entry.is_dir {
+                total_files += 1;
+                total_bytes = total_bytes.saturating_add(entry.size);
+            }
+        }
+        Arc::new(Self {
+            state: Mutex::new(ProgressState {
+                total_files,
+                total_bytes,
+                target_dir,
+                active_streams: 0,
+                in_async_op: false,
+                started_at: None,
+                last_activity: Instant::now(),
+                bytes_done: 0,
+                files_done: 0,
+                current_name: String::new(),
+                paused: false,
+                cancelled: false,
+                finished: false,
+                worker_running: false,
+            }),
+        })
+    }
+
+    fn begin_async_op(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            if st.active_streams == 0 && !st.worker_running {
+                st.bytes_done = 0;
+                st.files_done = 0;
+                st.paused = false;
+                st.cancelled = false;
+                st.finished = false;
+                st.started_at = None;
+            }
+            st.in_async_op = true;
+            st.last_activity = Instant::now();
+        }
+    }
+
+    fn end_op(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.in_async_op = false;
+            st.paused = false;
+            if st.active_streams == 0 {
+                st.finished = true;
+            }
+        }
+    }
+
+    fn begin_stream(self: &Arc<Self>, relative_path: &str) {
+        let mut spawn_worker = false;
+        if let Ok(mut st) = self.state.lock() {
+            if st.active_streams == 0 && !st.worker_running {
+                st.bytes_done = 0;
+                st.files_done = 0;
+                st.paused = false;
+                st.cancelled = false;
+                st.finished = false;
+                st.started_at = None;
+            }
+            let now = Instant::now();
+            if st.started_at.is_none() {
+                st.started_at = Some(now);
+            }
+            st.active_streams += 1;
+            st.last_activity = now;
+            st.current_name = relative_path.replace('/', "\\");
+            if !st.worker_running && st.total_bytes >= IMMEDIATE_PROGRESS_BYTES {
+                st.worker_running = true;
+                spawn_worker = true;
+            }
+        }
+        if spawn_worker {
+            Self::spawn_dialog_thread(Arc::clone(self));
+        }
+    }
+
+    fn wait_or_cancel(self: &Arc<Self>, socket: &mut Option<TcpStream>) -> io::Result<()> {
+        loop {
+            let (paused, cancelled, spawn_worker) = {
+                let Ok(mut st) = self.state.lock() else {
+                    return Ok(());
+                };
+                let mut spawn = false;
+                if !st.worker_running
+                    && !st.cancelled
+                    && st
+                        .started_at
+                        .is_some_and(|t| t.elapsed() >= Duration::from_millis(DELAYED_PROGRESS_MS))
+                {
+                    st.worker_running = true;
+                    spawn = true;
+                }
+                (st.paused, st.cancelled, spawn)
+            };
+            if spawn_worker {
+                Self::spawn_dialog_thread(Arc::clone(self));
+            }
+            if cancelled {
+                *socket = None;
+                return Err(io::Error::from_raw_os_error(ffi::HRESULT_ERROR_CANCELLED));
+            }
+            if !paused {
+                return Ok(());
+            }
+            // Drop any idle TCP socket while paused so long user pauses never time out;
+            // `HostFileStream` reconnects seamlessly at `self.pos` upon resume.
+            *socket = None;
+            thread::sleep(Duration::from_millis(PROGRESS_TICK_MS));
+        }
+    }
+
+    fn record_bytes(self: &Arc<Self>, count: u64) {
+        let mut spawn_worker = false;
+        if let Ok(mut st) = self.state.lock() {
+            st.bytes_done = st.bytes_done.saturating_add(count);
+            st.last_activity = Instant::now();
+            if !st.worker_running
+                && !st.cancelled
+                && st
+                    .started_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(DELAYED_PROGRESS_MS))
+            {
+                st.worker_running = true;
+                spawn_worker = true;
+            }
+        }
+        if spawn_worker {
+            Self::spawn_dialog_thread(Arc::clone(self));
+        }
+    }
+
+    fn adjust_seek(&self, old_pos: u64, new_pos: u64) {
+        if let Ok(mut st) = self.state.lock() {
+            if new_pos >= old_pos {
+                st.bytes_done = st.bytes_done.saturating_add(new_pos - old_pos);
+            } else {
+                st.bytes_done = st.bytes_done.saturating_sub(old_pos - new_pos);
+            }
+            st.last_activity = Instant::now();
+        }
+    }
+
+    fn finish_stream(&self, completed_file: bool) {
+        if let Ok(mut st) = self.state.lock() {
+            st.active_streams = st.active_streams.saturating_sub(1);
+            if completed_file {
+                st.files_done = st.files_done.saturating_add(1);
+            }
+            st.last_activity = Instant::now();
+            if st.active_streams == 0 && (st.files_done >= st.total_files || st.cancelled) {
+                st.finished = true;
+                st.paused = false;
+            }
+        }
+    }
+
+    fn spawn_dialog_thread(progress: Arc<Self>) {
+        thread::spawn(move || {
+            w32::set_thread_dpi_aware_per_monitor_v2();
+            let Ok(_ole) = OleInitGuard::init() else {
+                if let Ok(mut st) = progress.state.lock() {
+                    st.worker_running = false;
+                }
+                return;
+            };
+            let target_dir = progress
+                .state
+                .lock()
+                .ok()
+                .and_then(|st| st.target_dir.clone());
+            let Ok(dialog) = OperationsProgressDialog::start_copy(target_dir.is_some()) else {
+                if let Ok(mut st) = progress.state.lock() {
+                    st.worker_running = false;
+                }
+                return;
+            };
+            let base_dir = target_dir
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(r"C:\"));
+            let mut shown_name = String::new();
+
+            loop {
+                w32::pump_pending_messages();
+                let dialog_status = dialog.status();
+                let snapshot = {
+                    let Ok(mut st) = progress.state.lock() else {
+                        break;
+                    };
+                    if dialog_status == PDOPS_CANCELLED {
+                        st.cancelled = true;
+                        st.paused = false;
+                        st.finished = true;
+                    } else {
+                        st.paused = dialog_status == PDOPS_PAUSED;
+                    }
+                    let idle_done = !st.in_async_op
+                        && st.active_streams == 0
+                        && !st.paused
+                        && st.last_activity.elapsed()
+                            >= Duration::from_millis(PROGRESS_IDLE_CLOSE_MS);
+                    if st.finished || idle_done {
+                        st.worker_running = false;
+                        st.paused = false;
+                        st.finished = false;
+                        st.started_at = None;
+                        break;
+                    }
+                    (
+                        st.bytes_done,
+                        st.total_bytes,
+                        st.files_done,
+                        st.total_files,
+                        st.current_name.clone(),
+                    )
+                };
+                let (bytes_done, total_bytes, files_done, total_files, current_name) = snapshot;
+                if !current_name.is_empty() && current_name != shown_name {
+                    shown_name = current_name;
+                    let leaf = shown_name
+                        .rsplit('\\')
+                        .next()
+                        .unwrap_or(&shown_name);
+                    dialog.set_locations(target_dir.as_deref(), &base_dir.join(leaf));
+                }
+                dialog.update(bytes_done, total_bytes, files_done, total_files);
+                w32::pump_pending_messages();
+                thread::sleep(Duration::from_millis(PROGRESS_TICK_MS));
+            }
+            drop(dialog);
+            w32::pump_pending_messages();
+        });
+    }
+}
 
 /// One virtual file or directory offered by the host for on-demand streaming into Windows.
 #[derive(Clone)]
@@ -45,6 +320,7 @@ struct HostFileStream {
     size: u64,
     pos: u64,
     socket: Option<TcpStream>,
+    progress: Arc<TransferProgress>,
     _keepalive: Arc<()>,
 }
 
@@ -67,6 +343,12 @@ impl HostFileStream {
     }
 }
 
+impl Drop for HostFileStream {
+    fn drop(&mut self) {
+        self.progress.finish_stream(self.pos >= self.size);
+    }
+}
+
 impl StreamReader for HostFileStream {
     fn size(&self) -> u64 {
         self.size
@@ -77,6 +359,7 @@ impl StreamReader for HostFileStream {
     }
 
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.progress.wait_or_cancel(&mut self.socket)?;
         if self.pos >= self.size || buf.is_empty() {
             return Ok(0);
         }
@@ -94,6 +377,7 @@ impl StreamReader for HostFileStream {
                 }
                 Ok(n) => {
                     self.pos += n as u64;
+                    self.progress.record_bytes(n as u64);
                     if self.pos >= self.size {
                         self.socket = None;
                     }
@@ -110,8 +394,10 @@ impl StreamReader for HostFileStream {
     fn seek_to(&mut self, pos: u64) -> io::Result<u64> {
         let clamped = pos.min(self.size);
         if clamped != self.pos {
+            let old = self.pos;
             self.socket = None;
             self.pos = clamped;
+            self.progress.adjust_seek(old, clamped);
         }
         Ok(self.pos)
     }
@@ -124,6 +410,7 @@ pub struct VirtualFilesData {
     extra_formats: Vec<(u16, Vec<u8>)>,
     done_ids: Vec<String>,
     done_sent: AtomicBool,
+    progress: Arc<TransferProgress>,
     keepalive: Arc<()>,
     cf_descriptor: u16,
     cf_contents: u16,
@@ -137,12 +424,24 @@ impl VirtualFilesData {
         extra_formats: Vec<(u16, Vec<u8>)>,
         done_ids: Vec<String>,
     ) -> Self {
+        Self::with_target_dir(client, entries, extra_formats, done_ids, None)
+    }
+
+    pub fn with_target_dir(
+        client: Client,
+        entries: Vec<VirtualEntry>,
+        extra_formats: Vec<(u16, Vec<u8>)>,
+        done_ids: Vec<String>,
+        target_dir: Option<PathBuf>,
+    ) -> Self {
+        let progress = TransferProgress::new(&entries, target_dir);
         Self {
             client,
             entries,
             extra_formats,
             done_ids,
             done_sent: AtomicBool::new(false),
+            progress,
             keepalive: Arc::new(()),
             cf_descriptor: clipboard::register_format(shell_drop::FILE_GROUP_DESCRIPTOR_W_NAME)
                 as u16,
@@ -157,6 +456,7 @@ impl VirtualFilesData {
     }
 
     fn notify_done(&self) {
+        self.progress.end_op();
         if self.done_ids.is_empty() || self.done_sent.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -224,6 +524,7 @@ impl VirtualDataProvider for VirtualFilesData {
         if entry.is_dir {
             return None;
         }
+        self.progress.begin_stream(&entry.relative_path);
         Some(com::create_istream(HostFileStream {
             client: self.client.clone(),
             stream_id: entry.stream_id.clone(),
@@ -231,8 +532,13 @@ impl VirtualDataProvider for VirtualFilesData {
             size: entry.size,
             pos: 0,
             socket: None,
+            progress: Arc::clone(&self.progress),
             _keepalive: Arc::clone(&self.keepalive),
         }))
+    }
+
+    fn on_start_operation(&self) {
+        self.progress.begin_async_op();
     }
 
     fn on_end_operation(&self) {

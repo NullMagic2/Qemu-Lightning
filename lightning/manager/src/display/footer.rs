@@ -22,8 +22,15 @@ pub struct Footer {
     last: RefCell<Option<(Option<bool>, Option<bool>, String)>>,
 }
 
+fn shown_power(app: &App, view: &View) -> Power {
+    app.read(|state| state.power_of(view))
+}
+
 fn audible(app: &App, view: &View) -> Option<bool> {
-    let power = Power::of(view);
+    if !view.user_owned {
+        return None;
+    }
+    let power = shown_power(app, view);
     if power == Power::Off {
         return Some(view.machine.audio.output);
     }
@@ -42,11 +49,13 @@ fn mute(app: &App) {
         return;
     };
     let id = view.machine.id;
-    if Power::of(&view) == Power::Off {
-        app.request(Request::SetHardware {
-            id,
-            setting: HardwareChange::Audio(AudioChange::Output(!on)),
-        });
+    if shown_power(app, &view) == Power::Off {
+        if Power::of(&view) == Power::Off {
+            app.request(Request::SetHardware {
+                id,
+                setting: HardwareChange::Audio(AudioChange::Output(!on)),
+            });
+        }
     } else if view.muted.is_some() {
         app.request(Request::SetMuted { id, muted: on });
     } else {
@@ -54,9 +63,10 @@ fn mute(app: &App) {
     }
 }
 
-fn link(view: &View) -> Option<bool> {
-    (!matches!(view.machine.network, Network::None)
-        && matches!(Power::of(view), Power::Running | Power::Paused | Power::Off))
+fn link(app: &App, view: &View) -> Option<bool> {
+    (view.user_owned
+        && !matches!(view.machine.network, Network::None)
+        && matches!(shown_power(app, view), Power::Running | Power::Paused | Power::Off))
     .then_some(view.machine.network_connected)
 }
 
@@ -100,7 +110,7 @@ impl Footer {
         let handle = app.clone();
         self.network.connect_clicked(move |_| {
             if let Some(view) = handle.current() {
-                if let Some(connected) = link(&view) {
+                if let Some(connected) = link(&handle, &view) {
                     handle.request(Request::SetNetwork {
                         id: view.machine.id,
                         connected: !connected,
@@ -118,7 +128,7 @@ impl Footer {
         }
         let view = app.current();
         let sound = view.as_ref().and_then(|v| audible(app, v));
-        let network = view.as_ref().and_then(link);
+        let network = view.as_ref().and_then(|v| link(app, v));
         let tip = format!("{} ({shortcut})", tr("Full screen"));
         let key = (sound, network, tip.clone());
         if self.last.borrow().as_ref() == Some(&key) {

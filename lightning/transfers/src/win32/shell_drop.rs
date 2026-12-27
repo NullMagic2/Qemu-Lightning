@@ -34,7 +34,6 @@ pub const PREFERRED_DROP_EFFECT_NAME: &str = "Preferred DropEffect";
 
 const FD_ATTRIBUTES: u32 = 0x0000_0004;
 const FD_FILESIZE: u32 = 0x0000_0040;
-const FD_PROGRESSUI: u32 = 0x0000_4000;
 const FD_UNICODE: u32 = 0x8000_0000;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
@@ -59,8 +58,9 @@ pub struct FileDescriptorW {
 const _: () = assert!(std::mem::size_of::<FileDescriptorW>() == 592);
 
 /// Encode a Win32 `FILEGROUPDESCRIPTORW` (`CFSTR_FILEDESCRIPTORW`) payload from
-/// `(relative_path_with_slashes, is_dir, size)` entries. Setting `FD_PROGRESSUI | FD_FILESIZE`
-/// instructs Windows Explorer to display its native copy progress dialog with accurate byte totals.
+/// `(relative_path_with_slashes, is_dir, size)` entries. Progress is driven directly
+/// via `IOperationsProgressDialog` (`CLSID_ProgressDialog`) per streamed chunk so single
+/// multi-GB files update continuously instead of waiting for `IStream::CopyTo` to return.
 pub fn encode_file_group_descriptor_w<'a, I>(entries: I) -> Vec<u8>
 where
     I: IntoIterator<Item = (&'a str, bool, u64)>,
@@ -71,9 +71,9 @@ where
     for (rel_path, is_dir, size) in items {
         let mut desc = FileDescriptorW {
             flags: if is_dir {
-                FD_ATTRIBUTES | FD_PROGRESSUI | FD_UNICODE
+                FD_ATTRIBUTES | FD_UNICODE
             } else {
-                FD_ATTRIBUTES | FD_FILESIZE | FD_PROGRESSUI | FD_UNICODE
+                FD_ATTRIBUTES | FD_FILESIZE | FD_UNICODE
             },
             clsid: [0; 16],
             sizel: [0, 0],
@@ -448,7 +448,7 @@ mod tests {
 
         let file = read_desc(1);
         assert_eq!(file.attributes, FILE_ATTRIBUTE_NORMAL);
-        assert_eq!(file.flags & FD_PROGRESSUI, FD_PROGRESSUI);
+        assert_eq!(file.flags & FD_FILESIZE, FD_FILESIZE);
         assert_eq!(
             ((file.file_size_high as u64) << 32) | file.file_size_low as u64,
             size_25_gib

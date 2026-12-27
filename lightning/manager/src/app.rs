@@ -120,7 +120,10 @@ impl App {
         self.command(Command::Connect(None));
 
         if let Some(id) = machine {
-            self.0.state.borrow_mut().selected = Some(id);
+            let mut state = self.0.state.borrow_mut();
+            state.selected = Some(id);
+            state.attach(id);
+            drop(state);
             self.command(Command::Run(Request::Action {
                 id,
                 action: Action::Start,
@@ -327,12 +330,24 @@ impl App {
         }
     }
 
-    /// The main control button: start, pause or resume.
+    /// The main control button: start (or attach to an already-running owned-user VM), pause or resume.
     pub fn toggle_power(&self) {
-        let Some(view) = self.current() else {
+        let Some((view, shown)) = self.read(|state| {
+            let view = state.current()?.clone();
+            let shown = state.power_of(&view);
+            Some((view, shown))
+        }) else {
             return;
         };
-        self.action(match Power::of(&view) {
+        if !view.user_owned {
+            self.error(tr("This virtual machine belongs to another user."));
+            return;
+        }
+        if shown == Power::Off && Power::of(&view) != Power::Off {
+            self.update(|state| state.attach(view.machine.id));
+            return;
+        }
+        self.action(match shown {
             Power::Off => Action::Start,
             Power::Paused => Action::Resume,
             Power::Running | Power::Busy | Power::Stopping => Action::Pause,
@@ -347,6 +362,7 @@ impl App {
         self.update(|state| {
             state.remote = is_remote;
             state.views.clear();
+            state.attached.clear();
             state.selected = None;
         });
         self.command(Command::Connect(remote));
@@ -357,12 +373,14 @@ impl App {
         self.request(Request::Save(machine));
     }
 
-    /// Keep one display connection, to the selected machine, while it has a running guest.
+    /// Keep one display connection, to the selected machine, while this window is attached to it.
     fn synchronize_display(&self) {
-        let wanted = self
-            .current()
-            .filter(|view| Power::of(view).on())
-            .map(|view| view.machine.id);
+        let wanted = self.read(|state| {
+            state
+                .current()
+                .filter(|view| state.power_of(view).on())
+                .map(|view| view.machine.id)
+        });
 
         if self.0.display.machine() == wanted {
             return;
@@ -380,6 +398,11 @@ impl App {
     }
 
     pub fn reconnect_display(&self) {
+        if let Some(view) = self.current() {
+            if view.user_owned && Power::of(&view) != Power::Off {
+                self.0.state.borrow_mut().attach(view.machine.id);
+            }
+        }
         self.0.display.stop();
         self.render_later();
     }
@@ -540,6 +563,7 @@ impl App {
                         && old.state == new.state
                         && old.details == new.details
                         && old.owned == new.owned
+                        && old.user_owned == new.user_owned
                 })
         });
 
@@ -586,9 +610,11 @@ impl App {
             }
             Origin::Console(id) => {
                 // Ignore stale console failures if the guest already powered off or is stopping.
-                let active = self
-                    .current()
-                    .is_some_and(|view| view.machine.id == id && Power::of(&view).on());
+                let active = self.read(|state| {
+                    state
+                        .current()
+                        .is_some_and(|view| view.machine.id == id && state.power_of(view).on())
+                });
                 if active {
                     self.0
                         .display

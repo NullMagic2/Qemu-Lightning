@@ -60,6 +60,42 @@ impl Backend {
     pub fn directory(&self, machine: &Machine) -> PathBuf {
         self.store.root.join(machine.id.to_string())
     }
+
+    pub fn machine_owner_uid(&self, machine: &Machine) -> u32 {
+        if let Some(uid) = machine.owner_uid {
+            return uid;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let uid_of = |path: &Path| fs::symlink_metadata(path).ok().map(|m| m.uid());
+            if let Some(uid) = uid_of(&self.directory(machine)) {
+                return uid;
+            }
+            if let Some(uid) = machine.disks.first().and_then(|d| uid_of(&d.path)) {
+                return uid;
+            }
+            if let Some(uid) = uid_of(&self.store.root.join("machines.json")) {
+                return uid;
+            }
+            if let Some(uid) = uid_of(&self.store.root) {
+                return uid;
+            }
+        }
+        current_uid()
+    }
+
+    pub fn user_owns(&self, machine: &Machine) -> bool {
+        self.machine_owner_uid(machine) == current_uid()
+    }
+
+    fn ensure_user_owns(&self, machine: &Machine) -> Result<()> {
+        ensure!(
+            self.user_owns(machine),
+            "This virtual machine belongs to another user."
+        );
+        Ok(())
+    }
     fn image_tool(&self) -> PathBuf {
         self.runtime.binaries.join("bin/qemu-img")
     }
@@ -180,7 +216,11 @@ impl Backend {
         match request {
             Request::BeginShutdown(id) => {
                 let machines = match id {
-                    Some(id) => vec![self.machine(id)?],
+                    Some(id) => {
+                        let machine = self.machine(id)?;
+                        self.ensure_user_owns(&machine)?;
+                        vec![machine]
+                    }
                     None => self.owned_machines(),
                 };
                 for machine in &machines {
@@ -197,6 +237,7 @@ impl Backend {
             Request::CloseWorkspace { force } => self.close_workspace(force, true),
             Request::Applications { id, change, inputs } => {
                 let machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 ensure!(machine.file_transfers, "Attach guest tools, then run QemuGuestSetup.exe in Windows.");
                 let data = self
                     .bridge(&machine)?
@@ -212,6 +253,7 @@ impl Backend {
                 capture,
             } => {
                 let machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 let running = self.runtime.alive(&machine)?;
                 let update = |machine: &mut Machine| {
                     machine.usb_devices.retain(|old| usb_id(old) != usb_id(&device));
@@ -267,6 +309,7 @@ impl Backend {
             }
             Request::SetMuted { id, muted } => {
                 let machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 ensure!(machine.audio.output && self.runtime.alive(&machine)?, "Audio unavailable");
                 self.runtime.qmp(&machine)?.execute(
                     "qom-set", json!({"path":"/","property":"x-lightning-muted","value":muted}),
@@ -275,6 +318,7 @@ impl Backend {
             }
             Request::SetNetwork { id, connected } => {
                 let mut machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 ensure!(
                     !matches!(machine.network, Network::None),
                     "Add a network adapter in Settings first."
@@ -290,6 +334,7 @@ impl Backend {
             }
             Request::SetClipboardSharing { id, enabled } => {
                 let mut machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 machine.clipboard_sharing = enabled;
                 self.store.save(machine.clone())?;
                 if let Some(bridge) = self.bridges.get(&machine.id).and_then(Weak::upgrade) {
@@ -299,6 +344,7 @@ impl Backend {
                 self.handle(Request::List)
             }
             Request::SetHardware { id, setting } => {
+                self.ensure_user_owns(&self.machine(id)?)?;
                 let runtime = &self.runtime;
                 self.store.edit_machine(id, |machine| {
                     runtime.stopped(machine)?;
@@ -339,6 +385,7 @@ impl Backend {
             }
             Request::PrepareGuestPackages { id, selected } => {
                 let mut machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 let running = self.runtime.alive(&machine)?;
                 machine.guest_packages = selected;
                 machine.validate()?;
@@ -374,6 +421,7 @@ impl Backend {
             }
             Request::SetupTransfers(id) => {
                 let mut machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 let running = self.runtime.alive(&machine)?;
                 let _reservation = if running { None } else { Some(self.reserve_vm(&machine)?) };
                 let bridge = if running { Some(self.bridge(&machine)?) } else { None };
@@ -423,6 +471,7 @@ impl Backend {
             }
             Request::DropFiles { id, paths, x, y } => {
                 let machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 ensure!(
                     machine.file_transfers && self.runtime.alive(&machine)?,
                     "Start Windows and install guest tools first."
@@ -444,6 +493,7 @@ impl Backend {
             }
             Request::SendFiles { id, paths } => {
                 let machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 ensure!(machine.file_transfers, "Set up guest file transfers first.");
                 // Offline queueing needs only the on-disk inbox. Keep the
                 // existing owner check for deliveries to a live guest.
@@ -496,8 +546,9 @@ impl Backend {
                 let mut views = Vec::new();
 
                 for machine in &self.store.catalog.machines {
+                    let user_owned = self.user_owns(machine);
                     let mut muted = None;
-                    let (state, details) = if self.runtime.alive(machine)? {
+                    let (state, details) = if user_owned && self.runtime.alive(machine)? {
                         match self
                             .runtime
                             .qmp(machine)
@@ -538,7 +589,8 @@ impl Backend {
                     };
                     views.push(View {
                         muted,
-                        owned: self.runtime.owns(machine.id),
+                        owned: user_owned && self.runtime.owns(machine.id),
+                        user_owned,
                         machine: machine.clone(),
                         state,
                         details,
@@ -546,9 +598,15 @@ impl Backend {
                 }
                 Ok(Reply::Machines(views))
             }
-            Request::Save(machine) => {
+            Request::Save(mut machine) => {
                 if let Ok(old) = self.machine(machine.id) {
+                    self.ensure_user_owns(&old)?;
                     self.runtime.stopped(&old)?;
+                    if machine.owner_uid.is_none() {
+                        machine.owner_uid = old.owner_uid.or_else(|| Some(self.machine_owner_uid(&old)));
+                    }
+                } else if machine.owner_uid.is_none() {
+                    machine.owner_uid = Some(current_uid());
                 }
                 machine.validate()?;
                 self.store.save(machine)?;
@@ -560,6 +618,7 @@ impl Backend {
                 mut machine,
                 disk_gib,
             } => {
+                machine.owner_uid = Some(current_uid());
                 machine.validate()?;
                 ensure!(
                     self.machine(machine.id).is_err(),
@@ -598,8 +657,12 @@ impl Backend {
             }
             Request::Action { id, action } => {
                 let mut machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
 
                 if matches!(action, Action::Start) {
+                    if self.runtime.alive(&machine)? {
+                        return Ok(Reply::Done("Connected to running VM.".into()));
+                    }
                     let reservation = self.reserve_vm(&machine)?;
                     self.runtime.stopped(&machine)?;
                     let mut bridge = None;
@@ -674,7 +737,9 @@ impl Backend {
                 ))
             }
             Request::Remove(id) => {
-                self.runtime.stopped(&self.machine(id)?)?;
+                let machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
+                self.runtime.stopped(&machine)?;
                 self.store.remove(id)?;
                 Ok(Reply::Done(
                     "Removed from library. Disk images and snapshots were preserved.".into(),
@@ -682,10 +747,12 @@ impl Backend {
             }
             Request::Clone { id, name } => {
                 let old = self.machine(id)?;
+                self.ensure_user_owns(&old)?;
                 self.runtime.stopped(&old)?;
                 let mut cloned = old.clone();
                 cloned.id = Uuid::new_v4();
                 cloned.name = name;
+                cloned.owner_uid = Some(current_uid());
                 cloned.file_transfers = false;
                 cloned.usb_devices.clear();
                 cloned.validate()?;
@@ -745,11 +812,13 @@ impl Backend {
                 name,
                 operation,
             } => {
+                self.ensure_user_owns(&self.machine(id)?)?;
                 self.snapshot(id, &name, &operation)?;
                 Ok(Reply::Done(format!("Snapshot {operation} completed.")))
             }
             Request::Console(id) => {
                 let machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 ensure!(
                     self.runtime.alive(&machine)?,
                     "Start the VM to open its console."
@@ -768,9 +837,11 @@ impl Backend {
                 arguments,
             } => {
                 ensure!(!command.is_empty(), "Enter a QMP command");
+                let machine = self.machine(id)?;
+                self.ensure_user_owns(&machine)?;
                 let response = self
                     .runtime
-                    .qmp(&self.machine(id)?)?
+                    .qmp(&machine)?
                     .execute(&command, arguments)?;
                 Ok(Reply::Text(serde_json::to_string_pretty(&response)?))
             }
@@ -1205,6 +1276,7 @@ mod hyperv_tests {
         offline.network = Network::None;
         offline.tpm = false;
         first.store.save(offline).unwrap();
+        // Only an offline VM launches QEMU; an already-running VM connects without error.
         for backend in [&mut first, &mut second] {
             let error = backend.handle(Request::Action {
                 id: machine.id, action: Action::Start,
@@ -1277,5 +1349,43 @@ mod hyperv_tests {
                 .unwrap(),
             Reply::Closed
         ));
+    }
+
+    #[test]
+    fn backend_marks_and_enforces_per_user_vm_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = Backend::new(dir.path(), dir.path().to_path_buf()).unwrap();
+
+        let mine = Machine::new("My VM".into());
+        let my_id = mine.id;
+        let mut foreign = Machine::new("Other User VM".into());
+        foreign.owner_uid = Some(current_uid().wrapping_add(1));
+        let foreign_id = foreign.id;
+
+        backend.store.save(mine).unwrap();
+        backend.store.save(foreign).unwrap();
+
+        let Reply::Machines(views) = backend.handle(Request::List).unwrap() else {
+            panic!("expected machine list");
+        };
+        let my_view = views.iter().find(|v| v.machine.id == my_id).unwrap();
+        let foreign_view = views.iter().find(|v| v.machine.id == foreign_id).unwrap();
+        assert!(my_view.user_owned);
+        assert!(!foreign_view.user_owned);
+
+        for req in [
+            Request::Action {
+                id: foreign_id,
+                action: Action::Start,
+            },
+            Request::Console(foreign_id),
+            Request::Remove(foreign_id),
+        ] {
+            let err = backend.handle(req).unwrap_err();
+            assert!(
+                err.to_string().contains("belongs to another user"),
+                "unexpected error: {err}"
+            );
+        }
     }
 }

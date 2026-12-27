@@ -153,7 +153,12 @@ impl Screen {
     }
 
     pub fn frame(&self, slot: GdkRectangle) -> GdkRectangle {
-        let mut frame = frame_bounds(self.available(slot), self.0.placed.get(), self.scale());
+        let available = self.available(slot);
+        let placed = self.0.placed.get();
+        if self.0.fills_target(placed) {
+            return available;
+        }
+        let mut frame = frame_bounds(available, placed, self.scale());
         // Pin the live image to the toolbar. Center only in fullscreen.
         if !self.0.fullscreen.get() {
             frame.y = slot.y;
@@ -275,8 +280,9 @@ impl Screen {
     }
 
     pub fn set_radius(&self, radius: u32) {
-        self.0.radius.set(radius);
-        self.resized();
+        if self.0.radius.replace(radius) != radius {
+            self.resized();
+        }
     }
 
     /// The display's panel is opaque under all of this area.
@@ -779,9 +785,30 @@ fn frame_bounds(slot: GdkRectangle, placed: Area, scale: Scale) -> GdkRectangle 
 }
 
 impl Inner {
+    fn fills_target(&self, placed: Area) -> bool {
+        let target = self.target.get();
+        self.fullscreen.get()
+            && !placed.is_empty()
+            && placed.x == 0
+            && placed.y == 0
+            && placed.width == target.width
+            && placed.height == target.height
+    }
+
     /// Damage, tiles and pointer coordinates are local to the fitted widget.
     fn logical(&self, area: Area) -> GdkRectangle {
         let placed = self.placed.get();
+        if self.fills_target(placed) && area == placed {
+            let alloc = self.area.widget().allocation();
+            if alloc.width > 0 && alloc.height > 0 {
+                return GdkRectangle {
+                    x: 0,
+                    y: 0,
+                    width: alloc.width,
+                    height: alloc.height,
+                };
+            }
+        }
         tiles::logical(
             Area {
                 x: area.x.saturating_sub(placed.x),
@@ -915,6 +942,20 @@ mod release_tests {
         s.0.fullscreen.set(true);
         let slot = GdkRectangle { x: 0, y: 0, width: 1920, height: 1080 };
         assert_eq!(s.available(slot), slot);
+
+        // Fullscreen stretched text mode fills the entire slot edge-to-edge even when
+        // fractional HiDPI snapping rounds `target` down by a physical pixel.
+        let snapped_target = Target {
+            width: 2399,
+            height: 1349,
+            radius: 0,
+            step: 5,
+            fill_text: true,
+        };
+        let placed = picture::place(720, 400, snapped_target);
+        s.0.target.set(snapped_target);
+        s.0.placed.set(placed);
+        assert_eq!(s.frame(slot), slot);
         Ok(())
     }
 

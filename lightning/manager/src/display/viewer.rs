@@ -456,7 +456,7 @@ impl Guest for Viewer {
 
     fn text_mode(&self) -> bool {
         matches!(self.frame, Frame::Shared(_))
-            && self.vga_text.unwrap_or_else(|| super::engine::legacy_text_size(self.size()))
+            && (self.vga_text == Some(true) || super::engine::legacy_text_size(self.size()))
     }
 
     fn size(&self) -> Option<(u32, u32)> {

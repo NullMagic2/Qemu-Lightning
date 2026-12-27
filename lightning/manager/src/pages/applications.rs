@@ -22,8 +22,11 @@ pub fn fill(app: &App, page: &WidgetBox) -> UiResult {
     let Some(view) = app.current() else {
         return Ok(());
     };
-    let power = Power::of(&view);
+    let power = app.read(|state| state.power_of(&view));
 
+    if !view.user_owned {
+        return note(page, "This virtual machine belongs to another user.");
+    }
     if power != Power::Running {
         note(page, "Start the machine to open applications.")?;
         let start = controls::toggle(app, power, true)?;

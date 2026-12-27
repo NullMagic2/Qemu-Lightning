@@ -466,14 +466,19 @@ fn import(client: &Client, drop: DropFiles) -> io::Result<()> {
         .and_then(w32::window_class_name)
         .unwrap_or_else(|| "<none>".to_owned());
 
+    let desktop_hit = desktop_at(point);
+    let desktop_dir = desktop_hit
+        .and_then(|_| super::win32::shell::desktop_folder().ok());
+
     let (data, item_count, keepalive) = if !drop.ids.is_empty() {
         let entries = super::virtual_stream::fetch_host_manifest(client, &drop.ids)?;
         let count = entries.len();
-        let provider = super::virtual_stream::VirtualFilesData::new(
+        let provider = super::virtual_stream::VirtualFilesData::with_target_dir(
             client.clone(),
             entries,
             Vec::new(),
             drop.ids,
+            desktop_dir.clone(),
         );
         let keepalive = provider.keepalive();
         let data = com::create_virtual_data_object(provider);
@@ -487,24 +492,22 @@ fn import(client: &Client, drop: DropFiles) -> io::Result<()> {
         )
     };
 
-    if let Some(desktop_hwnd) = desktop_at(point) {
-        if let Ok(desktop_path) = super::win32::shell::desktop_folder() {
-            if let Some(pidl) = super::win32::shell::OwnedPidl::from_path(&desktop_path) {
-                let res = com::drop_on_desktop(pidl.as_raw(), desktop_hwnd, &data, point);
-                log_drag(&format!(
-                    "desktop virtual drop {item_count} entry(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class} explorer_view={:?}",
-                    point.x,
-                    point.y,
-                    screen_w,
-                    screen_h,
-                    res
-                ));
-                if res.is_ok() {
-                    std::mem::drop(data);
-                    pump_until_released(keepalive);
-                    super::win32::shell::notify_updatedir(&desktop_path);
-                    return Ok(());
-                }
+    if let (Some(desktop_hwnd), Some(desktop_path)) = (desktop_hit, desktop_dir) {
+        if let Some(pidl) = super::win32::shell::OwnedPidl::from_path(&desktop_path) {
+            let res = com::drop_on_desktop(pidl.as_raw(), desktop_hwnd, &data, point);
+            log_drag(&format!(
+                "desktop virtual drop {item_count} entry(s) at ({},{}) screen=({}x{}) hit={hit_class} root={root_class} ok={}",
+                point.x,
+                point.y,
+                screen_w,
+                screen_h,
+                res.is_ok()
+            ));
+            if res.is_ok() {
+                std::mem::drop(data);
+                pump_until_released(keepalive);
+                super::win32::shell::notify_updatedir(&desktop_path);
+                return Ok(());
             }
         }
     }

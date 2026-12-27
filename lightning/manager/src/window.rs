@@ -40,6 +40,7 @@ pub struct Shell {
     side: Sidebar,
     divider: WidgetState,
     divider_win: (WidgetState, HandlerId),
+    content: WidgetBox,
     main: Panel,
     title_slot: WidgetState,
     title: WidgetBox,
@@ -92,7 +93,7 @@ impl Shell {
         })?;
         content.pack_start(display, true, true, 0)?;
         widgets::grow(&content, scroll.clone())?;
-        let main = widgets::panel(content, "ql-main")?;
+        let main = widgets::panel(content.clone(), "ql-main")?;
         layers::show_through(app, &scroll, Vec::new())?;
         let (divider, divider_win) = build_divider(app, &side)?;
         let body = widgets::row(0);
@@ -108,6 +109,7 @@ impl Shell {
             side,
             divider: divider.widget(),
             divider_win,
+            content,
             main,
             title_slot: title_slot.widget(),
             title,
@@ -130,10 +132,15 @@ impl Shell {
     pub fn render(&self, app: &App) -> UiResult {
         let layout = self.toolbar.get();
         let width = layout.bounds(self.title_slot.allocation()).width;
-        let filled = corners::radius(app.window()) == 0;
+        let (tab, expanded, power) = app.read(|state| {
+            (
+                state.tab,
+                state.expanded,
+                state.current().map(|view| state.power_of(view)),
+            )
+        });
+        let filled = (expanded && app.is_fullscreen()) || corners::radius(app.window()) == 0;
         widgets::set_class(&app.window().widget(), "filled", filled)?;
-        let power = app.current().map(|view| Power::of(&view));
-        let (tab, expanded) = app.read(|state| (state.tab, state.expanded));
         self.side.render(app)?;
         let controls = power.is_some_and(|p| !matches!(p, Power::Off | Power::Stopping));
         let text = width >= 820;
@@ -186,6 +193,7 @@ impl Shell {
         if self.expanded.replace(expanded) == expanded {
             return Ok(());
         }
+        self.content.set_spacing(if expanded { 0 } else { MAIN_GAP });
         widgets::set_shown(&self.head, !expanded)?;
         widgets::set_shown(&self.side.widget().widget(), !expanded)?;
         widgets::set_shown(&self.divider, !expanded)?;

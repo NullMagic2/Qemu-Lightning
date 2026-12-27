@@ -14,7 +14,47 @@ fn view(name: &str, state: &str) -> View {
         state: state.into(),
         details: String::new(),
         owned: true,
+        user_owned: true,
     }
+}
+
+#[test]
+fn second_instance_starts_powered_off_until_explicitly_attached_and_skips_other_users() {
+    let mut state = State::default();
+    let mut other_user = view("Other User VM", "running");
+    other_user.owned = false;
+    other_user.user_owned = false;
+
+    let mut second_window_vm = view("My Running VM", "running");
+    second_window_vm.owned = false;
+    second_window_vm.user_owned = true;
+    let my_id = second_window_vm.machine.id;
+
+    // Auto-select skips VMs owned by another user and selects the current user's VM.
+    state.replace(vec![other_user.clone(), second_window_vm.clone()]);
+    assert_eq!(state.selected, Some(my_id));
+
+    // Because this second instance did not start `My Running VM`, it starts powered off.
+    assert_eq!(state.power_of(state.current().unwrap()), Power::Off);
+    assert!(!state.is_attached(state.current().unwrap()));
+
+    // Explicitly clicking Start in the second instance attaches to the existing running VM.
+    state.attach(my_id);
+    assert_eq!(state.power_of(state.current().unwrap()), Power::Running);
+    assert!(state.is_attached(state.current().unwrap()));
+
+    // Other users' VMs never become attached even if attach() were called, and are never auto-selected.
+    state.attach(other_user.machine.id);
+    assert_eq!(state.power_of(&other_user), Power::Off);
+    let mut only_foreign = State::default();
+    only_foreign.replace(vec![other_user]);
+    assert_eq!(only_foreign.selected, None);
+
+    // Once the underlying VM stops, attachment resets back to powered off.
+    second_window_vm.state = "stopped".into();
+    state.replace(vec![second_window_vm]);
+    assert!(state.attached.is_empty());
+    assert_eq!(state.power_of(state.current().unwrap()), Power::Off);
 }
 
 #[test]
