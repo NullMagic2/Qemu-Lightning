@@ -84,28 +84,26 @@ fn belongs_to(hwnd: Hwnd, menu: Hwnd) -> bool {
             && window::thread_id(hwnd) == window::thread_id(menu))
 }
 
-fn content(hwnd: Hwnd) -> Option<window::Rect> {
-    let mut rect = window::client_rect(hwnd)?;
-    if let (Some(outer), Some(origin)) = (
-        window::window_rect(hwnd),
-        window::client_to_screen(hwnd, window::Point::default()),
-    ) {
-        let inset = origin.y - outer.top;
-        const WS_CAPTION: u32 = 0x00c0_0000;
-        let bottom = if let Some(buttons) = window::caption_bounds(hwnd) {
-            buttons.bottom
-        } else if window::window_style(hwnd) & WS_CAPTION == WS_CAPTION {
-            let (border, caption) = window::caption_metrics(hwnd);
-            if inset > border {
-                return Some(rect);
-            }
-            border + caption
-        } else {
-            return Some(rect);
-        };
-        rect.top = super::app_capture::caption_overlap(bottom, inset, rect.bottom);
-    }
-    Some(rect)
+/// Returns `(outer_window_rect, visible_frame_rect)` in screen coordinates.
+/// Keeps the guest's own titlebar and visible 1px borders while stripping Windows 10/11's
+/// invisible drop-shadow/resize margins so the host window shows no double borders.
+fn frame_bounds(hwnd: Hwnd) -> Option<(window::Rect, window::Rect)> {
+    let outer = window::window_rect(hwnd)?;
+    let ext = window::extended_frame_bounds(hwnd)
+        .map(|r| (r.left, r.top, r.right, r.bottom));
+    let (l, t, r, b) = super::app_capture::visible_bounds(
+        (outer.left, outer.top, outer.right, outer.bottom),
+        ext,
+    )?;
+    Some((
+        outer,
+        window::Rect {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        },
+    ))
 }
 
 fn paint(hwnd: Hwnd, width: i32, height: i32) -> Option<DibSurface> {
@@ -125,10 +123,7 @@ fn paint(hwnd: Hwnd, width: i32, height: i32) -> Option<DibSurface> {
 
 /// Enumerate topmost first, paint back to front. Only render menus belonging
 /// to this shared client. No screenshot of the desktop or unrelated windows.
-fn menus(hwnd: Hwnd, top: i32, frame: &mut wire::Frame) {
-    let Some(origin) = window::client_to_screen(hwnd, window::Point::default()) else {
-        return;
-    };
+fn menus(hwnd: Hwnd, origin_x: i32, origin_y: i32, frame: &mut wire::Frame) {
     let mut overlays = Vec::new();
     window::enum_top_level_windows(|other| {
         if other == hwnd {
@@ -145,39 +140,61 @@ fn menus(hwnd: Hwnd, top: i32, frame: &mut wire::Frame) {
         overlays.len() < 12
     });
     for menu in overlays.into_iter().rev() {
-        let Some(rect) = window::client_rect(menu) else {
+        let Some((outer, visible)) = frame_bounds(menu) else {
             continue;
         };
-        let Some(at) = window::client_to_screen(menu, window::Point::default()) else {
-            continue;
-        };
-        let Some(surface) = paint(menu, rect.right, rect.bottom) else {
+        let outer_w = outer.right - outer.left;
+        let outer_h = outer.bottom - outer.top;
+        let Some(surface) = paint(menu, outer_w, outer_h) else {
             continue;
         };
         if !belongs_to(hwnd, menu) {
             continue;
         }
+        let crop_x = (visible.left - outer.left).max(0) as usize;
+        let crop_y = (visible.top - outer.top).max(0) as usize;
+        let vis_w = (visible.right - visible.left).max(0) as usize;
+        let vis_h = (visible.bottom - visible.top).max(0) as usize;
+        if vis_w == 0 || vis_h == 0 {
+            continue;
+        }
+        let mut cropped = Vec::with_capacity(vis_w * vis_h * 4);
+        let src = surface.bgra_pixels();
+        let stride = outer_w as usize * 4;
+        for row in crop_y..crop_y + vis_h {
+            let start = row * stride + crop_x * 4;
+            cropped.extend_from_slice(&src[start..start + vis_w * 4]);
+        }
         super::app_capture::overlay(
             frame,
-            surface.bgra_pixels(),
-            rect.right as usize,
-            at.x - origin.x,
-            at.y - origin.y - top,
+            &cropped,
+            vis_w,
+            visible.left - origin_x,
+            visible.top - origin_y,
         );
     }
 }
 
 fn capture(id: u64) -> io::Result<wire::Frame> {
     let hwnd = Hwnd::from_u64(id);
-    let rect = content(hwnd).ok_or_else(wire::invalid)?;
-    let width = rect.right as u32;
-    let height = (rect.bottom - rect.top) as u32;
+    let (outer, visible) = frame_bounds(hwnd).ok_or_else(wire::invalid)?;
+    let outer_w = outer.right - outer.left;
+    let outer_h = outer.bottom - outer.top;
+    let width = (visible.right - visible.left) as u32;
+    let height = (visible.bottom - visible.top) as u32;
     let size = wire::pixel_bytes(width, height)?;
-    let surface = paint(hwnd, rect.right, rect.bottom).ok_or_else(wire::invalid)?;
-    let pixels = &surface.bgra_pixels()[rect.top as usize * width as usize * 4..];
+    let surface = paint(hwnd, outer_w, outer_h).ok_or_else(wire::invalid)?;
+    let src = surface.bgra_pixels();
+    let stride = outer_w as usize * 4;
+    let crop_x = (visible.left - outer.left).max(0) as usize;
+    let crop_y = (visible.top - outer.top).max(0) as usize;
     let mut rgb = Vec::with_capacity(size);
-    for p in pixels.chunks_exact(4) {
-        rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+    for row in crop_y..crop_y + height as usize {
+        let row_start = row * stride + crop_x * 4;
+        let slice = &src[row_start..row_start + width as usize * 4];
+        for p in slice.chunks_exact(4) {
+            rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+        }
     }
     let mut frame = wire::Frame {
         id,
@@ -185,7 +202,7 @@ fn capture(id: u64) -> io::Result<wire::Frame> {
         height,
         rgb,
     };
-    menus(hwnd, rect.top, &mut frame);
+    menus(hwnd, visible.left, visible.top, &mut frame);
     Ok(frame)
 }
 
@@ -283,15 +300,25 @@ fn input(input: &wire::Input, held: &mut Held) {
     }
     let hwnd = Hwnd::from_u64(input.id);
 
+    if input.kind == wire::SCALE {
+        let percent = ((input.a as f64 / input.b.max(1) as f64) * 100.0).round() as u32;
+        window::sync_display_dpi_scale(percent);
+        return;
+    }
+
     if input.kind == wire::RESIZE {
-        if let (Some(outer), Some(client)) = (window::window_rect(hwnd), content(hwnd)) {
+        if let Some((outer, visible)) = frame_bounds(hwnd) {
+            let (target_w, target_h) =
+                super::app_capture::guest_pixel_size(input.a, input.b, window::window_dpi(hwnd));
+            let shadow_w = (outer.right - outer.left) - (visible.right - visible.left);
+            let shadow_h = (outer.bottom - outer.top) - (visible.bottom - visible.top);
             window::set_window_pos(
                 hwnd,
                 false,
                 0,
                 0,
-                input.a as i32 + outer.right - outer.left - client.right,
-                input.b as i32 + outer.bottom - outer.top - client.bottom + client.top,
+                target_w + shadow_w.max(0),
+                target_h + shadow_h.max(0),
                 0x16,
             );
         }
@@ -321,16 +348,12 @@ fn input(input: &wire::Input, held: &mut Held) {
             window::send_mouse(0, 0, amount as u32, 0x800);
         }
         wire::POINTER => {
-            if let (Some(rect), Some(origin)) = (
-                content(hwnd),
-                window::client_to_screen(hwnd, window::Point::default()),
-            ) {
+            if let Some((_, visible)) = frame_bounds(hwnd) {
+                let vis_w = (visible.right - visible.left - 1).max(0) as i64;
+                let vis_h = (visible.bottom - visible.top - 1).max(0) as i64;
                 window::set_cursor_pos(
-                    origin.x + (input.a as i64 * (rect.right - 1).max(0) as i64 / 65535) as i32,
-                    origin.y
-                        + rect.top
-                        + (input.b as i64 * (rect.bottom - rect.top - 1).max(0) as i64 / 65535)
-                            as i32,
+                    visible.left + (input.a as i64 * vis_w / 65535) as i32,
+                    visible.top + (input.b as i64 * vis_h / 65535) as i32,
                 );
             }
         }

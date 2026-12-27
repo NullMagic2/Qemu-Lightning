@@ -19,6 +19,7 @@ use hextk::{
     surface::{CpuSurface, RgbaPixel},
     widget::{WidgetDrawContext, WidgetEventKind},
     widget_object::OwnedWidget,
+    x11::{X11FocusTime, X11ResizeEdge},
     GdkRectangle, Image, Window,
 };
 use std::{
@@ -31,12 +32,50 @@ use uuid::Uuid;
 
 const WINDOW_SIZE: (i32, i32) = (800, 500);
 const SMALLEST: i32 = 100;
-fn capture_size(width: i32, height: i32, (num, den): crate::tiles::Scale) -> (i32, i32) {
-    let scale = (num as f64 / den as f64)
-        .min(wire::MAX_WIDTH as f64 / width.max(1) as f64)
-        .min(wire::MAX_HEIGHT as f64 / height.max(1) as f64);
-    let dimension = |v: i32| ((v as f64 * scale).round() as i32).max(SMALLEST);
-    (dimension(width), dimension(height))
+const RESIZE_EDGE_PX: f64 = 6.0;
+const RESIZE_CORNER_PX: f64 = 12.0;
+const ALT_MODIFIER: u32 = 1 << 3;
+
+fn logical_size(width: i32, height: i32) -> (i32, i32) {
+    (
+        width.clamp(SMALLEST, wire::MAX_WIDTH as i32),
+        height.clamp(SMALLEST, wire::MAX_HEIGHT as i32),
+    )
+}
+
+fn resize_edge(area: GdkRectangle, x: f64, y: f64) -> Option<X11ResizeEdge> {
+    let w = f64::from(area.width);
+    let h = f64::from(area.height);
+    if w <= RESIZE_CORNER_PX * 2.0 || h <= RESIZE_CORNER_PX * 2.0 {
+        return None;
+    }
+    let left = x < RESIZE_EDGE_PX;
+    let right = x >= w - RESIZE_EDGE_PX;
+    let top = y < RESIZE_EDGE_PX;
+    let bottom = y >= h - RESIZE_EDGE_PX;
+    let near_left = x < RESIZE_CORNER_PX;
+    let near_right = x >= w - RESIZE_CORNER_PX;
+    let near_top = y < RESIZE_CORNER_PX;
+    let near_bottom = y >= h - RESIZE_CORNER_PX;
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some(X11ResizeEdge::NorthWest),
+        (_, true, true, _) => Some(X11ResizeEdge::NorthEast),
+        (true, _, _, true) => Some(X11ResizeEdge::SouthWest),
+        (_, true, _, true) => Some(X11ResizeEdge::SouthEast),
+        (true, _, _, _) if near_top => Some(X11ResizeEdge::NorthWest),
+        (true, _, _, _) if near_bottom => Some(X11ResizeEdge::SouthWest),
+        (_, true, _, _) if near_top => Some(X11ResizeEdge::NorthEast),
+        (_, true, _, _) if near_bottom => Some(X11ResizeEdge::SouthEast),
+        (_, _, true, _) if near_left => Some(X11ResizeEdge::NorthWest),
+        (_, _, true, _) if near_right => Some(X11ResizeEdge::NorthEast),
+        (_, _, _, true) if near_left => Some(X11ResizeEdge::SouthWest),
+        (_, _, _, true) if near_right => Some(X11ResizeEdge::SouthEast),
+        (true, _, _, _) => Some(X11ResizeEdge::West),
+        (_, true, _, _) => Some(X11ResizeEdge::East),
+        (_, _, true, _) => Some(X11ResizeEdge::North),
+        (_, _, _, true) => Some(X11ResizeEdge::South),
+        _ => None,
+    }
 }
 const RGB_BYTES: usize = 3;
 const COORDINATE_MAX: f64 = 65535.0;
@@ -289,9 +328,8 @@ impl Seamless {
 
     fn make_view(&self, source: &wire::AppWindow) -> UiResult<View> {
         let window = Window::with_environment(&self.0.runtime.window_environment())?;
-        // Leave decorations to the host window manager. HexTk provides its
-        // standard system titlebar on compositors without server decorations.
-        window.request_decorated(true)?;
+        // Show only the guest's own window borders and titlebar (no host double borders).
+        window.request_decorated(false)?;
         window.set_default_size(WINDOW_SIZE.0, WINDOW_SIZE.1);
         let area = DrawingArea::new();
         window.set_child(Some(&OwnedWidget::new(area.clone())))?;
@@ -313,8 +351,9 @@ impl Seamless {
                 true
             })?;
         view.set_title(&source.title);
-        // Ask for a capture-sized client even if the original guest window
-        // exceeds the worker's bounds. Map only after a valid frame arrives.
+        // Sync guest DPI to host monitor scale and request initial logical size.
+        let (num, den) = crate::tiles::scale(&view.area.widget());
+        self.input(source.id, wire::SCALE, num.clamp(1, 1000), den.clamp(1, 1000));
         self.input(
             source.id,
             wire::RESIZE,
@@ -351,6 +390,27 @@ impl Seamless {
                     }
                 }
                 GdkEventPayload::Button { pointer, button } if POINTER_BUTTONS.contains(button) => {
+                    if event.event.get_event_type() == GdkEventType::ButtonPress && *button == 1 {
+                        let alt = pointer.state & ALT_MODIFIER != 0;
+                        let edge = resize_edge(area.allocation(), pointer.position.x, pointer.position.y);
+                        if alt || edge.is_some() {
+                            if let Some(native) = view.window.native_adapter() {
+                                let root = event.event.get_root_coords().map(|p| (p.x, p.y)).unwrap_or_default();
+                                let time = X11FocusTime::timestamp(event.event.get_time())
+                                    .unwrap_or_else(|_| X11FocusTime::current_time());
+                                state.0.runtime.context().spawn_local(async move {
+                                    let _ = if alt {
+                                        native.begin_move_drag(1, root.0, root.1, time).await
+                                    } else if let Some(edge) = edge {
+                                        native.begin_resize_drag(edge, 1, root.0, root.1, time).await
+                                    } else {
+                                        Ok(())
+                                    };
+                                });
+                                return true;
+                            }
+                        }
+                    }
                     let position = view.position((pointer.position.x, pointer.position.y));
 
                     if event.event.get_event_type() == GdkEventType::ButtonRelease {
@@ -406,11 +466,16 @@ impl Seamless {
         })?;
         let state = self.clone();
         let last = Cell::new(WINDOW_SIZE);
+        let last_scale = Cell::new(crate::tiles::scale(&widget));
         let weak = widget.downgrade();
         widget.connect_size_allocate(move |area| {
             let Some(widget) = weak.upgrade() else { return };
             if area.width <= 0 || area.height <= 0 { return }
-            let size = capture_size(area.width, area.height, crate::tiles::scale(&widget));
+            let scale = crate::tiles::scale(&widget);
+            if last_scale.replace(scale) != scale {
+                state.input(id, wire::SCALE, scale.0.clamp(1, 1000), scale.1.clamp(1, 1000));
+            }
+            let size = logical_size(area.width, area.height);
 
             if last.replace(size) != size {
                 state.input(id, wire::RESIZE, size.0 as u32, size.1 as u32);
@@ -625,10 +690,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resize_uses_monitor_pixels_and_preserves_aspect_at_the_limit() {
-        assert_eq!(capture_size(1280, 800, (3, 2)), (1920, 1200));
-        assert_eq!(capture_size(1920, 1080, (2, 1)), (3840, 2160));
-        assert_eq!(capture_size(2560, 1440, (2, 1)), (3840, 2160));
+    fn resize_uses_logical_size_and_edge_detection_maps_corners_and_borders() {
+        assert_eq!(logical_size(1280, 800), (1280, 800));
+        assert_eq!(logical_size(50, 50), (100, 100));
+        let area = GdkRectangle { x: 0, y: 0, width: 800, height: 500 };
+        assert_eq!(resize_edge(area, 2.0, 2.0), Some(X11ResizeEdge::NorthWest));
+        assert_eq!(resize_edge(area, 798.0, 498.0), Some(X11ResizeEdge::SouthEast));
+        assert_eq!(resize_edge(area, 400.0, 2.0), Some(X11ResizeEdge::North));
+        assert_eq!(resize_edge(area, 400.0, 250.0), None);
     }
 
     #[test]
@@ -774,7 +843,7 @@ mod tests {
             title: "Fixture".into(),
         };
         let view = sharing.make_view(&source).unwrap();
-        assert!(view.window.get_decorated());
+        assert!(!view.window.get_decorated());
         assert!(!view.window.snapshot().client_decorations_requested());
         assert!(!view.window.widget().is_visible());
         assert!(view.show(2, 2, &[0; 11]).is_err());

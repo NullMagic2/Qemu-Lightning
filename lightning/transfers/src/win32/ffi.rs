@@ -284,6 +284,70 @@ extern "system" {
     pub fn GlobalFree(memory: Handle) -> Handle;
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Luid {
+    pub low_part: u32,
+    pub high_part: i32,
+}
+
+/// Exact 72-byte `DISPLAYCONFIG_PATH_INFO` prefix (`sourceInfo.adapterId` + `sourceInfo.id`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DisplayConfigPathInfo {
+    pub source_adapter_id: Luid,
+    pub source_id: u32,
+    pub _rest: [u8; 60],
+}
+
+impl Default for DisplayConfigPathInfo {
+    fn default() -> Self {
+        Self {
+            source_adapter_id: Luid::default(),
+            source_id: 0,
+            _rest: [0; 60],
+        }
+    }
+}
+
+/// Exact 64-byte `DISPLAYCONFIG_MODE_INFO` storage.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct DisplayConfigModeInfo {
+    pub _raw: [u8; 64],
+}
+
+impl Default for DisplayConfigModeInfo {
+    fn default() -> Self {
+        Self { _raw: [0; 64] }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct DisplayConfigDeviceInfoHeader {
+    pub kind: i32,
+    pub size: u32,
+    pub adapter_id: Luid,
+    pub id: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct DisplayConfigSourceDpiScaleGet {
+    pub header: DisplayConfigDeviceInfoHeader,
+    pub min_scale_rel: i32,
+    pub cur_scale_rel: i32,
+    pub max_scale_rel: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct DisplayConfigSourceDpiScaleSet {
+    pub header: DisplayConfigDeviceInfoHeader,
+    pub scale_rel: i32,
+}
+
 #[link(name = "dwmapi")]
 extern "system" {
     pub fn DwmGetWindowAttribute(window: Handle, attr: u32, value: Handle, size: u32) -> Hr;
@@ -370,6 +434,21 @@ extern "system" {
     pub fn GetSystemMetrics(index: i32) -> i32;
     pub fn GetDpiForWindow(window: Handle) -> u32;
     pub fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+    pub fn GetDisplayConfigBufferSizes(
+        flags: u32,
+        num_path_array_elements: *mut u32,
+        num_mode_info_array_elements: *mut u32,
+    ) -> i32;
+    pub fn QueryDisplayConfig(
+        flags: u32,
+        num_path_array_elements: *mut u32,
+        path_array: *mut DisplayConfigPathInfo,
+        num_mode_info_array_elements: *mut u32,
+        mode_info_array: *mut DisplayConfigModeInfo,
+        current_topology_id: *mut u32,
+    ) -> i32;
+    pub fn DisplayConfigGetDeviceInfo(request_packet: *mut DisplayConfigDeviceInfoHeader) -> i32;
+    pub fn DisplayConfigSetDeviceInfo(set_packet: *const DisplayConfigDeviceInfoHeader) -> i32;
     pub fn GetAsyncKeyState(key: i32) -> i16;
     pub fn SendInput(count: u32, input: *const InputEvent, size: i32) -> u32;
     pub fn SetThreadDpiAwarenessContext(context: Handle) -> Handle;

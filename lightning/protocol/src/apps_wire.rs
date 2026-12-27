@@ -54,6 +54,7 @@ pub const TEXT: u32 = 6;
 pub const RELEASE: u32 = 7;
 pub const WHEEL: u32 = 8;
 pub const RESIZE: u32 = 9;
+pub const SCALE: u32 = 10;
 
 pub fn invalid() -> io::Error {
     io::Error::other("Invalid application stream")
@@ -203,6 +204,7 @@ pub fn valid_input(input: &Input) -> bool {
         RELEASE => true,
         WHEEL => input.a <= 1 && (1..=10).contains(&input.b),
         RESIZE => (100..=MAX_WIDTH).contains(&input.a) && (100..=MAX_HEIGHT).contains(&input.b),
+        SCALE => (1..=1000).contains(&input.a) && (1..=1000).contains(&input.b),
         _ => false,
     }
 }

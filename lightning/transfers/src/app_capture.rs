@@ -1,15 +1,66 @@
-//! Client-only capture policy shared by the Windows worker and portable tests.
-const PW_CLIENTONLY: u32 = 1;
+//! Full-window capture policy shared by the Windows worker and portable tests.
+//! Captures the guest's own window frame and titlebar (without host double borders)
+//! and crops out Windows 10/11's invisible DWM shadow/resize margins.
 const PW_RENDERFULLCONTENT: u32 = 2;
 
 /// A failed paint returns None. A successful paint of an entirely zero DIB
-/// can mean unsupported composition, so try the classic client path once.
+/// can mean unsupported composition, so try the classic full-window path once.
 /// Real black content must not freeze the window on the previous frame.
 pub fn render(mut paint: impl FnMut(u32) -> Option<bool>) -> bool {
-    match paint(PW_CLIENTONLY | PW_RENDERFULLCONTENT) {
+    match paint(PW_RENDERFULLCONTENT) {
         Some(true) => true,
-        _ => paint(PW_CLIENTONLY).is_some(),
+        _ => paint(0).is_some(),
     }
+}
+
+/// Visible window rectangle `(left, top, right, bottom)` in screen coordinates.
+/// Uses `DWMWA_EXTENDED_FRAME_BOUNDS` clamped inside `GetWindowRect` so invisible
+/// Windows 10/11 drop-shadow gutters are stripped while keeping the guest's own
+/// visible borders and titlebar intact.
+pub fn visible_bounds(
+    outer: (i32, i32, i32, i32),
+    extended: Option<(i32, i32, i32, i32)>,
+) -> Option<(i32, i32, i32, i32)> {
+    let (ol, ot, or, ob) = outer;
+    if or <= ol || ob <= ot {
+        return None;
+    }
+    if let Some((el, et, er, eb)) = extended {
+        let l = el.clamp(ol, or);
+        let t = et.clamp(ot, ob);
+        let r = er.clamp(l, or);
+        let b = eb.clamp(t, ob);
+        if r > l && b > t {
+            return Some((l, t, r, b));
+        }
+    }
+    Some(outer)
+}
+
+/// Standard Windows DPI scale percentages supported by DisplayConfig.
+#[cfg(test)]
+pub const WINDOWS_DPI_STEPS: &[u32] = &[100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+/// Nearest standard Windows DPI step index for a host scale percentage (e.g. 150 -> index 2).
+#[cfg(test)]
+pub fn nearest_dpi_step(percent: u32) -> usize {
+    WINDOWS_DPI_STEPS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, &step)| step.abs_diff(percent))
+        .map_or(0, |(idx, _)| idx)
+}
+
+/// Scale logical host dimensions to guest physical pixels using the guest window's DPI,
+/// clamped to protocol frame bounds while preserving aspect ratio.
+pub fn guest_pixel_size(logical_w: u32, logical_h: u32, guest_dpi: u32) -> (i32, i32) {
+    let dpi = if guest_dpi >= 96 { guest_dpi } else { 96 };
+    let scale = (dpi as f64 / 96.0)
+        .min(apps_wire::MAX_WIDTH as f64 / logical_w.max(1) as f64)
+        .min(apps_wire::MAX_HEIGHT as f64 / logical_h.max(1) as f64);
+    let w = ((logical_w as f64 * scale).round() as i32).clamp(100, apps_wire::MAX_WIDTH as i32);
+    let h = ((logical_h as f64 * scale).round() as i32).clamp(100, apps_wire::MAX_HEIGHT as i32);
+    (w, h)
 }
 
 #[cfg(test)]
@@ -17,13 +68,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn composited_client_uses_one_paint_without_guest_chrome() {
+    fn composited_window_uses_one_paint_with_guest_chrome() {
         let mut calls = Vec::new();
         assert!(render(|flags| {
             calls.push(flags);
             Some(true)
         }));
-        assert_eq!(calls, [3]);
+        assert_eq!(calls, [2]);
     }
 
     #[test]
@@ -42,9 +93,30 @@ mod tests {
                     }),
                     retry.is_some()
                 );
-                assert_eq!(calls, [3, 1]);
+                assert_eq!(calls, [2, 0]);
             }
         }
+    }
+
+    #[test]
+    fn visible_bounds_strips_invisible_dwm_shadow_margins() {
+        assert_eq!(
+            visible_bounds((93, 100, 907, 707), Some((100, 100, 900, 700))),
+            Some((100, 100, 900, 700))
+        );
+        assert_eq!(visible_bounds((0, 0, 800, 600), None), Some((0, 0, 800, 600)));
+        assert_eq!(visible_bounds((10, 10, 10, 10), None), None);
+    }
+
+    #[test]
+    fn dpi_step_and_guest_pixel_size_match_host_logical_scale() {
+        assert_eq!(nearest_dpi_step(100), 0);
+        assert_eq!(nearest_dpi_step(125), 1);
+        assert_eq!(nearest_dpi_step(150), 2);
+        assert_eq!(nearest_dpi_step(200), 4);
+        assert_eq!(guest_pixel_size(1000, 600, 96), (1000, 600));
+        assert_eq!(guest_pixel_size(1000, 600, 144), (1500, 900));
+        assert_eq!(guest_pixel_size(1000, 600, 192), (2000, 1200));
     }
 }
 
@@ -66,15 +138,6 @@ pub fn popup(class: &str, title: &str, style: u32) -> bool {
                 | "Xaml_WindowedPopupClass"
         )
         || (style & (WS_POPUP | WS_CAPTION) == WS_POPUP && title.is_empty() && class != "#32770")
-}
-
-pub fn caption_overlap(bottom: i32, inset: i32, height: i32) -> i32 {
-    let overlap = bottom.saturating_sub(inset);
-    if (3..=256).contains(&overlap) && overlap < height {
-        overlap
-    } else {
-        0
-    }
 }
 
 /// A menu can extend off any edge of its owner's client area. Use the real
@@ -125,9 +188,6 @@ mod popup_tests {
         assert!(popup("#32768", "", 0));
         assert!(!popup("#32770", "Save as", 0x80c0_0000));
         assert!(!popup("Notepad", "Document", 0x00cf_0000));
-        assert_eq!(caption_overlap(32, 32, 600), 0);
-        assert_eq!(caption_overlap(32, 2, 600), 30);
-        assert_eq!(caption_overlap(2000, 2, 600), 0);
     }
 
     #[test]

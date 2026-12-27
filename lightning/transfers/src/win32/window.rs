@@ -389,6 +389,107 @@ pub fn thread_id(window: Hwnd) -> u32 {
     unsafe { ffi::GetWindowThreadProcessId(window.as_raw(), ptr::null_mut()) }
 }
 
+/// DWM reports the visible window bounds (excluding invisible Windows 10/11 drop-shadow margins).
+pub fn extended_frame_bounds(window: Hwnd) -> Option<Rect> {
+    const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+    let mut bounds = Rect::default();
+    let hr = unsafe {
+        ffi::DwmGetWindowAttribute(
+            window.as_raw(),
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            ptr::addr_of_mut!(bounds).cast(),
+            mem::size_of::<Rect>() as u32,
+        )
+    };
+    (hr >= 0 && bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
+}
+
+pub fn window_dpi(window: Hwnd) -> u32 {
+    let dpi = unsafe { ffi::GetDpiForWindow(window.as_raw()) };
+    if dpi >= 96 { dpi } else { 96 }
+}
+
+/// Sync active Windows display DPI scaling to match the host scale percentage (e.g. 100, 125, 150, 200).
+pub fn sync_display_dpi_scale(scale_percent: u32) -> bool {
+    const QDC_ONLY_ACTIVE_PATHS: u32 = 2;
+    const GET_DPI_SCALE: i32 = -3;
+    const SET_DPI_SCALE: i32 = -4;
+    const DPI_STEPS: &[u32] = &[100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+    let mut path_count = 0u32;
+    let mut mode_count = 0u32;
+    let status = unsafe {
+        ffi::GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+    };
+    if status != 0 || path_count == 0 {
+        return false;
+    }
+    let mut paths = vec![ffi::DisplayConfigPathInfo::default(); path_count as usize];
+    let mut modes = vec![ffi::DisplayConfigModeInfo::default(); mode_count.max(1) as usize];
+    let status = unsafe {
+        ffi::QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        return false;
+    }
+    let target_idx = DPI_STEPS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, &step)| step.abs_diff(scale_percent))
+        .map_or(0, |(idx, _)| idx) as i32;
+    let mut changed = false;
+    let mut seen: Vec<(u32, i32, u32)> = Vec::new();
+    for path in paths.iter().take(path_count as usize) {
+        let key = (
+            path.source_adapter_id.low_part,
+            path.source_adapter_id.high_part,
+            path.source_id,
+        );
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let mut get_pkt = ffi::DisplayConfigSourceDpiScaleGet {
+            header: ffi::DisplayConfigDeviceInfoHeader {
+                kind: GET_DPI_SCALE,
+                size: mem::size_of::<ffi::DisplayConfigSourceDpiScaleGet>() as u32,
+                adapter_id: path.source_adapter_id,
+                id: path.source_id,
+            },
+            ..Default::default()
+        };
+        if unsafe { ffi::DisplayConfigGetDeviceInfo(&mut get_pkt.header) } != 0 {
+            continue;
+        }
+        // `min_scale_rel` maps to 100% (index 0), so recommended scale index is `-min_scale_rel`.
+        let rec_idx = -get_pkt.min_scale_rel;
+        let target_rel = (target_idx - rec_idx).clamp(get_pkt.min_scale_rel, get_pkt.max_scale_rel);
+        if target_rel == get_pkt.cur_scale_rel {
+            continue;
+        }
+        let set_pkt = ffi::DisplayConfigSourceDpiScaleSet {
+            header: ffi::DisplayConfigDeviceInfoHeader {
+                kind: SET_DPI_SCALE,
+                size: mem::size_of::<ffi::DisplayConfigSourceDpiScaleSet>() as u32,
+                adapter_id: path.source_adapter_id,
+                id: path.source_id,
+            },
+            scale_rel: target_rel,
+        };
+        if unsafe { ffi::DisplayConfigSetDeviceInfo(&set_pkt.header) } == 0 {
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// DWM reports the caption buttons in window-relative coordinates. A WinUI
 /// client can extend under these even when PW_CLIENTONLY was requested.
 pub fn caption_bounds(window: Hwnd) -> Option<Rect> {

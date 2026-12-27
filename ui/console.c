@@ -1852,6 +1852,16 @@ DisplaySurface *qemu_console_surface(QemuConsole *console)
     }
 }
 
+QemuDmaBuf *qemu_console_dmabuf(QemuConsole *console)
+{
+    switch (console->scanout.kind) {
+    case SCANOUT_DMABUF:
+        return console->scanout.dmabuf;
+    default:
+        return NULL;
+    }
+}
+
 static QemuDisplay *dpys[DISPLAY_TYPE__MAX];
 
 void qemu_display_register(QemuDisplay *ui)

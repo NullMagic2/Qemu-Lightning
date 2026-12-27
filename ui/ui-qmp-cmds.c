@@ -25,7 +25,14 @@
 #include "trace.h"
 #include "ui/console.h"
 #include "ui/dbus-display.h"
+#include "ui/dmabuf.h"
 #include "ui/qemu-spice.h"
+#ifdef __linux__
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <linux/dma-buf.h>
+#include "standard-headers/drm/drm_fourcc.h"
+#endif
 #ifdef CONFIG_PNG
 #include <png.h>
 #endif
@@ -320,6 +327,101 @@ static bool ppm_save(int fd, pixman_image_t *image, Error **errp)
     return true;
 }
 
+#ifdef __linux__
+static pixman_image_t *screendump_from_dmabuf(QemuDmaBuf *dmabuf, Error **errp)
+{
+    int nfds = 0, nstrides = 0, noffsets = 0;
+    const int *fds = qemu_dmabuf_get_fds(dmabuf, &nfds);
+    const uint32_t *strides = qemu_dmabuf_get_strides(dmabuf, &nstrides);
+    const uint32_t *offsets = qemu_dmabuf_get_offsets(dmabuf, &noffsets);
+    uint32_t w = qemu_dmabuf_get_width(dmabuf);
+    uint32_t h = qemu_dmabuf_get_height(dmabuf);
+    uint32_t x = qemu_dmabuf_get_x(dmabuf);
+    uint32_t y = qemu_dmabuf_get_y(dmabuf);
+    uint32_t fourcc = qemu_dmabuf_get_fourcc(dmabuf);
+    uint64_t modifier = qemu_dmabuf_get_modifier(dmabuf);
+    bool y0_top = qemu_dmabuf_get_y0_top(dmabuf);
+    pixman_format_code_t pixfmt;
+    struct dma_buf_sync sync;
+    size_t row_bytes, map_len;
+    void *mapped;
+    pixman_image_t *image;
+    uint8_t *dst;
+    uint32_t row;
+
+    if (nfds < 1 || nstrides < 1 || noffsets < 1 || fds[0] < 0 || w == 0 || h == 0) {
+        error_setg(errp, "dmabuf scanout has invalid backing parameters");
+        return NULL;
+    }
+    if (modifier != DRM_FORMAT_MOD_LINEAR && modifier != DRM_FORMAT_MOD_INVALID) {
+        error_setg(errp, "dmabuf scanout uses non-linear modifier 0x%" PRIx64, modifier);
+        return NULL;
+    }
+    switch (fourcc) {
+    case DRM_FORMAT_XRGB8888:
+        pixfmt = PIXMAN_x8r8g8b8;
+        break;
+    case DRM_FORMAT_ARGB8888:
+        pixfmt = PIXMAN_a8r8g8b8;
+        break;
+    case DRM_FORMAT_XBGR8888:
+        pixfmt = PIXMAN_x8b8g8r8;
+        break;
+    case DRM_FORMAT_ABGR8888:
+        pixfmt = PIXMAN_a8b8g8r8;
+        break;
+    default:
+        error_setg(errp, "unsupported dmabuf scanout format 0x%x", fourcc);
+        return NULL;
+    }
+
+    row_bytes = (size_t)w * 4u;
+    if ((size_t)x * 4u + row_bytes > strides[0]) {
+        error_setg(errp, "dmabuf scanout stride is smaller than scanout width");
+        return NULL;
+    }
+    map_len = (size_t)offsets[0] + (size_t)(y + h) * (size_t)strides[0];
+    if (map_len == 0) {
+        error_setg(errp, "dmabuf scanout map length is zero");
+        return NULL;
+    }
+
+    sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
+    (void)ioctl(fds[0], DMA_BUF_IOCTL_SYNC, &sync);
+
+    mapped = mmap(NULL, map_len, PROT_READ, MAP_SHARED, fds[0], 0);
+    if (mapped == MAP_FAILED) {
+        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+        (void)ioctl(fds[0], DMA_BUF_IOCTL_SYNC, &sync);
+        error_setg_errno(errp, errno, "failed to map dmabuf scanout");
+        return NULL;
+    }
+
+    image = pixman_image_create_bits(pixfmt, (int)w, (int)h, NULL, (int)row_bytes);
+    if (!image) {
+        munmap(mapped, map_len);
+        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+        (void)ioctl(fds[0], DMA_BUF_IOCTL_SYNC, &sync);
+        error_setg(errp, "failed to allocate screendump image");
+        return NULL;
+    }
+
+    dst = (uint8_t *)pixman_image_get_data(image);
+    for (row = 0; row < h; row++) {
+        uint32_t src_row = y0_top ? (y + row) : (y + (h - 1u - row));
+        const uint8_t *src = (const uint8_t *)mapped + offsets[0]
+                             + (size_t)src_row * (size_t)strides[0]
+                             + (size_t)x * 4u;
+        memcpy(dst + (size_t)row * row_bytes, src, row_bytes);
+    }
+
+    munmap(mapped, map_len);
+    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+    (void)ioctl(fds[0], DMA_BUF_IOCTL_SYNC, &sync);
+    return image;
+}
+#endif
+
 /* Safety: coroutine-only, concurrent-coroutine safe, main thread only */
 void coroutine_fn
 qmp_screendump(const char *filename, const char *device,
@@ -329,6 +431,7 @@ qmp_screendump(const char *filename, const char *device,
     g_autoptr(pixman_image_t) image = NULL;
     QemuConsole *con;
     DisplaySurface *surface;
+    QemuDmaBuf *dmabuf = NULL;
     int fd;
 
     if (device) {
@@ -359,11 +462,47 @@ qmp_screendump(const char *filename, const char *device,
      */
     surface = qemu_console_surface(con);
     if (!surface) {
+        dmabuf = qemu_console_dmabuf(con);
+    }
+    if (!surface && !dmabuf && !device) {
+        for (unsigned int idx = 0;; idx++) {
+            QemuConsole *cand = qemu_console_lookup_by_index(idx);
+            if (!cand) {
+                break;
+            }
+            if (cand == con || !qemu_console_is_graphic(cand)) {
+                continue;
+            }
+            if (qemu_console_dmabuf(cand) || qemu_console_surface(cand)) {
+                object_unref(con);
+                con = cand;
+                object_ref(con);
+                qemu_console_co_wait_update(con);
+                surface = qemu_console_surface(con);
+                dmabuf = surface ? NULL : qemu_console_dmabuf(con);
+                break;
+            }
+        }
+    }
+    if (surface) {
+        image = pixman_image_ref(surface->image);
+    } else if (dmabuf) {
+#ifdef __linux__
+        image = screendump_from_dmabuf(dmabuf, errp);
+        if (!image) {
+            object_unref(con);
+            return;
+        }
+#else
+        error_setg(errp, "dmabuf screendump is not supported on this host");
+        object_unref(con);
+        return;
+#endif
+    } else {
         error_setg(errp, "no surface");
         object_unref(con);
         return;
     }
-    image = pixman_image_ref(surface->image);
     object_unref(con);
 
     fd = qemu_create(filename, O_WRONLY | O_TRUNC | O_BINARY, 0666, errp);
