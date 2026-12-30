@@ -5,6 +5,8 @@
 //! Dynamically loads `d3d11.dll` and `d3dcompiler_47.dll` on Windows and dispatches
 //! COM vtables for `ID3D11Device` / `ID3D11DeviceContext` / `ID3D10Blob`, verifying
 //! 32x32 green RGBA readback across 16 batches x 64 indexed draws with MAP_WRITE_DISCARD.
+//! --stream-constants keeps one index buffer and changes only VS constants.
+//! Each draw covers one unique pixel. Readback catches lost or aliased updates.
 
 #![allow(non_camel_case_types, non_snake_case)]
 
@@ -133,7 +135,40 @@ fn verify_green_surface(data: &[u8], row_pitch: usize, size: usize) -> bool {
     true
 }
 
-fn run_d3d11_stress() -> (HRESULT, u32, u32) {
+const STREAM_SIZE: u32 = 256;
+const D3D11_BIND_CONSTANT_BUFFER: u32 = 4;
+const STREAM_VS: &[u8] = br"
+cbuffer Object : register(b0) { float4 transform; };
+float4 main(uint id:SV_VertexID):SV_Position {
+    float2 p[3] = {float2(-1,-1), float2(-1,2), float2(2,-1)};
+    return float4(transform.xy + p[id] * transform.zw, 0, 1);
+}";
+
+fn object_constants(i: u32) -> [f32; 4] {
+    let step = 2.0 / STREAM_SIZE as f32;
+    let x = (i % STREAM_SIZE) as f32;
+    let y = (i / STREAM_SIZE) as f32;
+    [(x + 0.5) * step - 1.0, 1.0 - (y + 0.5) * step, 0.4 * step, 0.4 * step]
+}
+
+fn verify_stream(bytes: &[u8], pitch: usize, draws: u32) -> bool {
+    let side = STREAM_SIZE as usize;
+    if pitch < side * 4 || bytes.len() < side * pitch || draws > STREAM_SIZE * STREAM_SIZE {
+        return false;
+    }
+    for i in 0..side * side {
+        let offset = (i / side) * pitch + (i % side) * 4;
+        let expected = if i < draws as usize { GREEN_RGBA } else { [0, 0, 0, 255] };
+        if bytes[offset..offset + 4] != expected {
+            return false;
+        }
+    }
+    true
+}
+
+fn run_d3d11_stress(stream: bool) -> (HRESULT, u32, u32) {
+    let side = if stream { STREAM_SIZE } else { TARGET_SIZE };
+    let vertex_shader = if stream { STREAM_VS } else { VS_SOURCE };
     let mut completed = 0u32;
     let mut step = 0u32;
     let mut status: HRESULT;
@@ -181,6 +216,7 @@ fn run_d3d11_stress() -> (HRESULT, u32, u32) {
         let mut ps: *mut c_void = null_mut();
         let mut raster: *mut c_void = null_mut();
         let mut buffer: *mut c_void = null_mut();
+        let mut constants: *mut c_void = null_mut();
         let mut vs_blob: *mut c_void = null_mut();
         let mut ps_blob: *mut c_void = null_mut();
         let mut errors: *mut c_void = null_mut();
@@ -211,8 +247,8 @@ fn run_d3d11_stress() -> (HRESULT, u32, u32) {
                 &mut context,
             ));
             try_hr!(d3d_compile(
-                VS_SOURCE.as_ptr().cast(),
-                VS_SOURCE.len(),
+                vertex_shader.as_ptr().cast(),
+                vertex_shader.len(),
                 null(),
                 null(),
                 null(),
@@ -266,8 +302,8 @@ fn run_d3d11_stress() -> (HRESULT, u32, u32) {
             try_hr!(create_ps(device, pp, psz, null_mut(), &mut ps));
 
             let mut tex = D3D11_TEXTURE2D_DESC {
-                Width: TARGET_SIZE,
-                Height: TARGET_SIZE,
+                Width: side,
+                Height: side,
                 MipLevels: 1,
                 ArraySize: 1,
                 Format: DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -309,8 +345,8 @@ fn run_d3d11_stress() -> (HRESULT, u32, u32) {
             let vp_rect = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
-                Width: TARGET_SIZE as f32,
-                Height: TARGET_SIZE as f32,
+                Width: side as f32,
+                Height: side as f32,
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             };
@@ -330,34 +366,69 @@ fn run_d3d11_stress() -> (HRESULT, u32, u32) {
                 StructureByteStride: 0,
             };
 
-            'batches: for _ in 0..BATCH_COUNT {
+            let batches = if stream { 4 } else { BATCH_COUNT };
+            if stream {
+                let set_constants: unsafe extern "system" fn(*mut c_void, u32, u32, *const *mut c_void) =
+                    core::mem::transmute(com_vtbl_slot(context, 7));
+                try_hr!(create_buf(device, &bdesc, null(), &mut buffer));
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                try_hr!(map(context, buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mut mapped));
+                std::ptr::copy_nonoverlapping(INDICES.as_ptr(), mapped.pData.cast(), INDICES.len());
+                unmap(context, buffer, 0);
+                ia_set_ib(context, buffer, DXGI_FORMAT_R16_UINT, 0);
+                let desc = D3D11_BUFFER_DESC {
+                    ByteWidth: 16, BindFlags: D3D11_BIND_CONSTANT_BUFFER, ..bdesc
+                };
+                try_hr!(create_buf(device, &desc, null(), &mut constants));
+                set_constants(context, 0, 1, &constants);
+            }
+
+            'batches: for batch in 0..batches {
                 clear_rtv(context, view, BLACK.as_ptr());
-                for _ in (0..DRAWS_PER_BATCH).step_by(2) {
-                    status = create_buf(device, &bdesc, null(), &mut buffer);
-                    if status < 0 {
-                        step = line!();
-                        break 'batches;
-                    }
-                    ia_set_ib(context, buffer, DXGI_FORMAT_R16_UINT, 0);
-                    for _ in 0..2 {
+                let start = std::time::Instant::now();
+                let draws = if stream { [64, 500, 5000, 25000][batch as usize] } else { DRAWS_PER_BATCH };
+                if stream {
+                    for i in 0..draws {
                         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                        status = map(context, buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mut mapped);
+                        status = map(context, constants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mut mapped);
                         if status < 0 {
                             step = line!();
                             break 'batches;
                         }
-                        core::ptr::copy_nonoverlapping(
-                            INDICES.as_ptr().cast::<u8>(),
-                            mapped.pData.cast::<u8>(),
-                            core::mem::size_of_val(&INDICES),
-                        );
-                        unmap(context, buffer, 0);
+                        mapped.pData.cast::<[f32; 4]>().write(object_constants(i));
+                        unmap(context, constants, 0);
                         draw_indexed(context, 3, 0, 0);
                         completed += 1;
                     }
-                    ia_set_ib(context, null_mut(), DXGI_FORMAT_R16_UINT, 0);
-                    com_release(&mut buffer);
+                } else {
+                    for _ in (0..DRAWS_PER_BATCH).step_by(2) {
+                        status = create_buf(device, &bdesc, null(), &mut buffer);
+                        if status < 0 {
+                            step = line!();
+                            break 'batches;
+                        }
+                        ia_set_ib(context, buffer, DXGI_FORMAT_R16_UINT, 0);
+                        for _ in 0..2 {
+                            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                            status = map(context, buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mut mapped);
+                            if status < 0 {
+                                step = line!();
+                                break 'batches;
+                            }
+                            core::ptr::copy_nonoverlapping(
+                                INDICES.as_ptr().cast::<u8>(),
+                                mapped.pData.cast::<u8>(),
+                                core::mem::size_of_val(&INDICES),
+                            );
+                            unmap(context, buffer, 0);
+                            draw_indexed(context, 3, 0, 0);
+                            completed += 1;
+                        }
+                        ia_set_ib(context, null_mut(), DXGI_FORMAT_R16_UINT, 0);
+                        com_release(&mut buffer);
+                    }
                 }
+                let submission = start.elapsed();
                 copy_res(context, staging, target);
                 flush(context);
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -366,9 +437,18 @@ fn run_d3d11_stress() -> (HRESULT, u32, u32) {
                     step = line!();
                     break 'batches;
                 }
-                let total_bytes = (mapped.RowPitch as usize) * (TARGET_SIZE as usize);
+                let elapsed = start.elapsed();
+                let total_bytes = (mapped.RowPitch as usize) * (side as usize);
                 let slice = core::slice::from_raw_parts(mapped.pData.cast::<u8>(), total_bytes);
-                let ok = verify_green_surface(slice, mapped.RowPitch as usize, TARGET_SIZE as usize);
+                let ok = if stream {
+                    verify_stream(slice, mapped.RowPitch as usize, draws)
+                } else {
+                    verify_green_surface(slice, mapped.RowPitch as usize, TARGET_SIZE as usize)
+                };
+                if stream && batch != 0 {
+                    eprintln!("draws={draws} submit_us={} through_readback_us={} pixels_ok={ok}",
+                              submission.as_micros(), elapsed.as_micros());
+                }
                 unmap(context, staging, 0);
                 if !ok {
                     status = E_FAIL;
@@ -389,6 +469,7 @@ fn run_d3d11_stress() -> (HRESULT, u32, u32) {
                 core::mem::transmute(com_vtbl_slot(context, 110));
             clear_state(context);
         }
+        com_release(&mut constants);
         com_release(&mut buffer);
         com_release(&mut raster);
         com_release(&mut vs);
@@ -409,10 +490,12 @@ fn run_d3d11_stress() -> (HRESULT, u32, u32) {
 }
 
 fn main() {
-    let (status, completed, step) = run_d3d11_stress();
+    let stream = std::env::args().any(|arg| arg == "--stream-constants");
+    let batches = if stream { 4 } else { BATCH_COUNT };
+    let (status, completed, step) = run_d3d11_stress(stream);
     let passed = status >= 0;
     println!(
-        "{{\"process_bits\":{},\"hardware\":true,\"draws\":{completed},\"batches\":{BATCH_COUNT},\"hresult\":\"0x{:08x}\",\"step\":{step},\"passed\":{passed}}}",
+        "{{\"process_bits\":{},\"hardware\":true,\"draws\":{completed},\"batches\":{batches},\"hresult\":\"0x{:08x}\",\"step\":{step},\"passed\":{passed}}}",
         core::mem::size_of::<usize>() * 8,
         status as u32,
     );
@@ -424,6 +507,24 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_checker_detects_lost_draws_and_extra_pixels() {
+        let pitch = STREAM_SIZE as usize * 4 + 64;
+        let mut img = vec![0u8; pitch * STREAM_SIZE as usize];
+        for pixel in img.chunks_exact_mut(4) { pixel[3] = 255; }
+        for i in 0..25000 {
+            let [x, y, _, _] = object_constants(i);
+            let px = ((x + 1.0) * STREAM_SIZE as f32 / 2.0) as usize;
+            let py = ((1.0 - y) * STREAM_SIZE as f32 / 2.0) as usize;
+            let offset = py * pitch + px * 4;
+            img[offset..offset+4].copy_from_slice(&GREEN_RGBA);
+        }
+        assert!(verify_stream(&img, pitch, 25000));
+        assert!(!verify_stream(&img, pitch, 24999));
+        img[1] = 0;
+        assert!(!verify_stream(&img, pitch, 25000));
+    }
 
     #[test]
     fn green_surface_checker_respects_row_pitch_padding() {

@@ -42,8 +42,8 @@
 
 #include "Debug.h"
 
+#include "util/bitscan.h"
 #include "util/u_draw.h"
-#include "util/u_memory.h"
 
 static unsigned
 ClampedUAdd(unsigned a,
@@ -78,25 +78,20 @@ update_velems(Device *pDevice)
    pDevice->velems_changed = false;
 }
 
-/*
- * We have to resolve the stream output state for empty geometry shaders.
- * In particular we've remapped the output indices when translating the
- * shaders so now the register_index variables in the stream output
- * state are incorrect and we need to remap them back to the correct
- * state.
- */
+/* Forced modes depend on live shader, depth, blend and query state. For an
+ * ordinary color framebuffer the mask is already maintained by SetBlendState.
+ * Reconcile complex targets and restore state after special passes. */
 static HRESULT
-ResolveState(Device *pDevice)
+ResolveSamples(Device *pDevice)
 {
-   HRESULT rasterizer_status = BindRasterizerForShader(pDevice);
-
-   if (FAILED(rasterizer_status))
-      return rasterizer_status;
-
    bool images = false;
-   HRESULT image_status = ShaderBindTirImages(pDevice, &images);
-   if (FAILED(image_status))
-      return image_status;
+   const unsigned forced = pDevice->bound_rasterizer->forced_samples;
+   pDevice->samples = SampleState::Overridden;
+   if (forced > 1 || pDevice->tir_images.bound) {
+      HRESULT image_status = ShaderBindTirImages(pDevice, &images);
+      if (FAILED(image_status))
+         return image_status;
+   }
    struct pipe_framebuffer_state raster = pDevice->fb;
    if (images) {
       // Detached color images still define the rasterizer's layered extent.
@@ -111,7 +106,7 @@ ResolveState(Device *pDevice)
       raster.nr_cbufs = 0;
    }
    int sample_status = lightning_apply_forced_samples(pDevice->pipe,
-      pDevice->bound_rasterizer->forced_samples, &raster, pDevice->output_sample_mask);
+      forced, &raster, pDevice->output_sample_mask);
 
    if (sample_status != QLG_TIR_STATUS_OK)
       return sample_status == QLG_TIR_STATUS_INVALID ? E_INVALIDARG : DXGI_DDI_ERR_UNSUPPORTED;
@@ -123,10 +118,40 @@ ResolveState(Device *pDevice)
          (pDevice->output_sample_mask & 1u) ? UINT_MAX : 0u);
 #endif
 
-   if (pDevice->bound_empty_gs && (!pDevice->bound_vs || !pDevice->bound_vs->nir))
-      return E_INVALIDARG;
-   if (pDevice->bound_empty_gs && pDevice->bound_vs &&
-       pDevice->bound_vs->nir) {
+   if (!forced && pDevice->fb.nr_cbufs)
+      pDevice->samples = SampleState::Ordinary;
+   return S_OK;
+}
+
+/*
+ * We have to resolve the stream output state for empty geometry shaders.
+ * In particular we've remapped the output indices when translating the
+ * shaders so now the register_index variables in the stream output
+ * state are incorrect and we need to remap them back to the correct
+ * state.
+ */
+static HRESULT
+ResolveState(Device *pDevice)
+{
+   /* SetRasterizerState already binds stream zero. Only geometry shaders
+    * can select a different stream. Retry failed binds on the next draw. */
+   if (pDevice->bound_shaders[MESA_SHADER_GEOMETRY] ||
+       !pDevice->bound_rasterizer_handle ||
+       pDevice->bound_rasterizer_handle != pDevice->bound_rasterizer->handle) {
+      HRESULT status = BindRasterizerForShader(pDevice);
+      if (FAILED(status))
+         return status;
+   }
+
+   if (pDevice->bound_rasterizer->forced_samples || pDevice->samples != SampleState::Ordinary) {
+      HRESULT status = ResolveSamples(pDevice);
+      if (FAILED(status))
+         return status;
+   }
+
+   if (pDevice->bound_empty_gs) {
+      if (!pDevice->bound_vs || !pDevice->bound_vs->nir)
+         return E_INVALIDARG;
       Shader *gs = pDevice->bound_empty_gs;
       Shader *vs = pDevice->bound_vs;
       bool remapped = false;
@@ -179,32 +204,59 @@ ResolveState(Device *pDevice)
       /* Qemu Lightning: set_vertex_buffers takes ownership of one reference
        * per bound resource, and Zink has no user vertex buffers. Hand over a
        * new reference per slot and leave unbound slots empty. */
+      unsigned &count = pDevice->vertex_buffer_count;
+      while (count && !pDevice->vertex_buffers[count - 1].buffer.resource)
+         --count;
       struct pipe_vertex_buffer buffers[PIPE_MAX_ATTRIBS];
-      for (unsigned i = 0; i < PIPE_MAX_ATTRIBS; i++) {
+      for (unsigned i = 0; i < count; i++) {
          const struct pipe_vertex_buffer *bound = &pDevice->vertex_buffers[i];
          buffers[i] = *bound;
-         buffers[i].is_user_buffer = false;
          buffers[i].buffer.resource = NULL;
-         if (!bound->is_user_buffer)
-            pipe_resource_reference(&buffers[i].buffer.resource, bound->buffer.resource);
+         pipe_resource_reference(&buffers[i].buffer.resource, bound->buffer.resource);
       }
-      cso_set_vertex_buffers(pDevice->cso, PIPE_MAX_ATTRIBS, buffers);
+      cso_set_vertex_buffers(pDevice->cso, count, count ? buffers : NULL);
       pDevice->vbuffers_changed = false;
    }
 
    /* Qemu Lightning: the domain shader CSO follows the hull shader. */
-   HRESULT domain_status = ShaderBindDomainVariant(pDevice);
+   if (pDevice->bound_shaders[MESA_SHADER_TESS_EVAL] || pDevice->bound_domain_variant) {
+      HRESULT status = ShaderBindDomainVariant(pDevice);
+      if (FAILED(status))
+         return status;
+   }
 
-   if (FAILED(domain_status))
-      return domain_status;
+   unsigned pending = pDevice->dirty_stage_resources & GRAPHICS_STAGE_MASK;
+   if (pending) {
+      pDevice->resource_binding_failed = false;
+      while (pending) {
+         mesa_shader_stage stage = (mesa_shader_stage)u_bit_scan(&pending);
+         if (pDevice->bound_shaders[stage] || pDevice->bound_view_count[stage] ||
+             pDevice->bindless_textures[stage].active)
+            BindStageResources(pDevice, stage);
+         else
+            pDevice->dirty_stage_resources &= ~(1u << stage);
+      }
+      if (pDevice->resource_binding_failed)
+         return E_OUTOFMEMORY;
+   }
+   if (pDevice->has_uavs[UAV_BIND_OUTPUT_MERGER]) {
+      HRESULT status = OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT);
+      if (FAILED(status))
+         return status;
+   }
+   if (pDevice->has_buffer_targets)
+      PrepareBufferRenderTargets(pDevice);
+   return S_OK;
+}
 
-   static const mesa_shader_stage stages[] = {
-      MESA_SHADER_VERTEX, MESA_SHADER_TESS_CTRL, MESA_SHADER_TESS_EVAL,
-      MESA_SHADER_GEOMETRY, MESA_SHADER_FRAGMENT };
-   for (mesa_shader_stage stage : stages)
-      BindStageResources(pDevice, stage);
-   return pDevice->resource_binding_failed ? S_OK :
-          OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT);
+/* DeviceCall already polls for device loss after every draw. */
+static inline void
+FinishDraw(D3D10DDI_HDEVICE hDevice, Device *pDevice)
+{
+   if (pDevice->has_uavs[UAV_BIND_OUTPUT_MERGER])
+      SetError(hDevice, OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT));
+   if (pDevice->has_buffer_targets)
+      PublishBufferRenderTargets(pDevice);
 }
 
 
@@ -266,6 +318,7 @@ BindStageResources(Device *pDevice, mesa_shader_stage stage)
    const Shader *shader = pDevice->bound_shaders[stage];
    unsigned count = shader ? shader->bindings.count : 0;
    unsigned previous = pDevice->bound_view_count[stage];
+   pDevice->dirty_stage_resources &= ~(1u << stage);
    if (shader && shader->bindings.bindless) {
       struct pipe_sampler_view *views[SHADER_NIR_MAX_TEXTURE_BINDINGS];
       struct pipe_sampler_state samplers[SHADER_NIR_MAX_TEXTURE_BINDINGS];
@@ -291,6 +344,7 @@ BindStageResources(Device *pDevice, mesa_shader_stage stage)
       }
       if (!BindBindlessTextures(pipe, stage, count, views, samplers,
                                 &pDevice->bindless_textures[stage])) {
+         pDevice->dirty_stage_resources |= 1u << stage;
          pDevice->resource_binding_failed = true;
          return;
       }
@@ -336,6 +390,7 @@ UnbindShaderResourceView(Device *pDevice, struct pipe_sampler_view *view)
    for (unsigned stage = 0; stage < MESA_SHADER_STAGES; stage++) {
       for (unsigned slot = 0; slot < PIPE_MAX_SHADER_SAMPLER_VIEWS; slot++) {
          if (pDevice->sampler_views[stage][slot] == view) {
+            pDevice->dirty_stage_resources |= 1u << stage;
             pDevice->sampler_views[stage][slot] = NULL;
             pDevice->view_objects[stage][slot] = NULL;
          }
@@ -344,6 +399,7 @@ UnbindShaderResourceView(Device *pDevice, struct pipe_sampler_view *view)
          if (pDevice->bound_views[stage][slot] == view) {
             struct pipe_sampler_view *none = NULL;
 
+            pDevice->dirty_stage_resources |= 1u << stage;
             pDevice->bound_views[stage][slot] = NULL;
             pDevice->pipe->set_sampler_views(pDevice->pipe, (mesa_shader_stage)stage,
                                              slot, 1, 0, &none);
@@ -359,14 +415,8 @@ UnbindShaderResourceView(Device *pDevice, struct pipe_sampler_view *view)
 static bool
 ShadersRejected(const Device *pDevice)
 {
-   static const mesa_shader_stage stages[] = {
-      MESA_SHADER_VERTEX, MESA_SHADER_TESS_CTRL, MESA_SHADER_TESS_EVAL,
-      MESA_SHADER_GEOMETRY, MESA_SHADER_FRAGMENT };
-   for (mesa_shader_stage stage : stages) {
-      const Shader *shader = pDevice->bound_shaders[stage];
-      if (shader && shader->invalid)
-         return true;
-   }
+   if (pDevice->rejected_shaders & GRAPHICS_STAGE_MASK)
+      return true;
    /* Qemu Lightning: tessellation needs both stages and a patch topology,
     * and a patch topology needs tessellation (D3D11 rules; such draws are
     * invalid). */
@@ -381,28 +431,27 @@ ShadersRejected(const Device *pDevice)
 }
 
 
+/* A missing IA index buffer reads as zero. The starting offset cannot
+ * affect these values. Reuse the zeroes until a real index buffer is bound. */
 static struct pipe_resource *
-create_null_index_buffer(struct pipe_context *ctx, uint num_indices,
-                         unsigned *restart_index, unsigned *index_size,
-                         unsigned *ib_offset)
+ZeroIndices(Device *device, unsigned count)
 {
-   unsigned buf_size = num_indices * sizeof(unsigned);
-   unsigned *buf = (unsigned*)MALLOC(buf_size);
-   struct pipe_resource *ibuf;
+   if (count > UINT_MAX / sizeof(uint32_t))
+      return NULL;
+   const unsigned bytes = count * sizeof(uint32_t);
+   if (device->zero_indices && device->zero_indices->width0 >= bytes)
+      return device->zero_indices;
 
-   memset(buf, 0, buf_size);
-
-   ibuf = pipe_buffer_create_with_data(ctx,
-                                       PIPE_BIND_INDEX_BUFFER,
-                                       PIPE_USAGE_IMMUTABLE,
-                                       buf_size, buf);
-   *index_size = 4;
-   *restart_index = 0xffffffff;
-   *ib_offset = 0;
-
-   FREE(buf);
-
-   return ibuf;
+   struct pipe_context *pipe = device->pipe;
+   struct pipe_resource *buffer = pipe_buffer_create(pipe->screen, PIPE_BIND_INDEX_BUFFER,
+                                                      PIPE_USAGE_DEFAULT, bytes);
+   if (!buffer)
+      return NULL;
+   const uint32_t zero = 0;
+   pipe->clear_buffer(pipe, buffer, 0, bytes, &zero, sizeof zero);
+   pipe_resource_reference(&device->zero_indices, NULL);
+   device->zero_indices = buffer;
+   return buffer;
 }
 
 /*
@@ -420,29 +469,7 @@ Draw(D3D10DDI_HDEVICE hDevice,   // IN
      UINT VertexCount,           // IN
      UINT StartVertexLocation)   // IN
 {
-   LOG_ENTRYPOINT();
-
-   Device *pDevice = CastDevice(hDevice);
-
-   if (ShadersRejected(pDevice))
-      return;
-
-   pDevice->resource_binding_failed = false;
-   HRESULT resolve_status = ResolveState(pDevice);
-
-   if (FAILED(resolve_status) || pDevice->resource_binding_failed) {
-      SetError(hDevice, FAILED(resolve_status) ? resolve_status : E_OUTOFMEMORY);
-      return;
-   }
-
-   assert(pDevice->primitive < MESA_PRIM_COUNT);
-   PrepareBufferRenderTargets(pDevice);
-   util_draw_arrays(pDevice->pipe,
-                    pDevice->primitive,
-                    StartVertexLocation,
-                    VertexCount);
-   SetError(hDevice, OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT));
-   PublishBufferRenderTargets(pDevice);
+   DrawInstanced(hDevice, VertexCount, 1, StartVertexLocation, 0);
 }
 
 
@@ -462,57 +489,7 @@ DrawIndexed(D3D10DDI_HDEVICE hDevice,  // IN
             UINT StartIndexLocation,   // IN
             INT BaseVertexLocation)    // IN
 {
-   LOG_ENTRYPOINT();
-
-   Device *pDevice = CastDevice(hDevice);
-
-   if (ShadersRejected(pDevice))
-      return;
-   struct pipe_draw_info info;
-   struct pipe_draw_start_count_bias draw;
-   struct pipe_resource *null_ib = NULL;
-   unsigned restart_index = pDevice->restart_index;
-   unsigned index_size = pDevice->index_size;
-   unsigned ib_offset = pDevice->ib_offset;
-
-   assert(pDevice->primitive < MESA_PRIM_COUNT);
-
-   /* XXX I don't think draw still needs this? */
-   if (!pDevice->index_buffer) {
-      null_ib =
-         create_null_index_buffer(pDevice->pipe,
-                                  StartIndexLocation + IndexCount,
-                                  &restart_index, &index_size, &ib_offset);
-   }
-
-   pDevice->resource_binding_failed = false;
-   HRESULT resolve_status = ResolveState(pDevice);
-
-   if (FAILED(resolve_status) || pDevice->resource_binding_failed) {
-      if (null_ib)
-         pipe_resource_reference(&null_ib, NULL);
-      SetError(hDevice, FAILED(resolve_status) ? resolve_status : E_OUTOFMEMORY);
-      return;
-   }
-
-   util_draw_init_info(&info);
-   info.index_size = index_size;
-   info.mode = pDevice->primitive;
-   draw.start = ClampedUAdd(StartIndexLocation, ib_offset / index_size);
-   draw.count = IndexCount;
-   info.index.resource = null_ib ? null_ib : pDevice->index_buffer;
-   draw.index_bias = BaseVertexLocation;
-   info.primitive_restart = true;
-   info.restart_index = restart_index;
-
-   PrepareBufferRenderTargets(pDevice);
-   pDevice->pipe->draw_vbo(pDevice->pipe, &info, 0, NULL, &draw, 1);
-   SetError(hDevice, OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT));
-   PublishBufferRenderTargets(pDevice);
-
-   if (null_ib) {
-      pipe_resource_reference(&null_ib, NULL);
-   }
+   DrawIndexedInstanced(hDevice, IndexCount, 1, StartIndexLocation, BaseVertexLocation, 0);
 }
 
 
@@ -538,31 +515,24 @@ DrawInstanced(D3D10DDI_HDEVICE hDevice,      // IN
 
    Device *pDevice = CastDevice(hDevice);
 
-   if (ShadersRejected(pDevice))
+   if (!VertexCountPerInstance || !InstanceCount || ShadersRejected(pDevice))
       return;
 
-   if (!InstanceCount) {
-      return;
-   }
-
-   pDevice->resource_binding_failed = false;
    HRESULT resolve_status = ResolveState(pDevice);
 
-   if (FAILED(resolve_status) || pDevice->resource_binding_failed) {
-      SetError(hDevice, FAILED(resolve_status) ? resolve_status : E_OUTOFMEMORY);
+   if (FAILED(resolve_status)) {
+      SetError(hDevice, resolve_status);
       return;
    }
 
    assert(pDevice->primitive < MESA_PRIM_COUNT);
-   PrepareBufferRenderTargets(pDevice);
    util_draw_arrays_instanced(pDevice->pipe,
                               pDevice->primitive,
                               StartVertexLocation,
                               VertexCountPerInstance,
                               StartInstanceLocation,
                               InstanceCount);
-   SetError(hDevice, OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT));
-   PublishBufferRenderTargets(pDevice);
+   FinishDraw(hDevice, pDevice);
 }
 
 
@@ -589,59 +559,46 @@ DrawIndexedInstanced(D3D10DDI_HDEVICE hDevice,   // IN
 
    Device *pDevice = CastDevice(hDevice);
 
-   if (ShadersRejected(pDevice))
+   if (!IndexCountPerInstance || !InstanceCount || ShadersRejected(pDevice))
       return;
-   struct pipe_draw_info info;
-   struct pipe_draw_start_count_bias draw;
-   struct pipe_resource *null_ib = NULL;
-   unsigned restart_index = pDevice->restart_index;
-   unsigned index_size = pDevice->index_size;
-   unsigned ib_offset = pDevice->ib_offset;
+
+   struct pipe_resource *indices = pDevice->index_buffer;
+   unsigned start = ClampedUAdd(StartIndexLocation, pDevice->first_index);
+   unsigned size = pDevice->index_size;
+   unsigned restart = pDevice->restart_index;
+   if (!indices) {
+      indices = ZeroIndices(pDevice, IndexCountPerInstance);
+      if (!indices) {
+         SetError(hDevice, E_OUTOFMEMORY);
+         return;
+      }
+      start = 0;
+      size = sizeof(uint32_t);
+      restart = UINT_MAX;
+   }
+
+   HRESULT status = ResolveState(pDevice);
+   if (FAILED(status)) {
+      SetError(hDevice, status);
+      return;
+   }
 
    assert(pDevice->primitive < MESA_PRIM_COUNT);
-
-   if (!InstanceCount) {
-      return;
-   }
-
-   /* XXX I don't think draw still needs this? */
-   if (!pDevice->index_buffer) {
-      null_ib =
-         create_null_index_buffer(pDevice->pipe,
-                                  StartIndexLocation + IndexCountPerInstance,
-                                  &restart_index, &index_size, &ib_offset);
-   }
-
-   pDevice->resource_binding_failed = false;
-   HRESULT resolve_status = ResolveState(pDevice);
-
-   if (FAILED(resolve_status) || pDevice->resource_binding_failed) {
-      if (null_ib)
-         pipe_resource_reference(&null_ib, NULL);
-      SetError(hDevice, FAILED(resolve_status) ? resolve_status : E_OUTOFMEMORY);
-      return;
-   }
-
+   struct pipe_draw_info info;
+   struct pipe_draw_start_count_bias draw;
    util_draw_init_info(&info);
-   info.index_size = index_size;
    info.mode = pDevice->primitive;
-   draw.start = ClampedUAdd(StartIndexLocation, ib_offset / index_size);
-   draw.count = IndexCountPerInstance;
-   info.index.resource = null_ib ? null_ib : pDevice->index_buffer;
-   draw.index_bias = BaseVertexLocation;
+   info.index.resource = indices;
+   info.index_size = size;
+   info.primitive_restart = true;
+   info.restart_index = restart;
    info.start_instance = StartInstanceLocation;
    info.instance_count = InstanceCount;
-   info.primitive_restart = true;
-   info.restart_index = restart_index;
-
-   PrepareBufferRenderTargets(pDevice);
+   draw.start = start;
+   draw.count = IndexCountPerInstance;
+   draw.index_bias = BaseVertexLocation;
    pDevice->pipe->draw_vbo(pDevice->pipe, &info, 0, NULL, &draw, 1);
-   SetError(hDevice, OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT));
-   PublishBufferRenderTargets(pDevice);
-
-   if (null_ib) {
-      pipe_resource_reference(&null_ib, NULL);
-   }
+   FinishDraw(hDevice, pDevice);
 }
 
 
@@ -670,11 +627,10 @@ DrawInstancedIndirect(D3D10DDI_HDEVICE hDevice,     // IN
    if (ShadersRejected(pDevice) || !buffer)
       return;
 
-   pDevice->resource_binding_failed = false;
    HRESULT resolve_status = ResolveState(pDevice);
 
-   if (FAILED(resolve_status) || pDevice->resource_binding_failed) {
-      SetError(hDevice, FAILED(resolve_status) ? resolve_status : E_OUTOFMEMORY);
+   if (FAILED(resolve_status)) {
+      SetError(hDevice, resolve_status);
       return;
    }
 
@@ -688,10 +644,8 @@ DrawInstancedIndirect(D3D10DDI_HDEVICE hDevice,     // IN
    indirect.offset = AlignedByteOffset;
    indirect.draw_count = 1;
 
-   PrepareBufferRenderTargets(pDevice);
    pDevice->pipe->draw_vbo(pDevice->pipe, &info, 0, &indirect, &draw, 1);
-   SetError(hDevice, OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT));
-   PublishBufferRenderTargets(pDevice);
+   FinishDraw(hDevice, pDevice);
 }
 
 
@@ -731,11 +685,10 @@ DrawIndexedInstancedIndirect(D3D10DDI_HDEVICE hDevice,     // IN
       return;
    }
 
-   pDevice->resource_binding_failed = false;
    HRESULT resolve_status = ResolveState(pDevice);
 
-   if (FAILED(resolve_status) || pDevice->resource_binding_failed) {
-      SetError(hDevice, FAILED(resolve_status) ? resolve_status : E_OUTOFMEMORY);
+   if (FAILED(resolve_status)) {
+      SetError(hDevice, resolve_status);
       return;
    }
 
@@ -755,14 +708,12 @@ DrawIndexedInstancedIndirect(D3D10DDI_HDEVICE hDevice,     // IN
    indirect.offset = AlignedByteOffset;
    indirect.draw_count = 1;
 
-   PrepareBufferRenderTargets(pDevice);
    if (!pDevice->ib_offset)
       pDevice->pipe->draw_vbo(pDevice->pipe, &info, 0, &indirect, &draw, 1);
    else if (!lightning_draw_indexed_indirect(pDevice->pipe, &info, &indirect,
                                              pDevice->ib_offset))
       SetError(hDevice, DXGI_DDI_ERR_UNSUPPORTED);
-   SetError(hDevice, OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT));
-   PublishBufferRenderTargets(pDevice);
+   FinishDraw(hDevice, pDevice);
 }
 
 
@@ -801,11 +752,10 @@ DrawAuto(D3D10DDI_HDEVICE hDevice)  // IN
 
    assert(pDevice->primitive < MESA_PRIM_COUNT);
 
-   pDevice->resource_binding_failed = false;
    HRESULT resolve_status = ResolveState(pDevice);
 
-   if (FAILED(resolve_status) || pDevice->resource_binding_failed) {
-      SetError(hDevice, FAILED(resolve_status) ? resolve_status : E_OUTOFMEMORY);
+   if (FAILED(resolve_status)) {
+      SetError(hDevice, resolve_status);
       return;
    }
 
@@ -814,8 +764,6 @@ DrawAuto(D3D10DDI_HDEVICE hDevice)  // IN
    memset(&indirect, 0, sizeof indirect);
    indirect.count_from_stream_output = pDevice->draw_so_target;
 
-   PrepareBufferRenderTargets(pDevice);
    pDevice->pipe->draw_vbo(pDevice->pipe, &info, 0, &indirect, NULL, 1);
-   SetError(hDevice, OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT));
-   PublishBufferRenderTargets(pDevice);
+   FinishDraw(hDevice, pDevice);
 }

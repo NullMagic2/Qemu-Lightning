@@ -133,8 +133,6 @@ IaSetVertexBuffers(D3D10DDI_HDEVICE hDevice,                                    
                    __in_ecount (NumBuffers) const UINT *pStrides,                // IN
                    __in_ecount (NumBuffers) const UINT *pOffsets)                // IN
 {
-   static const float dummy[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-
    LOG_ENTRYPOINT();
 
    Device *pDevice = CastDevice(hDevice);
@@ -148,49 +146,26 @@ IaSetVertexBuffers(D3D10DDI_HDEVICE hDevice,                                    
          res ? res->so_target : NULL;
 
       if (so_target && pDevice->draw_so_target != so_target) {
-         if (pDevice->draw_so_target) {
-            pipe_so_target_reference(&pDevice->draw_so_target, NULL);
-         }
-         pipe_so_target_reference(&pDevice->draw_so_target,
-                                  so_target);
+         pipe_so_target_reference(&pDevice->draw_so_target, so_target);
       }
 
-      if (resource) {
-         pDevice->vertex_strides[StartBuffer + i] = pStrides[i];
-         vb->buffer_offset = pOffsets[i];
-         if (vb->is_user_buffer) {
-            vb->buffer.resource = NULL;
-            vb->is_user_buffer = false;
-         }
+      /* This Zink frontend binds only real buffers. A missing slot is a
+       * null reference, including the zero-initialized slots never touched. */
+      const unsigned slot = StartBuffer + i;
+      const unsigned stride = resource ? pStrides[i] : 0;
+      const unsigned offset = resource ? pOffsets[i] : 0;
+      if (pDevice->vertex_strides[slot] != stride) {
+         pDevice->vertex_strides[slot] = stride;
+         pDevice->velems_changed = true;
+      }
+      if (vb->buffer.resource != resource || vb->buffer_offset != offset) {
          pipe_resource_reference(&vb->buffer.resource, resource);
-      }
-      else {
-         pDevice->vertex_strides[StartBuffer + i] = 0;
-         vb->buffer_offset = 0;
-         if (!vb->is_user_buffer) {
-            pipe_resource_reference(&vb->buffer.resource, NULL);
-            vb->is_user_buffer = true;
-         }
-         vb->buffer.user = dummy;
+         vb->buffer_offset = offset;
+         if (resource && slot >= pDevice->vertex_buffer_count)
+            pDevice->vertex_buffer_count = slot + 1;
+         pDevice->vbuffers_changed = true;
       }
    }
-
-   for (i = 0; i < PIPE_MAX_ATTRIBS; ++i) {
-      struct pipe_vertex_buffer *vb = &pDevice->vertex_buffers[i];
-
-      /* XXX this is odd... */
-      if (!vb->is_user_buffer && !vb->buffer.resource) {
-         pDevice->vertex_strides[i] = 0;
-         vb->buffer_offset = 0;
-         vb->is_user_buffer = true;
-         vb->buffer.user = dummy;
-      }
-   }
-
-   /* Resubmit old and new vertex buffers.
-    */
-   pDevice->velems_changed = true;
-   pDevice->vbuffers_changed = true;
 }
 
 
@@ -233,6 +208,10 @@ IaSetIndexBuffer(D3D10DDI_HDEVICE hDevice,   // IN
          pDevice->index_size = 2;
          break;
       }
+      /* Direct draws count indices. Indirect draws need the original byte offset. */
+      pDevice->first_index = Offset / pDevice->index_size;
+      if (pDevice->zero_indices)
+         pipe_resource_reference(&pDevice->zero_indices, NULL);
       pipe_resource_reference(&pDevice->index_buffer, resource);
    } else {
       pipe_resource_reference(&pDevice->index_buffer, NULL);

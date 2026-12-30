@@ -35,6 +35,7 @@
 #include "ShaderParse.h"
 #include "Draw.h"
 #include "State.h"
+#include "ConstantUpload.h"
 #include "RasterizedStream.h"
 #include "Query.h"
 #include "Resource.h"
@@ -227,24 +228,19 @@ SetConstantBufferRanges(mesa_shader_stage shader_type, D3D10DDI_HDEVICE hDevice,
 {
    const unsigned constant_bytes = 16;
    Device *pDevice = CastDevice(hDevice);
-   struct pipe_context *pipe = pDevice->pipe;
-
+   const unsigned slots = D3D10_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
+   if (StartBuffer > slots || NumBuffers > slots - StartBuffer) {
+      SetError(hDevice, E_INVALIDARG);
+      return;
+   }
    for (UINT i = 0; i < NumBuffers; i++) {
-      struct pipe_constant_buffer cb;
-      memset(&cb, 0, sizeof cb);
-      cb.buffer = CastPipeResource(phBuffers[i]);
-      if (cb.buffer) {
-         unsigned offset = pFirstConstant ? pFirstConstant[i] * constant_bytes : 0;
-         unsigned size = pNumConstants ? pNumConstants[i] * constant_bytes : cb.buffer->width0;
-
-         offset = MIN2(offset, cb.buffer->width0);
-         cb.buffer_offset = offset;
-         cb.buffer_size = MIN2(size, cb.buffer->width0 - offset);
-      }
-      pipe->set_constant_buffer(pipe,
-                                shader_type,
-                                StartBuffer + i,
-                                &cb);
+      Resource *resource = CastResource(phBuffers[i]);
+      unsigned width = resource && resource->resource ? resource->resource->width0 : 0;
+      unsigned offset = pFirstConstant ? pFirstConstant[i] * constant_bytes : 0;
+      unsigned size = pNumConstants ? pNumConstants[i] * constant_bytes : width;
+      offset = MIN2(offset, width);
+      SetConstantRange(pDevice, shader_type, StartBuffer + i, resource,
+                       offset, MIN2(size, width - offset));
    }
 }
 
@@ -271,8 +267,12 @@ SetSamplers(mesa_shader_stage shader_type,     // IN
    void **samplers = pDevice->samplers[shader_type];
    for (UINT i = 0; i < NumSamplers; i++) {
       assert(Offset + i < PIPE_MAX_SAMPLERS);
+      SamplerState *object = CastSamplerState(phSamplers[i]);
+      if (pDevice->sampler_objects[shader_type][Offset + i] == object)
+         continue;
+      pDevice->dirty_stage_resources |= 1u << shader_type;
       samplers[Offset + i] = CastPipeSamplerState(phSamplers[i]);
-      pDevice->sampler_objects[shader_type][Offset + i] = CastSamplerState(phSamplers[i]);
+      pDevice->sampler_objects[shader_type][Offset + i] = object;
    }
 
    /* Bound through the shader's texture bindings (BindStageResources). */
@@ -305,9 +305,12 @@ SetShaderResources(mesa_shader_stage shader_type,                  // IN
     * draw or dispatch (BindStageResources). */
    struct pipe_sampler_view **sampler_views = pDevice->sampler_views[shader_type];
    for (UINT i = 0; i < NumViews; i++) {
+      ShaderResourceView *view = CastShaderResourceView(phShaderResourceViews[i]);
+      if (pDevice->view_objects[shader_type][Offset + i] == view)
+         continue;
+      pDevice->dirty_stage_resources |= 1u << shader_type;
       sampler_views[Offset + i] = CastPipeShaderResourceView(phShaderResourceViews[i]);
-      pDevice->view_objects[shader_type][Offset + i] =
-         CastShaderResourceView(phShaderResourceViews[i]);
+      pDevice->view_objects[shader_type][Offset + i] = view;
    }
 }
 
@@ -331,6 +334,23 @@ CalcPrivateShaderSize(D3D10DDI_HDEVICE hDevice,                                 
                       __in const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)   // IN
 {
    return sizeof(Shader);
+}
+
+
+/* Translation status is immutable. Keep the draw-time checks independent of
+ * the number of stages, including when a rejected shader is destroyed. */
+static void
+SetBoundShader(Device *device, unsigned stage, Shader *shader)
+{
+   if (device->bound_shaders[stage] == shader)
+      return;
+   device->bound_shaders[stage] = shader;
+   const unsigned bit = 1u << stage;
+   device->dirty_stage_resources |= bit;
+   if (shader && shader->invalid)
+      device->rejected_shaders |= bit;
+   else
+      device->rejected_shaders &= ~bit;
 }
 
 
@@ -368,12 +388,13 @@ DestroyShader(D3D10DDI_HDEVICE hDevice,   // IN
        pShader->type != MESA_SHADER_TESS_EVAL)
       return;
 
+   const bool was_bound = pDevice->bound_shaders[pShader->type] == pShader;
+   if (was_bound)
+      SetBoundShader(pDevice, pShader->type, NULL);
    /* Qemu Lightning: hull and domain shaders (and the domain variants). */
    if (pShader->type == MESA_SHADER_TESS_CTRL || pShader->type == MESA_SHADER_TESS_EVAL) {
       bool hull = pShader->type == MESA_SHADER_TESS_CTRL;
 
-      if (pDevice->bound_shaders[pShader->type] == pShader)
-         pDevice->bound_shaders[pShader->type] = NULL;
       if (hull) {
          pipe->bind_tcs_state(pipe, NULL);
          if (pDevice->bound_shaders[MESA_SHADER_TESS_CTRL])
@@ -400,10 +421,8 @@ DestroyShader(D3D10DDI_HDEVICE hDevice,   // IN
 
    /* Qemu Lightning: compute has its own CSO; unbind it before deleting. */
    if (pShader->type == MESA_SHADER_COMPUTE) {
-      if (pDevice->bound_shaders[MESA_SHADER_COMPUTE] == pShader) {
-         pDevice->bound_shaders[MESA_SHADER_COMPUTE] = NULL;
+      if (was_bound)
          pipe->bind_compute_state(pipe, NULL);
-      }
       if (pShader->handle)
          pipe->delete_compute_state(pipe, pShader->handle);
       if (pShader->nir) {
@@ -419,8 +438,6 @@ DestroyShader(D3D10DDI_HDEVICE hDevice,   // IN
     * through NULL. */
    if (pDevice->so_vs_source == pShader || pDevice->so_gs_source == pShader)
       ShaderDropStreamOutVariant(pDevice);
-   if (pDevice->bound_shaders[pShader->type] == pShader)
-      pDevice->bound_shaders[pShader->type] = NULL;
    Shader *current = pDevice->bound_shaders[pShader->type];
    void *current_handle = current ? current->handle : NULL;
    if (pShader->type == MESA_SHADER_VERTEX) {
@@ -671,10 +688,15 @@ DestroySampler(D3D10DDI_HDEVICE hDevice,     // IN
          bool ours = bound == pSamplerState->handle;
          for (unsigned i = 0; i < pSamplerState->num_clamped; i++)
             ours |= bound == pSamplerState->clamped[i];
-         if (ours)
+         if (ours) {
+            pDevice->dirty_stage_resources |= 1u << stage;
             pDevice->bound_samplers[stage][slot] = NULL;
-         if (pDevice->sampler_objects[stage][slot] == pSamplerState)
+         }
+         if (pDevice->sampler_objects[stage][slot] == pSamplerState) {
+            pDevice->dirty_stage_resources |= 1u << stage;
+            pDevice->samplers[stage][slot] = NULL;
             pDevice->sampler_objects[stage][slot] = NULL;
+         }
       }
    }
    for (unsigned i = 0; i < pSamplerState->num_clamped; i++)
@@ -756,7 +778,7 @@ VsSetShader(D3D10DDI_HDEVICE hDevice,  // IN
    void *state = CastPipeShader(hShader);
 
    pDevice->bound_vs = pShader;
-   pDevice->bound_shaders[MESA_SHADER_VERTEX] = pShader;
+   SetBoundShader(pDevice, MESA_SHADER_VERTEX, pShader);
    pDevice->so_vs_bound = false;
    if (!state) {
       state = pDevice->empty_vs;
@@ -1018,7 +1040,7 @@ HsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
    Device *pDevice = CastDevice(hDevice);
    Shader *pShader = CastShader(hShader);
 
-   pDevice->bound_shaders[MESA_SHADER_TESS_CTRL] = pShader;
+   SetBoundShader(pDevice, MESA_SHADER_TESS_CTRL, pShader);
    pDevice->pipe->bind_tcs_state(pDevice->pipe, pShader ? pShader->handle : NULL);
 }
 
@@ -1029,7 +1051,8 @@ DsSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
 {
    LOG_ENTRYPOINT();
 
-   CastDevice(hDevice)->bound_shaders[MESA_SHADER_TESS_EVAL] = CastShader(hShader);
+   Device *pDevice = CastDevice(hDevice);
+   SetBoundShader(pDevice, MESA_SHADER_TESS_EVAL, CastShader(hShader));
 }
 
 
@@ -1141,7 +1164,7 @@ CsSetShader(D3D10DDI_HDEVICE hDevice,  // IN
    Device *pDevice = CastDevice(hDevice);
    Shader *pShader = CastShader(hShader);
 
-   pDevice->bound_shaders[MESA_SHADER_COMPUTE] = pShader;
+   SetBoundShader(pDevice, MESA_SHADER_COMPUTE, pShader);
    pDevice->pipe->bind_compute_state(pDevice->pipe, pShader ? pShader->handle : NULL);
 }
 
@@ -1244,7 +1267,7 @@ GsSetShader(D3D10DDI_HDEVICE hDevice,  // IN
 
    assert(pipe->bind_gs_state);
 
-   pDevice->bound_shaders[MESA_SHADER_GEOMETRY] = pShader;
+   SetBoundShader(pDevice, MESA_SHADER_GEOMETRY, pShader);
    if (pShader && pShader->invalid) {
       /* Draws are skipped while it is bound; keep no stale stage. */
       pDevice->bound_empty_gs = NULL;
@@ -1672,7 +1695,7 @@ PsSetShader(D3D10DDI_HDEVICE hDevice,  // IN
    struct pipe_context *pipe = pDevice->pipe;
    void *state = CastPipeShader(hShader);
 
-   pDevice->bound_shaders[MESA_SHADER_FRAGMENT] = CastShader(hShader);
+   SetBoundShader(pDevice, MESA_SHADER_FRAGMENT, CastShader(hShader));
    if (!state) {
       state = pDevice->empty_fs;
    }

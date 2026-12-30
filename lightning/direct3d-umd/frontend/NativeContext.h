@@ -13,7 +13,7 @@ extern "C" {
  * commands and keeps its live context reference through the native operation. */
 struct pipe_context *lightning_native_context(struct pipe_context *pipe);
 /* Nonblocking reset status; includes loss shared by other native contexts. */
-bool lightning_device_removed(struct pipe_context *pipe);
+bool lightning_device_removed(struct pipe_context *pipe, struct pipe_context *native);
 #ifdef __cplusplus
 }
 #endif

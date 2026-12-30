@@ -353,7 +353,7 @@ QueryEnd(D3D10DDI_HDEVICE hDevice,  // IN
          return;
       }
    }
-   pQuery->SeqNo = ++pDevice->LastEmittedQuerySeqNo;
+   pDevice->pending_query_flush = true;
 }
 
 
@@ -388,10 +388,12 @@ QueryGetData(D3D10DDI_HDEVICE hDevice,                      // IN
 
    const bool no_flush = (Flags & D3D10_DDI_GET_DATA_DO_NOT_FLUSH) != 0;
 
-   /* QueryGetData polls; it never waits indefinitely for GPU completion.
-    * Submit explicitly only when the Windows runtime permits it. */
-   if (!no_flush)
+   /* A submission covers all preceding End calls. Polling the same batch
+    * again must not keep flushing unrelated rendering work. */
+   if (!no_flush && pDevice->pending_query_flush) {
       pipe->flush(pipe, NULL, 0);
+      pDevice->pending_query_flush = false;
+   }
 
    union pipe_query_result result;
 
@@ -500,14 +502,6 @@ QueryGetData(D3D10DDI_HDEVICE hDevice,                      // IN
          assert(0);
          break;
       }
-   }
-
-   /*
-    * Keep track of the last finished query, as wgfasync checks that queries
-    * are completed in order.
-    */
-   if ((pQuery->SeqNo - pDevice->LastFinishedQuerySeqNo) > 0) {
-      pDevice->LastFinishedQuerySeqNo = pQuery->SeqNo;
    }
 }
 

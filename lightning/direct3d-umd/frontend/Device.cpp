@@ -268,6 +268,7 @@ CreateDeviceState(D3D10DDI_HDEVICE hDevice, struct pipe_screen *screen)
 
    struct pipe_context *pipe = pDevice->pipe;
 
+   pDevice->native_pipe = lightning_native_context(pipe);
    pDevice->cso = cso_create_context(pipe, CSO_NO_VBUF);
    if (!pDevice->cso)
       return E_OUTOFMEMORY;
@@ -650,12 +651,11 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
    util_unreference_framebuffer_state(&pDevice->fb);
 
    for (i = 0; i < PIPE_MAX_ATTRIBS; ++i) {
-      if (!pDevice->vertex_buffers[i].is_user_buffer) {
-         pipe_resource_reference(&pDevice->vertex_buffers[i].buffer.resource, NULL);
-      }
+      pipe_resource_reference(&pDevice->vertex_buffers[i].buffer.resource, NULL);
    }
 
    pipe_resource_reference(&pDevice->index_buffer, NULL);
+   pipe_resource_reference(&pDevice->zero_indices, NULL);
 
    /* Qemu Lightning: unbind only the slots each stage has (see
     * StageSamplerViewCount); compute is a D3D11 stage. */
@@ -736,10 +736,13 @@ Flush(D3D10DDI_HDEVICE hDevice)  // IN
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
-
-   pipe->flush(pipe, NULL, 0);
-   if (FAILED(WddmFlush(CastDevice(hDevice))))
+   Device *device = CastDevice(hDevice);
+   /* Shared GPU images are submitted by WddmFlush after the ownership handoff. */
+   if (!device->shared_exports && !device->shared_imports) {
+      device->pipe->flush(device->pipe, NULL, 0);
+      device->pending_query_flush = false;
+   }
+   if (FAILED(WddmFlush(device)))
       SetError(hDevice, D3DDDIERR_DEVICEREMOVED);
 }
 

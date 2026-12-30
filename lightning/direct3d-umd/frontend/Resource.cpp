@@ -34,6 +34,7 @@
 #include "Resource.h"
 #include "Format.h"
 #include "State.h"
+#include "ConstantUpload.h"
 #include "Query.h"
 #include "StagingBusy.h"
 #include "ResourceHazard.h"
@@ -350,8 +351,19 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
    }
 
    pResource->NumSubResources = pCreateResource->MipLevels * pCreateResource->ArraySize;
+   /* A single small per-object constant block fits in the existing transfer
+    * allocation. Larger/ranged streaming buffers keep their direct maps. */
+   const bool stream = pResource->buffer && pResource->NumSubResources == 1 &&
+                       pCreateResource->Usage == D3D10_DDI_USAGE_DYNAMIC &&
+                       pCreateResource->BindFlags == D3D10_DDI_BIND_CONSTANT_BUFFER &&
+                       !pCreateResource->MiscFlags && templat.width0 && templat.width0 <= 4096;
+   const size_t extra = stream ? templat.width0 + 15 : 0;
    pResource->transfers = (struct pipe_transfer **)calloc(pResource->NumSubResources,
-                                                          sizeof *pResource->transfers);
+                                                          sizeof *pResource->transfers + extra);
+   if (stream && pResource->transfers) {
+      uintptr_t start = reinterpret_cast<uintptr_t>(pResource->transfers + 1);
+      pResource->constant_data = reinterpret_cast<uint8_t *>((start + 15) & ~uintptr_t(15));
+   }
 
    if (!pResource->transfers) {
       pipe_resource_reference(&pResource->resource, NULL);
@@ -485,6 +497,8 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
          pResource->transfers[SubResource] = NULL;
       }
    }
+   if (pResource->constant_data)
+      RefreshConstantRanges(CastDevice(hDevice), pResource, true);
    free(pResource->transfers);
 
    WddmDeallocate(CastDevice(hDevice), pResource);
@@ -515,6 +529,19 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
    struct pipe_context *pipe = CastPipeContext(hDevice);
    Resource *pResource = CastResource(hResource);
    struct pipe_resource *resource = pResource->resource;
+
+   if (pResource->constant_data && SubResource == 0) {
+      if (DDIMap == D3D10_DDI_MAP_WRITE_DISCARD ||
+          (DDIMap == D3D10_DDI_MAP_WRITE_NOOVERWRITE && pResource->constants_current)) {
+         assert(!pResource->constants_mapped && !pResource->transfers[0]);
+         pResource->constants_mapped = true;
+         pMappedSubResource->pData = pResource->constant_data;
+         pMappedSubResource->RowPitch = resource->width0;
+         pMappedSubResource->DepthPitch = resource->width0;
+         return;
+      }
+      MaterializeConstants(CastDevice(hDevice), pResource);
+   }
 
    unsigned usage;
    switch (DDIMap) {
@@ -634,6 +661,13 @@ ResourceUnmap(D3D10DDI_HDEVICE hDevice,      // IN
 
    assert(SubResource < pResource->NumSubResources);
 
+   if (pResource->constants_mapped) {
+      pResource->constants_mapped = false;
+      pResource->constants_current = true;
+      if (!CastDevice(hDevice)->device_removed)
+         RefreshConstantRanges(CastDevice(hDevice), pResource);
+      return;
+   }
    if (pResource->transfers[SubResource]) {
       if (pResource->buffer) {
          pipe_buffer_unmap(pipe, pResource->transfers[SubResource]);
@@ -726,6 +760,8 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
    struct pipe_context *pipe = pDevice->pipe;
    Resource *pDstResource = CastResource(hDstResource);
    Resource *pSrcResource = CastResource(hSrcResource);
+   MaterializeConstants(pDevice, pSrcResource);
+   MaterializeConstants(pDevice, pDstResource);
    struct pipe_resource *dst_resource = pDstResource->resource;
    struct pipe_resource *src_resource = pSrcResource->resource;
    bool compatible;
@@ -800,6 +836,8 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
    struct pipe_context *pipe = pDevice->pipe;
    Resource *pDstResource = CastResource(hDstResource);
    Resource *pSrcResource = CastResource(hSrcResource);
+   MaterializeConstants(pDevice, pSrcResource);
+   MaterializeConstants(pDevice, pDstResource);
    struct pipe_resource *dst_resource = pDstResource->resource;
    struct pipe_resource *src_resource = pSrcResource->resource;
 
@@ -1006,6 +1044,7 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
 
    struct pipe_context *pipe = pDevice->pipe;
    Resource *pDstResource = CastResource(hDstResource);
+   MaterializeConstants(pDevice, pDstResource);
    struct pipe_resource *dst_resource = pDstResource->resource;
 
    unsigned level;

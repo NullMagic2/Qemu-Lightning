@@ -273,7 +273,10 @@ mod imp {
         fn CloseHandle(handle: Handle) -> i32;
         fn LoadLibraryExW(path: *const u16, file: Handle, flags: u32) -> Handle;
         fn GetProcAddress(module: Handle, name: *const u8) -> *const c_void;
+    }
 
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
         fn D3DKMTEnumAdapters2(request: *mut D3dkmtEnumAdapters2) -> NtStatus;
         fn D3DKMTQueryAdapterInfo(request: *const D3dkmtQueryAdapterInfo) -> NtStatus;
         fn D3DKMTOpenAdapterFromLuid(request: *mut D3dkmtOpenAdapterFromLuid) -> NtStatus;

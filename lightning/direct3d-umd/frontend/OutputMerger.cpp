@@ -930,12 +930,12 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
 
    Device *pDevice = CastDevice(hDevice);
 
-   struct pipe_context *pipe = pDevice->pipe;
-
+   pDevice->has_buffer_targets = false;
    pDevice->fb.nr_cbufs = 0;
    for (unsigned i = 0; i < RTargets; ++i) {
       RenderTargetView *view = CastRenderTargetView(phRenderTargetView[i]);
       pDevice->buffer_render_targets[i] = view && view->buffer ? view : NULL;
+      pDevice->has_buffer_targets |= pDevice->buffer_render_targets[i] != NULL;
       struct pipe_surface *psurf = CastPipeRenderTargetView(phRenderTargetView[i]);
       pipe_resource_reference(&pDevice->fb.cbufs[i].texture,
                               psurf && psurf->texture ? psurf->texture : NULL);
@@ -974,7 +974,25 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
    pDevice->fb.width = width;
    pDevice->fb.height = height;
 
-   pipe->set_framebuffer_state(pipe, &pDevice->fb);
+   BindFramebuffer(pDevice);
+}
+
+
+/* Gallium already sets a single-sample color target and SetBlendState owns
+ * its mask. Forced or attachment-free passes can override both, so restore
+ * through ResolveSamples even if a framebuffer rebind intervenes. */
+void
+BindFramebuffer(Device *device)
+{
+   if (device->samples != SampleState::Overridden) {
+      const auto &color = device->fb.cbufs[0];
+      const auto &depth = device->fb.zsbuf;
+      bool simple = device->fb.nr_cbufs == 1 && color.texture &&
+                    color.nr_samples <= 1 && color.texture->nr_samples <= 1 &&
+                    (!depth.texture || (depth.nr_samples <= 1 && depth.texture->nr_samples <= 1));
+      device->samples = simple ? SampleState::Ordinary : SampleState::NeedsCheck;
+   }
+   device->pipe->set_framebuffer_state(device->pipe, &device->fb);
 }
 
 

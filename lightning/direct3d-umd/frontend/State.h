@@ -131,6 +131,24 @@ struct TirImageState {
    bool bound;
 };
 
+/* A special pass can override the mask and sample locations. Rebinding
+ * the framebuffer alone cannot restore them. */
+enum class SampleState { NeedsCheck, Ordinary, Overridden };
+
+static constexpr unsigned GRAPHICS_STAGE_MASK =
+   (1u << MESA_SHADER_VERTEX) | (1u << MESA_SHADER_TESS_CTRL) |
+   (1u << MESA_SHADER_TESS_EVAL) | (1u << MESA_SHADER_GEOMETRY) |
+   (1u << MESA_SHADER_FRAGMENT);
+
+struct ConstantBinding
+{
+   struct Resource *resource;
+   unsigned offset;
+   unsigned size;
+};
+static_assert(D3D10_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT <= 16,
+              "One bit per public constant buffer slot");
+
 struct Device
 {
    /* Native deferred contexts own only CPU recordings, never a pipe context. */
@@ -140,6 +158,14 @@ struct Device
    bool deferred_failed;
    HRESULT recording_error;
    struct pipe_context *pipe;
+   /* The wrapper chain is fixed for the lifetime of this context. */
+   struct pipe_context *native_pipe;
+   ConstantBinding constant_bindings[MESA_SHADER_STAGES][D3D10_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT];
+   SampleState samples;
+   unsigned dirty_stage_resources;
+   unsigned rejected_shaders;
+   bool has_uavs[UAV_BIND_POINT_COUNT];
+   bool has_buffer_targets;
    /* Sticky removal and callback reentry guard for this serialized device. */
    bool device_removed;
    bool removal_reported;
@@ -151,7 +177,10 @@ struct Device
    struct pipe_blend_color blend_color;
    struct pipe_vertex_buffer vertex_buffers[PIPE_MAX_ATTRIBS];
    unsigned vertex_strides[PIPE_MAX_ATTRIBS];
+   unsigned vertex_buffer_count;
    struct pipe_resource *index_buffer;
+   struct pipe_resource *zero_indices;
+   unsigned first_index;
    unsigned restart_index;
    unsigned index_size;
    unsigned ib_offset;
@@ -209,8 +238,7 @@ struct Device
    D3D10DDI_CORELAYER_DEVICECALLBACKS UMCallbacks;
    DXGI_DDI_BASE_CALLBACKS *pDXGIBaseCallbacks;
 
-   INT LastEmittedQuerySeqNo;
-   INT LastFinishedQuerySeqNo;
+   bool pending_query_flush;
 
    Query *pPredicate;
    BOOL PredicateValue;
@@ -296,7 +324,7 @@ static inline bool
 DeviceRemoved(Device *device)
 {
    if (!device->device_removed && device->pipe)
-      device->device_removed = lightning_device_removed(device->pipe);
+      device->device_removed = lightning_device_removed(device->pipe, device->native_pipe);
 
    return device->device_removed;
 }
@@ -337,6 +365,11 @@ struct Resource
    bool buffer;
    struct pipe_resource *resource;
    struct pipe_transfer **transfers;
+   /* Small dynamic constant buffers use aligned storage after transfers[]. */
+   uint8_t *constant_data;
+   uint16_t constant_slots[MESA_SHADER_STAGES];
+   bool constants_current;
+   bool constants_mapped;
    struct pipe_stream_output_target *so_target;
    /* Qemu Lightning: kernel allocation of a presentable or shared resource. */
    D3DKMT_HANDLE hAllocation;
@@ -646,10 +679,7 @@ struct Query
    /* Qemu Lightning: Zink has only single-counter pipeline statistics;
     * a statistics query is one per D3D11 counter (IA vertices .. CS). */
    struct pipe_query *counters[QUERY_STATISTICS_COUNTERS];
-   INT SeqNo;
    struct pipe_fence_handle *fence;
-
-   D3D10_DDI_QUERY_DATA_PIPELINE_STATISTICS Statistics;
 };
 
 

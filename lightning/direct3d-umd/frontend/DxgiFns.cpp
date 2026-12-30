@@ -35,6 +35,7 @@
 #include "DxgiFns.h"
 #include "Format.h"
 #include "Draw.h"
+#include "OutputMerger.h"
 #include "State.h"
 #include "DeviceLoss.h"
 
@@ -282,7 +283,7 @@ _RotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *args)
          pipe->sampler_view_release(pipe, old);
       }
    }
-   pipe->set_framebuffer_state(pipe, &device->fb);
+   BindFramebuffer(device);
    return S_OK;
 }
 
@@ -388,6 +389,19 @@ BltRegion(DXGI_DDI_HDEVICE hDevice, DXGI_DDI_HRESOURCE hDst, UINT DstSubresource
       if (result != LIGHTNING_ROTATED_BLIT_OK)
          return result == LIGHTNING_ROTATED_BLIT_UNSUPPORTED ? DXGI_DDI_ERR_UNSUPPORTED
                                                             : D3DDDIERR_DEVICEREMOVED;
+   } else if (info.filter == PIPE_TEX_FILTER_NEAREST &&
+              info.src.resource->format == info.dst.resource->format &&
+              (info.src.format == PIPE_FORMAT_B8G8R8A8_UNORM ||
+               info.src.format == PIPE_FORMAT_R8G8B8A8_UNORM) &&
+              info.src.resource->nr_samples <= 1 && info.dst.resource->nr_samples <= 1 &&
+              info.src.resource->target == PIPE_TEXTURE_2D &&
+              info.dst.resource->target == PIPE_TEXTURE_2D &&
+              info.src.resource != info.dst.resource) {
+      /* Matching display surfaces need a bitwise copy, including sRGB bytes.
+       * Avoid the graphics blitter and its pipeline state changes. */
+      device->pipe->resource_copy_region(device->pipe, info.dst.resource, info.dst.level,
+                                         info.dst.box.x, info.dst.box.y, info.dst.box.z,
+                                         info.src.resource, info.src.level, &info.src.box);
    } else {
       device->pipe->blit(device->pipe, &info);
    }

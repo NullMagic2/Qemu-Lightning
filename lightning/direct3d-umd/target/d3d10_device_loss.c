@@ -10,12 +10,10 @@
 #include "zink_screen.h"
 
 bool
-lightning_device_removed(struct pipe_context *pipe)
+lightning_device_removed(struct pipe_context *pipe, struct pipe_context *native)
 {
     if (!pipe)
         return false;
-
-    struct pipe_context *native = lightning_native_context(pipe);
 
     if (native) {
         struct zink_context *ctx = zink_context(native);

@@ -291,7 +291,11 @@ CalcPrivateTessellationShaderSize(D3D10DDI_HDEVICE hDevice, const UINT *pShaderC
 static void APIENTRY
 SetResourceMinLOD(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource, FLOAT MinLOD)
 {
-    CastResource(hResource)->min_lod = MinLOD;
+    Resource *resource = CastResource(hResource);
+    if (resource->min_lod != MinLOD) {
+        resource->min_lod = MinLOD;
+        CastDevice(hDevice)->dirty_stage_resources |= GRAPHICS_STAGE_MASK;
+    }
 }
 
 

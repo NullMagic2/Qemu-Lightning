@@ -297,6 +297,21 @@ wddm_display_call(Device *device, QLV_HEADER *packet)
    return packet->status == QLV_STATUS_SUCCESS ? S_OK : S_FALSE;
 }
 
+/* Other processes may read our zero-copy shared images as soon as this
+ * returns (keyed mutexes and composition are kernel objects that cannot see
+ * Venus GPU work), so finish the GPU work first. */
+static HRESULT
+wddm_finish(Device *pDevice)
+{
+   struct pipe_context *pipe = pDevice->pipe;
+   struct pipe_fence_handle *fence = NULL;
+   pipe->flush(pipe, &fence, 0);
+   pDevice->pending_query_flush = false;
+   bool ready = fence && pipe->screen->fence_finish(pipe->screen, NULL, fence, OS_TIMEOUT_INFINITE);
+   pipe->screen->fence_reference(pipe->screen, &fence, NULL);
+   return ready ? S_OK : D3DDDIERR_DEVICEREMOVED;
+}
+
 static HRESULT
 wddm_gpu_publish(Device *device, Resource *resource)
 {
@@ -379,11 +394,7 @@ wddm_gpu_publish(Device *device, Resource *resource)
    u_box_2d(0, 0, image->width0, image->height0, &box);
    pipe->resource_copy_region(pipe, resource->gpu_scanout, 0, 0, 0, 0, image, 0, &box);
    pipe->flush_resource(pipe, resource->gpu_scanout);
-   struct pipe_fence_handle *fence = NULL;
-   pipe->flush(pipe, &fence, 0);
-   bool ready = fence && pipe->screen->fence_finish(pipe->screen, NULL, fence, OS_TIMEOUT_INFINITE);
-   pipe->screen->fence_reference(pipe->screen, &fence, NULL);
-   return ready ? S_OK : D3DDDIERR_DEVICEREMOVED;
+   return wddm_finish(device);
 }
 
 void
@@ -476,9 +487,13 @@ wddm_publish(Device *pDevice, Resource *pResource, bool cpu = true)
    lock.Flags.WriteOnly = 1;
    HRESULT hr = pDevice->KTCallbacks.pfnLockCb(pDevice->hDevice, &lock);
    if (SUCCEEDED(hr)) {
-      for (unsigned y = 0; lock.pData && y < texture->height0; y++)
-         memcpy((uint8_t *)lock.pData + y * pResource->allocation_pitch,
-                src + y * transfer->stride, row_bytes);
+      if (lock.pData && transfer->stride == row_bytes && pResource->allocation_pitch == row_bytes) {
+         memcpy(lock.pData, src, (size_t)row_bytes * texture->height0);
+      } else if (lock.pData) {
+         for (unsigned y = 0; y < texture->height0; y++)
+            memcpy((uint8_t *)lock.pData + (size_t)y * pResource->allocation_pitch,
+                   src + (size_t)y * transfer->stride, row_bytes);
+      }
       D3DDDICB_UNLOCK unlock = {};
       unlock.NumAllocations = 1;
       unlock.phAllocations = &pResource->hAllocation;
@@ -512,20 +527,6 @@ wddm_refresh(Device *pDevice, Resource *pResource)
    unlock.phAllocations = &pResource->hAllocation;
    hr = pDevice->KTCallbacks.pfnUnlockCb(pDevice->hDevice, &unlock);
    return !lock.pData && SUCCEEDED(hr) ? E_FAIL : hr;
-}
-
-/* Other processes may read our zero-copy shared images as soon as this
- * returns (keyed mutexes and composition are kernel objects that cannot see
- * Venus GPU work), so finish the GPU work first. */
-static HRESULT
-wddm_finish(Device *pDevice)
-{
-   struct pipe_context *pipe = pDevice->pipe;
-   struct pipe_fence_handle *fence = NULL;
-   pipe->flush(pipe, &fence, 0);
-   bool ready = fence && pipe->screen->fence_finish(pipe->screen, NULL, fence, OS_TIMEOUT_INFINITE);
-   pipe->screen->fence_reference(pipe->screen, &fence, NULL);
-   return ready ? S_OK : D3DDDIERR_DEVICEREMOVED;
 }
 
 HRESULT

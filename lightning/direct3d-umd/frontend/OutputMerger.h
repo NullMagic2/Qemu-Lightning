@@ -122,6 +122,7 @@ struct Device;
 struct DepthStencilState;
 struct pipe_context;
 void BindDepthStencilState(struct Device *pDevice);
+void BindFramebuffer(struct Device *device);
 /* Serialized DDI draw boundaries. Upload preserves blending/write-mask input;
  * publication makes the original buffer immediately usable by later commands. */
 void PrepareBufferRenderTargets(struct Device *device);

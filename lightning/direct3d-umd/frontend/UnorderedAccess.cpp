@@ -56,11 +56,7 @@ OrderUnorderedAccess(Device *device, mesa_shader_stage stage)
 
     UavBindPoint point = stage == MESA_SHADER_COMPUTE ? UAV_BIND_COMPUTE : UAV_BIND_OUTPUT_MERGER;
 
-    for (unsigned slot = 0; slot < UAV_SLOT_COUNT; ++slot) {
-        if (device->uavs[point][slot])
-            return OrderResourceAccess(device);
-    }
-    return S_OK;
+    return device->has_uavs[point] ? OrderResourceAccess(device) : S_OK;
 }
 
 /* Push shared graphics UAVs to every graphics stage, and CS UAVs to CS.
@@ -80,11 +76,13 @@ BindUnorderedAccessViews(Device *device, UavBindPoint point)
                   UAV_SLOT_COUNT == QLG_COUNTER_SLOTS,
                   "UAV images, counters and slice metadata must cover every slot");
 
+    device->has_uavs[point] = false;
     for (unsigned slot = 0; slot < UAV_SLOT_COUNT; ++slot) {
         const UnorderedAccessView *view = device->uavs[point][slot];
 
         if (!view)
             continue;
+        device->has_uavs[point] = true;
         images[slot] = view->image;
         first_w[slot] = view->first_w;
         w_size[slot] = view->w_size;
