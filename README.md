@@ -23,6 +23,8 @@ Multiple manager windows can share one VM library. Closing a window leaves guest
 
 The manager builds against the local HexTk checkout specified in `lightning/manager/Cargo.toml`. The GUI build refreshes the HexTk lock entry offline before building. Update that checkout to select a newer release.
 
+For direct Cargo builds and tests of the manager, use `tools/lightning/manager-cargo.sh` in place of `cargo`. Like `./build.sh --gui`, it applies the Wayland title bar fix in the build directory when needed. The shared toolkit stays unchanged.
+
 Windows Guest Tools run in the background after sign-in. With clipboard sharing enabled, use Ctrl+C and Ctrl+V directly between Ubuntu and Windows for files, folders, photos, and formatted text. You can also drag files and folders between the file managers. Choose shared Windows applications in Qemu on the host.
 
 To update Windows Guest Tools, run `QemuGuestSetup.exe` from the attached Guest Tools drive. A standalone update containing both setup and `QemuTransfers.exe` can reuse the existing VM configuration. After the new version starts, setup offers to remove older packages and keeps the previous version for rollback. To uninstall, use Windows Settings → Apps → Installed apps → Qemu Guest Tools. Downloads stay in place.

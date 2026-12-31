@@ -19,13 +19,9 @@ static BOOL descriptor(const D3D12DDIARG_CREATE_FENCE *args, D3D12DDI_FENCE *fen
     if (snapshot.FenceCount != 1 || !snapshot.Fences)
         return FALSE;
     *fence = snapshot.Fences[0];
-    return fence->FenceValue.BaseAddress != 0 &&
-        fence->FenceValue.BaseAddress % sizeof(UINT64) == 0 &&
-        /* KMT owns the notification threshold in this prepared subset. A
-         * caller-provided threshold mapping is not silently adopted. */
-        fence->FenceMonitoredValue.BaseAddress == 0 &&
-        (fence->Flags == D3D12DDI_FENCE_FLAG_NONE ||
-         fence->Flags == D3D12DDI_FENCE_FLAG_BOTTOM_OF_PIPE);
+    return fence->FenceValue.BaseAddress % sizeof(UINT64) == 0 &&
+        fence->FenceMonitoredValue.BaseAddress % sizeof(UINT64) == 0 &&
+        ((UINT)fence->Flags & ~0x1fu) == 0;
 }
 static HRESULT pair(D3D12DDI_HDEVICE device, D3D12DDI_HFENCE fence,
     uint64_t *device_cookie, uint64_t *fence_cookie)
@@ -86,9 +82,19 @@ static HRESULT APIENTRY create(D3D12DDI_HDEVICE device, D3D12DDI_HFENCE fence,
     if (!descriptor(args, &snapshot))
         return E_INVALIDARG;
     status = pair(device, fence, &device_cookie, &cookie);
-    if (SUCCEEDED(status))
-        status = ql_dx12_native_fence_create((uintptr_t)device.pDrvPrivate, device_cookie,
+    if (SUCCEEDED(status)) {
+        return ql_dx12_native_fence_create((uintptr_t)device.pDrvPrivate, device_cookie,
             (uintptr_t)fence.pDrvPrivate, cookie, snapshot.FenceValue.BaseAddress);
+    }
+    if (!fence.pDrvPrivate || (uintptr_t)fence.pDrvPrivate % QLDX12_NATIVE_STORAGE_ALIGNMENT)
+        return E_INVALIDARG;
+    status = ql_dx12_native_cookie_for(device.pDrvPrivate, QLDX12_NATIVE_KIND_DEVICE, &device_cookie);
+    if (SUCCEEDED(status)) {
+        status = ql_dx12_native_fence_create_runtime((uintptr_t)device.pDrvPrivate, device_cookie,
+            (uintptr_t)fence.pDrvPrivate, snapshot.FenceValue.BaseAddress, &cookie);
+    }
+    if (SUCCEEDED(status))
+        ql_dx12_native_write_cookie(fence.pDrvPrivate, cookie);
     return status;
 }
 static HRESULT APIENTRY retire(D3D12DDI_HDEVICE device, D3D12DDI_HFENCE fence)
@@ -141,9 +147,18 @@ static void operation(D3D12DDI_HCOMMANDQUEUE queue, D3D12DDIARG_FENCE_OPERATION 
     }
     snapshot = *args;
     status = ql_dx12_native_cookie_for(snapshot.Fence.pDrvPrivate, QLDX12_NATIVE_KIND_FENCE, &fence_cookie);
-    if (SUCCEEDED(status))
+    if (SUCCEEDED(status) && ql_dx12_native_fence_is_runtime_owned(device, device_cookie,
+            (uintptr_t)snapshot.Fence.pDrvPrivate, fence_cookie)) {
+        if (!wait) {
+            QLDX12_NC_COMPLETION completion = {0};
+            HRESULT poll = ql_dx12_native_copy_poll((uintptr_t)queue.pDrvPrivate, queue_cookie, &completion, 1);
+            if (FAILED(poll) && poll != E_INVALIDARG)
+                status = poll;
+        }
+    } else if (SUCCEEDED(status)) {
         status = ql_dx12_fence_queue_operation((uintptr_t)queue.pDrvPrivate, queue_cookie,
             (uintptr_t)snapshot.Fence.pDrvPrivate, fence_cookie, snapshot.Value, (unsigned char)wait);
+    }
     if (FAILED(status))
         ql_dx12_native_error_with_lease(&lease, status);
     else {

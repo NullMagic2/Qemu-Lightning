@@ -21,6 +21,23 @@ pub const ALLOCATOR_TYPE_BUNDLE:u32=1;
 pub const QUEUE_FLAG_3D: u32 = 1;
 pub const QUEUE_FLAG_COMPUTE: u32 = 2;
 pub const QUEUE_FLAG_COPY: u32 = 4;
+
+/// Normalize Windows D3D12DDI `QueueFlags` bitmasks (`0x7` = 3D|COMPUTE|COPY for
+/// DIRECT, `0x6` = COMPUTE|COPY for COMPUTE, `0x4` = COPY) to the canonical
+/// single-bit queue class used internally.
+pub const fn normalize_queue_flags(flags: u32) -> u32 {
+    const ALL_KNOWN: u32 = QUEUE_FLAG_3D | QUEUE_FLAG_COMPUTE | QUEUE_FLAG_COPY;
+    if flags == 0 || (flags & !ALL_KNOWN) != 0 {
+        return 0;
+    }
+    if (flags & QUEUE_FLAG_3D) != 0 {
+        QUEUE_FLAG_3D
+    } else if (flags & QUEUE_FLAG_COMPUTE) != 0 {
+        QUEUE_FLAG_COMPUTE
+    } else {
+        QUEUE_FLAG_COPY
+    }
+}
 pub const STORAGE_BYTES: usize = core::mem::size_of::<u64>();
 pub const STORAGE_ALIGNMENT: usize = core::mem::align_of::<u64>();
 pub const KIND_DEVICE: u32 = 1;
@@ -1161,6 +1178,7 @@ pub extern "C" fn ql_dx12_native_allocator_size(
     kind: u32,
     flags: u32,
 ) -> usize {
+    let flags = normalize_queue_flags(flags);
     if !((kind==ALLOCATOR_TYPE_DIRECT && matches!(flags,QUEUE_FLAG_3D|QUEUE_FLAG_COMPUTE|QUEUE_FLAG_COPY)) || (kind==ALLOCATOR_TYPE_BUNDLE && flags==QUEUE_FLAG_3D)) {
         return 0;
     }
@@ -1188,6 +1206,7 @@ pub unsafe extern "C" fn ql_dx12_native_bundle_allocator_create(device:usize,dev
     unsafe{create_allocator(device,device_cookie,storage,ALLOCATOR_TYPE_BUNDLE,QUEUE_FLAG_3D,output)}
 }
 unsafe fn create_allocator(device:usize,device_cookie:u64,storage:usize,command_type:u32,queue_flags:u32,output:*mut u64)->i32{
+    let queue_flags = normalize_queue_flags(queue_flags);
     if output.is_null()
         || !matches!(
             queue_flags,

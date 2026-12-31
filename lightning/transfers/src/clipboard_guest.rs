@@ -28,7 +28,7 @@ use std::{
 #[cfg(test)]
 use std::fs;
 
-const POLL_READY: Duration = Duration::from_millis(500);
+const POLL_READY: Duration = Duration::from_millis(200);
 const POLL_DISABLED: Duration = Duration::from_secs(2);
 
 struct Formats {
@@ -175,12 +175,26 @@ fn capture_raw(window: Hwnd, formats: &Formats, rich: bool) -> io::Result<RawSna
             fallback_photos: Vec::new(),
         });
     }
+    // Explorer may also offer delayed text and thumbnails. A failed render
+    // of either must not prevent us from copying its actual file selection.
+    if rich {
+        if let Some(drop) = session.raw_hdrop() {
+            let paths = shell_drop::paths_from_drop(drop, wire::MAX_CLIPBOARD_FILES);
+            if !paths.is_empty() {
+                return Ok(RawSnapshot {
+                    sequence: clipboard::sequence_number(), empty: false,
+                    text: None, html: None, drop_paths: paths,
+                    first_photo: None, fallback_photos: Vec::new(),
+                });
+            }
+        }
+    }
     let mut text = session
         .read_bytes(CF_UNICODETEXT, wire::MAX_CLIPBOARD_BYTES * 4 + 16)?
         .as_deref()
         .and_then(unicode_text);
     let mut html = None;
-    let mut drop_paths = Vec::new();
+    let drop_paths = Vec::new();
     let mut first_photo = None;
     let mut fallback_photos = Vec::new();
     if rich {
@@ -191,9 +205,6 @@ fn capture_raw(window: Hwnd, formats: &Formats, rich: bool) -> io::Result<RawSna
             .map(str::to_owned);
         if text.is_none() {
             text = html.as_deref().and_then(clipboard_html::plain);
-        }
-        if let Some(hdrop) = session.raw_hdrop() {
-            drop_paths = shell_drop::paths_from_drop(hdrop, wire::MAX_CLIPBOARD_FILES);
         }
         // Snapshot the highest-priority available photo inside this single
         // OpenClipboard call and record only remaining present fallback IDs.

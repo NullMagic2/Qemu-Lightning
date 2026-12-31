@@ -2183,7 +2183,7 @@ ShaderReleaseTirImages(Device *device)
          pipe->make_image_handle_resident(pipe, state->handles[slot], PIPE_IMAGE_ACCESS_READ_WRITE, false);
          pipe->delete_image_handle(pipe, state->handles[slot]);
       }
-      pipe_resource_reference(&state->views[slot].resource, NULL);
+      ReleasePipeResource(pipe, &state->views[slot].resource);
    }
    memset(state, 0, sizeof *state);
 }

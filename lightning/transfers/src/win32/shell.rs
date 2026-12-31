@@ -98,28 +98,47 @@ pub fn get_drive_type(root_wide: &[u16; 4]) -> u32 {
     unsafe { ffi::GetDriveTypeW(root_wide.as_ptr()) }
 }
 
-pub fn shell_execute(
+pub fn shell_execute_wait(
     window: Hwnd,
     verb: &str,
     file: &str,
+    parameters: Option<&str>,
     directory: Option<&str>,
     show: i32,
-) -> bool {
+) -> Option<u32> {
     let verb_w = wide(verb);
     let file_w = wide(file);
+    let params_w = parameters.map(wide);
     let dir_w = directory.map(wide);
-    let dir_ptr = dir_w.as_ref().map_or(ptr::null(), |v| v.as_ptr());
-    let rc = unsafe {
-        ffi::ShellExecuteW(
-            window.as_raw(),
-            verb_w.as_ptr(),
-            file_w.as_ptr(),
-            ptr::null(),
-            dir_ptr,
-            show,
-        )
+    let mut info = ffi::ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ffi::ShellExecuteInfoW>() as u32,
+        f_mask: ffi::SEE_MASK_NOCLOSEPROCESS,
+        hwnd: window.as_raw(),
+        lp_verb: verb_w.as_ptr(),
+        lp_file: file_w.as_ptr(),
+        lp_parameters: params_w.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
+        lp_directory: dir_w.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
+        n_show: show,
+        h_inst_app: ptr::null_mut(),
+        lp_id_list: ptr::null_mut(),
+        lp_class: ptr::null(),
+        hkey_class: ptr::null_mut(),
+        dw_hot_key: 0,
+        h_icon_or_monitor: ptr::null_mut(),
+        h_process: ptr::null_mut(),
     };
-    rc > 32
+    if unsafe { ffi::ShellExecuteExW(&mut info) } == 0 {
+        return None;
+    }
+    let mut code = 0u32;
+    if !info.h_process.is_null() {
+        unsafe {
+            ffi::WaitForSingleObject(info.h_process, ffi::INFINITE_WAIT);
+            ffi::GetExitCodeProcess(info.h_process, &mut code);
+            ffi::CloseHandle(info.h_process);
+        }
+    }
+    Some(code)
 }
 
 /// RAII wrapper over a Win32 Shell `PIDL` (`ILCreateFromPathW` / `ILFree`).
@@ -171,6 +190,11 @@ pub fn known_desktop_folder_wide() -> io::Result<Vec<u16>> {
 pub fn hide_staging_directory(path: &Path) {
     const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
     unsafe { ffi::SetFileAttributesW(wide_os(path.as_os_str()).as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+}
+
+pub fn clear_readonly(path: &Path) {
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    unsafe { ffi::SetFileAttributesW(wide_os(path.as_os_str()).as_ptr(), FILE_ATTRIBUTE_NORMAL) };
 }
 
 /// MoveFileW deliberately refuses to replace a destination that already exists.

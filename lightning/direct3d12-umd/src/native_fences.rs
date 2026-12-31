@@ -62,6 +62,10 @@ pub enum FenceBindingMode {
     /// shared NT handle imports (`D3DKMTOpenSyncObjectFromNtHandle2`) or when
     /// runtime `pKTCallbacks` monitored-fence callbacks are unavailable.
     StandaloneKmt,
+    /// Monitored fence whose WDDM sync object and GPUVAs are owned by the
+    /// Windows 11 `d3d12core.dll` runtime directly (`pfnCreateFence` without
+    /// a prior private `PrepareFence` call).
+    RuntimeOwned,
 }
 
 /// Select whether a monitored fence binds directly to the runtime WDDM `hDevice`
@@ -290,6 +294,77 @@ pub extern "C" fn ql_dx12_native_fence_create(
         Ok(())
     })
     .map_or_else(|status| status, |_| 0)
+}
+
+/// Adopt a runtime-owned monitored fence created directly by Windows 11
+/// `d3d12core.dll` via `pfnCreateFence` (without private `PrepareFence`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ql_dx12_native_fence_create_runtime(
+    device: usize,
+    device_cookie: u64,
+    storage: usize,
+    gpu: u64,
+    output_cookie: *mut u64,
+) -> i32 {
+    if output_cookie.is_null() || gpu % core::mem::size_of::<u64>() as u64 != 0 {
+        return INVALID;
+    }
+    collect_failed(device, device_cookie);
+    let (claim, adapter, cookie) =
+        match native_objects::claim_one(device, device_cookie, storage, KIND_FENCE) {
+            Ok(claim) => claim,
+            Err(status) => return status,
+        };
+    let index = with_registry(|registry| {
+        let index = registry
+            .fences
+            .iter()
+            .position(|slot| slot.phase == Phase::Vacant)?;
+        registry.fences[index] = Fence {
+            phase: Phase::Live,
+            binding: FenceBindingMode::RuntimeOwned,
+            device,
+            device_cookie,
+            adapter,
+            storage,
+            cookie,
+            claim,
+            owner: 0,
+            gpu,
+            ..Fence::vacant()
+        };
+        Some(index)
+    });
+    let Some(index) = index else {
+        release_claim(claim);
+        return NO_MEMORY;
+    };
+    let status = native_objects::ql_dx12_native_external_child_publish(claim);
+    if status < 0 {
+        with_registry(|registry| registry.fences[index] = Fence::vacant());
+        release_claim(claim);
+        return status;
+    }
+    unsafe { output_cookie.write(cookie) };
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ql_dx12_native_fence_is_runtime_owned(
+    device: usize,
+    device_cookie: u64,
+    storage: usize,
+    cookie: u64,
+) -> u8 {
+    with_registry(|registry| {
+        find(registry, storage, cookie).is_some_and(|index| {
+            let slot = &registry.fences[index];
+            slot.phase == Phase::Live
+                && slot.binding == FenceBindingMode::RuntimeOwned
+                && slot.device == device
+                && slot.device_cookie == device_cookie
+        })
+    }) as u8
 }
 
 pub struct FenceLease {

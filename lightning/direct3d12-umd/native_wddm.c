@@ -29,6 +29,8 @@ typedef struct WDDM_QUEUE {
 extern HRESULT ql_dx12_native_queue_binding(uintptr_t adapter,QLV_NATIVE_CONTEXT *binding);
 extern HRESULT ql_dx12_native_queue_exports(uintptr_t adapter,QLDX12_NATIVE_QUEUE_EXPORTS *exports);
 
+PFND3D12DDI_CREATECONTEXT_CB ql_dx12_wddm_legacy_create_context_cb = NULL;
+
 HRESULT ql_dx12_wddm_context_create(const QLDX12_WDDM_QUEUE_CALLBACKS *callbacks,
     uintptr_t runtime_queue, uintptr_t adapter, uintptr_t *output)
 {
@@ -59,7 +61,10 @@ HRESULT ql_dx12_wddm_context_create_with_wait(const QLDX12_WDDM_QUEUE_CALLBACKS 
         }
     }
     status=ql_dx12_native_queue_binding(adapter,&queue->binding);
-    if(FAILED(status)){HeapFree(GetProcessHeap(),0,queue);return status;}
+    if(FAILED(status) && (callbacks->submit.submit_command || status != E_NOINTERFACE)){
+        HeapFree(GetProcessHeap(),0,queue);return status;
+    }
+    BOOL has_binding = SUCCEEDED(status);
     if(callbacks->submit.submit_command){
         queue->scheduled=TRUE;
         QLDX12_NATIVE_QUEUE_EXPORTS exports;
@@ -70,10 +75,38 @@ HRESULT ql_dx12_wddm_context_create_with_wait(const QLDX12_WDDM_QUEUE_CALLBACKS 
     }
     /* Input only: Dxgkrnl copies identity to the KMD. Never expect context
      * private bytes to carry output handles or pointers back to the UMD. */
-    args.pPrivateDriverData=&queue->binding;
-    args.PrivateDriverDataSize=sizeof(queue->binding);
+    args.NodeOrdinal = 0;
+    args.EngineAffinity = 0;
+    if (has_binding) {
+        args.pPrivateDriverData=&queue->binding;
+        args.PrivateDriverDataSize=sizeof(queue->binding);
+    }
     status = ((PFND3D12DDI_CREATECONTEXTVIRTUAL_CB)callbacks->create_context)(queue->runtime, &args);
+    if ((status != S_OK || !args.hContext) && !has_binding) {
+        D3DDDICB_CREATECONTEXTVIRTUAL a2 = {0};
+        a2.NodeOrdinal = 0; a2.EngineAffinity = 0; a2.Flags.NoKmdAccess = 1;
+        status = ((PFND3D12DDI_CREATECONTEXTVIRTUAL_CB)callbacks->create_context)(queue->runtime, &a2);
+        if (status == S_OK && a2.hContext) args = a2;
+    }
+    if ((status != S_OK || !args.hContext) && !has_binding) {
+        D3DDDICB_CREATECONTEXTVIRTUAL a3 = {0};
+        a3.NodeOrdinal = 0; a3.EngineAffinity = 0; a3.Flags.SynchronizationOnly = 1;
+        status = ((PFND3D12DDI_CREATECONTEXTVIRTUAL_CB)callbacks->create_context)(queue->runtime, &a3);
+        if (status == S_OK && a3.hContext) args = a3;
+    }
+    if ((status != S_OK || !args.hContext) && !has_binding && ql_dx12_wddm_legacy_create_context_cb) {
+        D3DDDICB_CREATECONTEXT legacy = {0};
+        legacy.NodeOrdinal = 0;
+        legacy.EngineAffinity = 1;
+        status = ql_dx12_wddm_legacy_create_context_cb(queue->runtime, &legacy);
+        if (status == S_OK && legacy.hContext) args.hContext = legacy.hContext;
+    }
     if (status != S_OK || !args.hContext) {
+        if (!callbacks->submit.submit_command) {
+            queue->handles.context = NULL;
+            *output = (uintptr_t)queue;
+            return S_OK;
+        }
         (void)ql_dx12_native_submit_destroy(queue->submit_owner);
         HeapFree(GetProcessHeap(), 0, queue);
         return FAILED(status) ? status : E_FAIL;

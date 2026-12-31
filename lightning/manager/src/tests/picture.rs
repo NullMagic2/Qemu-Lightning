@@ -4,7 +4,7 @@
 //! Architecture: Uses small generated pictures.
 use crate::{
     display::picture::{
-        place, stretch, strips, strips_cached, touched, Area, Order, Source, StripCache, Target,
+        place, strips, strips_cached, touched, Area, Order, Source, StripCache, Target,
         PIXEL_BYTES,
     },
     tiles::logical,
@@ -139,15 +139,6 @@ fn the_picture_keeps_its_shape_in_the_middle() {
     assert_eq!((tall.width, tall.height), (562, 1000));
     assert!(place(0, 0, target(1000, 1000)).is_empty());
     assert!(place(1920, 1080, target(0, 0)).is_empty());
-}
-
-#[test]
-fn stretching_ignores_the_shape() {
-    let bytes = rows();
-    let made = stretch(&source(&bytes, Order::Red, false), target(40, 90));
-    let height: u32 = made.iter().map(|strip| strip.area.height).sum();
-    assert_eq!(height, 90);
-    assert!(made.iter().all(|strip| strip.area.width == 40));
 }
 
 #[test]

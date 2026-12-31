@@ -25,6 +25,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod sharing;
+use crate::model::ShareOptions;
+
 const SATA_PORTS: usize = 6;
 const LEGACY_DISK_PORTS: usize = 4;
 const NON_ROTATING: u16 = 1;
@@ -140,6 +143,7 @@ pub struct Runtime {
     reapers: Arc<Mutex<HashMap<uuid::Uuid, thread::JoinHandle<()>>>>,
     prefer_accelerated_display: bool,
     lightning_display: Arc<OnceLock<bool>>,
+    fs_devices: Arc<OnceLock<(bool, bool)>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -148,6 +152,10 @@ struct Identity {
     start: String,
     #[serde(default)]
     accelerated_display: bool,
+    #[serde(default)]
+    shared_folder: Option<PathBuf>,
+    #[serde(default)]
+    export: Option<ShareOptions>,
 }
 
 impl Runtime {
@@ -177,6 +185,7 @@ impl Runtime {
             reapers: Arc::new(Mutex::new(HashMap::new())),
             prefer_accelerated_display: false,
             lightning_display: Arc::default(),
+            fs_devices: Arc::default(),
         })
     }
 
@@ -202,6 +211,11 @@ impl Runtime {
             "VM identity mismatch"
         );
         Ok(identity.accelerated_display)
+    }
+
+    /// Catalog changes alone cannot replace a running QEMU process's fsdev.
+    pub(crate) fn active_share(&self, machine: &Machine) -> Result<Option<PathBuf>> {
+        Ok(self.share_identity(machine)?.shared_folder)
     }
 
     pub fn directory(&self, machine: &Machine) -> PathBuf {
@@ -312,27 +326,21 @@ impl Runtime {
             "venus",
             "net",
             "net-control",
+            "virtiofs",
+            "share",
         ] {
             let socket = directory.join(name);
 
-            if socket.exists() {
+            if socket.exists() || socket.is_symlink() {
                 fs::remove_file(socket)?;
             }
         }
+        let (args, export) = self.launch_plan(machine, machine_dir)?;
+        let server = sharing::Server::start(&directory, machine, export)?;
         let mut tpm_child = if machine.tpm {
             Some(self.start_tpm(machine, machine_dir)?)
         } else {
             None
-        };
-        let args = match self.arguments(machine, machine_dir) {
-            Ok(args) => args,
-            Err(error) => {
-                if let Some(child) = &mut tpm_child {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                return Err(error);
-            }
         };
         // The Venus endpoint must listen before PCI realize connects to it.
         let venus_child = if self.has_venus_worker() {
@@ -351,7 +359,7 @@ impl Runtime {
         };
         // The network backend must listen before QEMU's -netdev stream connects.
         let network_child = if self.uses_network_backend(machine) {
-            match self.start_network(machine, machine_dir) {
+            match self.start_network(machine, machine_dir, server.as_ref().and_then(|s| s.route.as_deref())) {
                 Ok(worker) => Some(worker),
                 Err(error) => {
                     if let Some(child) = &mut tpm_child {
@@ -396,6 +404,8 @@ impl Runtime {
                 pid: child.id(),
                 start: process_start(child.id())?.context("VM exited during startup")?,
                 accelerated_display: self.accelerated_display(),
+                shared_folder: machine.shared_folder.clone().filter(|_| export.is_some()),
+                export,
             };
             fs::write(
                 directory.join("process.json"),
@@ -460,6 +470,7 @@ impl Runtime {
                 }
                 // QEMU EOF lets the worker join its actual renderer contexts, and
                 // lets the network backend exit after reporting its statistics.
+                drop(server);
                 drop(venus_child);
                 drop(network_child);
                 if let Some(mut tpm) = tpm_child {
@@ -612,8 +623,11 @@ impl Runtime {
         Ok(args)
     }
 
-    fn start_network(&self, machine: &Machine, machine_dir: &Path) -> Result<OwnedWorker> {
-        let args = self.network_backend_arguments(machine, machine_dir)?;
+    fn start_network(&self, machine: &Machine, machine_dir: &Path, share: Option<&str>) -> Result<OwnedWorker> {
+        let mut args = self.network_backend_arguments(machine, machine_dir)?;
+        if let Some(route) = share {
+            args.extend(["--host-service".into(), route.to_owned()]);
+        }
         let log = File::create(machine_dir.join("network.log"))?;
         let socket = self.socket(machine, "net");
         let mut worker = OwnedWorker {
@@ -689,6 +703,10 @@ impl Runtime {
     }
 
     pub fn arguments(&self, machine: &Machine, machine_dir: &Path) -> Result<Vec<String>> {
+        Ok(self.launch_plan(machine, machine_dir)?.0)
+    }
+
+    fn launch_plan(&self, machine: &Machine, machine_dir: &Path) -> Result<(Vec<String>, Option<ShareOptions>)> {
         machine.validate()?;
         ensure!(
             !machine.internet_only || !matches!(machine.network, Network::Nat { .. })
@@ -1084,7 +1102,7 @@ impl Runtime {
         }
         // Old profiles and advanced configuration can bypass the USB page.
         // Never forward a keyboard, mouse or unverifiable device on startup.
-        let host = if machine.usb_devices.is_empty() {
+        let host = if machine.usb_devices.is_empty() && machine.shared_usb.is_none() {
             Vec::new()
         } else {
             crate::usb::scan().unwrap_or_default()
@@ -1106,10 +1124,29 @@ impl Runtime {
             );
         }
         if let Some(path) = &machine.shared_folder {
+            // Never export a stale mount directory or another drive reusing it.
+            if let Some(saved) = &machine.shared_usb {
+                let available = host.iter().any(|h| !h.reserved && h.device.is_storage
+                    && crate::usb::same_device(saved, &h.device)
+                    && saved.serial.as_ref().is_none_or(|serial| h.device.serial.as_ref() == Some(serial))
+                    && !crate::usb::is_protected_mount(path)
+                    && h.device.mount_points.contains(path));
+                if !available { return Ok((args, None)); }
+            }
             ensure!(path.is_dir(), "Shared folder is missing");
-            pair("-virtfs", format!("local,path={},mount_tag=shared,security_model=mapped-xattr,id=shared,readonly=off", option_path(path)?));
+            let options = if machine.shared_usb.is_some() && machine.usb_share.is_some() {
+                // Do not silently change an explicit choice or break VM startup
+                // after the host loses an optional helper.
+                let Some(resolved) = self.share_choices(machine, false).resolve(machine.share_options())
+                    else { return Ok((args, None)) };
+                resolved
+            } else {
+                ShareOptions { protocol: crate::model::ShareProtocol::NineP, ..Default::default() }
+            };
+            sharing::add_export(&mut args, options, path, &self.socket(machine, "virtiofs"), machine.memory_mib)?;
+            return Ok((args, Some(options)));
         }
-        Ok(args)
+        Ok((args, None))
     }
 }
 

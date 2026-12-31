@@ -90,6 +90,17 @@ static BOOL shape_for(const D3D12DDIARG_CREATEHEAP_0001 *heap,
     shape->visible_node = heap->VisibleNodeMask;
     if(!resource)return ql_dx12_native_resources_valid_heap_shape(shape)!=0;
     resource_shape(resource, shape);
+    if (public_mode && shape->heap_bytes == UINT64_MAX && resource->Width != 0 &&
+        resource->Width <= UINT64_MAX - 0xFFFFULL) {
+        shape->heap_bytes = (resource->Width + 0xFFFFULL) & ~0xFFFFULL;
+    }
+    if (public_mode && shape->heap_flags == (D3D12DDI_HEAP_FLAG_BUFFERS | 0x8u)) {
+        shape->heap_flags = D3D12DDI_HEAP_FLAG_BUFFERS;
+    }
+    if (public_mode && shape->memory_pool == D3D12DDI_MEMORY_POOL_L0 &&
+        shape->cpu_page == D3D12DDI_CPU_PAGE_PROPERTY_WRITE_COMBINE && shape->initial_state == 0) {
+        shape->initial_state = D3D12DDI_RESOURCE_STATE_COPY_SOURCE;
+    }
     return (public_mode ? ql_dx12_native_resources_valid_public_shape : ql_dx12_native_resources_valid_shape)(shape) != 0;
 }
 
@@ -449,8 +460,9 @@ void APIENTRY ql_dx12_r0_resources_allocation_info(D3D12DDI_HDEVICE device,
             *output = info;
         }
     }
-    if (FAILED(status)) ql_dx12_native_error_with_lease(&lease, status);
-    else ql_dx12_native_callback_end(&lease);
+    if (FAILED(status)) {
+        ql_dx12_native_error_with_lease(&lease, status);
+    } else ql_dx12_native_callback_end(&lease);
 }
 
 _Static_assert(D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE==0x10,"official R0 shader-resource allocation flag");

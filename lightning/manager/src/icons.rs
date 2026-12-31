@@ -34,7 +34,6 @@ pub enum Glyph {
     Previous,
     Next,
     Up,
-    Search,
     Plus,
     Folder,
     Pause,
@@ -63,7 +62,6 @@ pub enum Glyph {
     Text,
     Check,
     Lock,
-    Info,
 }
 
 /// Which theme colour an icon takes.
@@ -84,7 +82,6 @@ fn outline(glyph: Glyph) -> &'static str {
         Glyph::Previous => "M15 6l-6 6 6 6",
         Glyph::Next => "M9 6l6 6-6 6",
         Glyph::Down => "m6 9 6 6 6-6",
-        Glyph::Search => "M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Zm-2.2 5.5L21 21",
         Glyph::Plus => "M12 4v16M4 12h16",
         Glyph::Folder => "M3 19V6q0-2 2-2h5l3 3h6q2 0 2 2v8q0 2-2 2ZM3 10h18",
         Glyph::Pause => "M8 5v14M16 5v14",
@@ -121,7 +118,6 @@ fn outline(glyph: Glyph) -> &'static str {
         Glyph::Text => "M5 3h10l4 4v14H5zM8 11h8M8 15h8",
         Glyph::Check => "M4 12l6 6L20 6",
         Glyph::Lock => "M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z",
-        Glyph::Info => "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20Zm0 9v5m0-8h.01",
     }
 }
 

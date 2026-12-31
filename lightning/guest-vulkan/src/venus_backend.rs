@@ -3,6 +3,7 @@
 //! Created: 2026-10-09
 //! Architecture: Real host ABI only. The renderer sync thread reports retired
 //! fences here; venus_service maps them to guest syncs and bounds every wait.
+use crate::transport_contract::MAX_TIMELINES;
 use std::{
     collections::BTreeMap,
     ffi::c_void,
@@ -19,7 +20,8 @@ use std::{
 static BACKEND_OWNED: AtomicBool = AtomicBool::new(false);
 #[derive(Default)]
 struct Timelines {
-    completed: BTreeMap<(u32, u32), u64>,
+    epoch: u64,
+    completed: BTreeMap<u32, [u64; MAX_TIMELINES as usize]>,
 }
 /// Retired renderer timelines, shared with the sync-event notifier (stage-3
 /// W4): every retired fence or service-side change bumps an epoch the notifier
@@ -27,7 +29,6 @@ struct Timelines {
 #[derive(Default)]
 pub struct Observer {
     timelines: Mutex<Timelines>,
-    epoch: Mutex<u64>,
     changed: Condvar,
 }
 impl Observer {
@@ -37,23 +38,26 @@ impl Observer {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
     pub fn completed_fence(&self, context: u32, ring: u32) -> u64 {
-        self.lock().completed.get(&(context, ring)).copied().unwrap_or(0)
+        self.lock().completed.get(&context)
+            .and_then(|rings| rings.get(ring as usize)).copied().unwrap_or(0)
     }
     /// Wake the notifier: a fence retired, or a sync, watch or context changed.
     pub fn notify(&self) {
-        let mut epoch = self.epoch.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *epoch = epoch.wrapping_add(1);
-        self.changed.notify_all();
+        self.signal(self.lock());
+    }
+    fn signal(&self, mut timelines: MutexGuard<'_, Timelines>) {
+        timelines.epoch = timelines.epoch.wrapping_add(1);
+        drop(timelines);
+        self.changed.notify_one();
     }
     /// Wait until the epoch moves past seen, or the timeout passes; return the
     /// current epoch.
     pub fn wait(&self, seen: u64, timeout: Duration) -> u64 {
-        let epoch = self.epoch.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (epoch, _) = self
+        let (timelines, _) = self
             .changed
-            .wait_timeout_while(epoch, timeout, |epoch| *epoch == seen)
+            .wait_timeout_while(self.lock(), timeout, |state| state.epoch == seen)
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *epoch
+        timelines.epoch
     }
 }
 // The renderer sync thread calls this while the owner thread serves requests.
@@ -61,12 +65,16 @@ impl Observer {
 #[no_mangle]
 unsafe extern "C" fn qlv_observe_fence(cookie: *mut c_void, context: u32, ring: u32, fence: u64) {
     let observer = unsafe { &*cookie.cast::<Observer>() };
-    {
-        let mut timelines = observer.lock();
-        let completed = timelines.completed.entry((context, ring)).or_insert(0);
-        *completed = (*completed).max(fence);
+    if ring >= MAX_TIMELINES {
+        return;
     }
-    observer.notify();
+    let mut timelines = observer.lock();
+    let rings = timelines.completed.entry(context).or_insert([0; MAX_TIMELINES as usize]);
+    let completed = &mut rings[ring as usize];
+    if fence > *completed {
+        *completed = fence;
+        observer.signal(timelines);
+    }
 }
 unsafe extern "C" {
     fn qlv_venus_initialize(cookie: *mut c_void) -> i32;
@@ -108,16 +116,17 @@ impl Backend {
     pub fn completed_fence(&self, context: u32, ring: u32) -> u64 {
         self.observer.completed_fence(context, ring)
     }
+    // One consistent sample for all pending fences, with no lock per fence.
+    pub fn completed_rings(&self, context: u32) -> [u64; MAX_TIMELINES as usize] {
+        self.observer.lock().completed.get(&context).copied().unwrap_or([0; MAX_TIMELINES as usize])
+    }
     pub fn observer(&self) -> Arc<Observer> {
         self.observer.clone()
     }
     /// Call after context destruction has joined its sync thread, so completed
     /// timeline storage cannot accumulate across repeatedly opened applications.
     pub fn forget_context(&self, context: u32) {
-        self.observer
-            .lock()
-            .completed
-            .retain(|(owner, _), _| *owner != context);
+        self.observer.lock().completed.remove(&context);
     }
 }
 impl Drop for Backend {
@@ -128,5 +137,26 @@ impl Drop for Backend {
             qlv_venus_cleanup(self.cookie());
         }
         BACKEND_OWNED.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completions_wake_once_per_advance_and_stay_per_ring() {
+        let observer = Observer::default();
+        let cookie = std::ptr::from_ref(&observer).cast_mut().cast();
+        unsafe {
+            qlv_observe_fence(cookie, 5, 2, 8);
+            qlv_observe_fence(cookie, 5, 2, 7);
+            qlv_observe_fence(cookie, 5, 2, 8);
+            qlv_observe_fence(cookie, 5, MAX_TIMELINES, 42);
+        }
+        assert_eq!(observer.wait(0, Duration::ZERO), 1);
+        assert_eq!(observer.completed_fence(5, 2), 8);
+        assert_eq!(observer.completed_fence(5, 1), 0);
+        assert_eq!(observer.completed_fence(6, 2), 0);
     }
 }

@@ -1499,3 +1499,20 @@ fn launch_skips_unverified_saved_usb_and_preserves_the_virtual_pointer() {
     assert!(!args.iter().any(|a| a.starts_with("usb-host,")));
     assert!(args.iter().any(|a| a.starts_with("usb-tablet,")));
 }
+
+#[test]
+fn usb_share_never_exports_a_stale_mount_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = Runtime::new(root.path().into(), root.path()).unwrap();
+    let mut vm = Machine::new("USB share".into());
+    vm.firmware = Firmware::Bios;
+    vm.shared_folder = Some(root.path().to_owned());
+    let args = runtime.arguments(&vm, root.path()).unwrap();
+    assert!(args.iter().any(|a| a.contains("mount_tag=shared")));
+    vm.shared_usb = Some(UsbDevice {
+        vendor: 0x174c, product: 0x55aa, bus: 255, address: 255,
+        serial: Some("unplugged".into()), is_storage: true, ..Default::default()
+    });
+    let args = runtime.arguments(&vm, root.path()).unwrap();
+    assert!(!args.iter().any(|a| a == "-virtfs"));
+}

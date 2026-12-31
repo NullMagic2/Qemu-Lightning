@@ -129,7 +129,7 @@ static void allocation_info_mode(D3D12DDI_HDEVICE device,
 
     status = E_INVALIDARG;
 
-    if (resource && (public_mode ? ((UINT)flags&~7u)==0 : flags == D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE) &&
+    if (resource && (public_mode ? ((UINT)flags&~0x3fu)==0 : flags == D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_NONE) &&
         ql_dx12_native_output_available((uintptr_t)output, sizeof(info)) &&
         ql_dx12_native_storage_disjoint(output, sizeof(info), resource, sizeof(*resource))) {
         snapshot = *resource;

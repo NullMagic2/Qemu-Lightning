@@ -126,7 +126,7 @@ pub unsafe extern "C" fn ql_dx12_native_residency_pin(
     // allocation. Retain the actual shader-visible heap without inventing an
     // OS allocation for its CPU arena or evicting referenced resources.
     let lease = if kind == native_objects::KIND_DESCRIPTOR_HEAP && operation <= 1 {
-        match native_descriptors::retain_shader_heap(device, cookie, heap, heap_cookie) {
+        match native_descriptors::retain_residency_heap(device, cookie, heap, heap_cookie) {
             Ok((_, lease)) => Lease::Descriptors(lease),
             Err(status) => return status,
         }

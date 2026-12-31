@@ -23,9 +23,11 @@ lightning_draw_indexed_indirect(struct pipe_context *pipe,
     /* Zink's cache key normally contains only resource/type. Force binding at
      * the scoped offset, then force the next ordinary draw to bind zero again. */
     ctx->index_buffer = NULL;
+    ctx->lightning_index_vk_buffer = VK_NULL_HANDLE;
     ctx->lightning_index_buffer_offset = index_buffer_offset;
     pipe->draw_vbo(pipe, info, 0, indirect, &draw, 1);
     ctx->lightning_index_buffer_offset = 0;
     ctx->index_buffer = NULL;
+    ctx->lightning_index_vk_buffer = VK_NULL_HANDLE;
     return true;
 }

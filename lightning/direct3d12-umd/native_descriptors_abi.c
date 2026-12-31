@@ -261,7 +261,8 @@ static void create_rtv_mode(D3D12DDI_HDEVICE device,
         } else if (snapshot.ResourceDimension == D3D12DDI_RD_TEXTURE2D) {
             shape.mip_slice = snapshot.Tex2D.MipSlice;
             shape.first_array_slice = snapshot.Tex2D.FirstArraySlice;
-            shape.array_size = snapshot.Tex2D.ArraySize;
+            shape.array_size = (public_mode && (snapshot.Tex2D.ArraySize == 0 || snapshot.Tex2D.ArraySize == UINT_MAX))
+                ? 1u : snapshot.Tex2D.ArraySize;
             shape.plane_slice = snapshot.Tex2D.PlaneSlice;
         } else if (snapshot.ResourceDimension == D3D12DDI_RD_TEXTURE3D) {
             shape.mip_slice = snapshot.Tex3D.MipSlice;
@@ -450,7 +451,11 @@ D3D12DDI_GPU_DESCRIPTOR_HANDLE APIENTRY ql_dx12_native_gpu_descriptor_start(D3D1
     D3D12DDI_GPU_DESCRIPTOR_HANDLE result={0};QLDX12_NATIVE_CALLBACK_LEASE lease={0};uint64_t cookie,heap_cookie;
     HRESULT status=callback_begin(device,&cookie,&lease);if(FAILED(status))return result;
     status=ql_dx12_native_cookie_for(heap.pDrvPrivate,QLDX12_NATIVE_KIND_DESCRIPTOR_HEAP,&heap_cookie);
-    if(SUCCEEDED(status))status=ql_dx12_native_descriptor_gpu_start((uintptr_t)device.pDrvPrivate,cookie,(uintptr_t)heap.pDrvPrivate,heap_cookie,&result.ptr);
+    if(SUCCEEDED(status)){
+        status=ql_dx12_native_descriptor_gpu_start((uintptr_t)device.pDrvPrivate,cookie,(uintptr_t)heap.pDrvPrivate,heap_cookie,&result.ptr);
+        /* Windows 11 d3d12core queries GPU start on non-shader-visible heaps (RTV/DSV) and expects {0} without error. */
+        if(status==E_INVALIDARG){result.ptr=0;status=S_OK;}
+    }
     callback_finish(&lease,status);return result;
 }
 void APIENTRY ql_dx12_native_create_cbv(D3D12DDI_HDEVICE device,const D3D12DDI_CONSTANT_BUFFER_VIEW_DESC *args,D3D12DDI_CPU_DESCRIPTOR_HANDLE destination)

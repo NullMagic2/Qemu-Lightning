@@ -5809,6 +5809,11 @@ pub extern "C" fn ql_dx12_native_direct_set_topology(
     topology: u32,
 ) -> i32 {
     direct_state_commit(storage, cookie, |list| {
+        if list.runtime_error != 0 && topology == 0 {
+            list.direct_topology = 0;
+            list.direct_flags &= !DIRECT_TOPOLOGY_SET;
+            return Ok(());
+        }
         if native_pipelines::topology_class(topology).is_none()
             || (list.runtime_error == 0 && topology != DIRECT_TOPOLOGY_TRIANGLELIST)
         {

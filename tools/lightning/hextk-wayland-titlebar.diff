@@ -1,0 +1,204 @@
+--- a/src/wayland/mod.rs
++++ b/src/wayland/mod.rs
+@@ -530,6 +530,10 @@
+     xdg_toplevel: *mut WlProxy,
+     xdg_popup: *mut WlProxy,
+     decoration: *mut WlProxy,
++    tiled: bool,
++    saved_floating: Option<(i32, i32)>,
++    pre_fullscreen: Option<(i32, i32)>,
++    restore_pending: Option<(i32, i32)>,
+     layer_surface: *mut WlProxy,
+     exclusive: i32,
+     layer_output: *mut WlProxy,
+@@ -552,6 +556,10 @@
+         Self {
+             wl_surface, xdg_surface: ptr::null_mut(), xdg_toplevel: ptr::null_mut(),
+             xdg_popup: ptr::null_mut(), decoration: ptr::null_mut(), layer_surface: ptr::null_mut(),
++            tiled: false,
++            saved_floating: None,
++            pre_fullscreen: None,
++            restore_pending: None,
+             exclusive: 0, layer_output: ptr::null_mut(), grabbed: false, layer_parent: None, popup_parent: None,
+             configured: false, unmapping: false, pending_w: 0, pending_h: 0,
+             activated: false, maximized: false, fullscreen: false, shm: ShmSurface::default(),
+@@ -1056,8 +1064,18 @@
+         }
+         if self.cursor_theme.is_null() { return; }
+         let candidates: &[&str] = match cursor_name.as_str() {
+-            "col-resize" | "ew-resize" | "sb_h_double_arrow" => &["col-resize", "ew-resize", "sb_h_double_arrow", "left_ptr"],
+-            "row-resize" | "ns-resize" | "sb_v_double_arrow" => &["row-resize", "ns-resize", "sb_v_double_arrow", "left_ptr"],
++            "col-resize" | "ew-resize" | "h_double_arrow" | "sb_h_double_arrow" => {
++                &["ew-resize", "h_double_arrow", "sb_h_double_arrow", "col-resize", "size_hor", "left_ptr"]
++            }
++            "row-resize" | "ns-resize" | "v_double_arrow" | "sb_v_double_arrow" => {
++                &["ns-resize", "v_double_arrow", "sb_v_double_arrow", "row-resize", "size_ver", "left_ptr"]
++            }
++            "nwse-resize" | "bd_double_arrow" => {
++                &["nwse-resize", "bd_double_arrow", "bottom_right_corner", "top_left_corner", "size_fdiag", "left_ptr"]
++            }
++            "nesw-resize" | "fd_double_arrow" => {
++                &["nesw-resize", "fd_double_arrow", "bottom_left_corner", "top_right_corner", "size_bdiag", "left_ptr"]
++            }
+             "text" | "xterm" => &["text", "xterm", "left_ptr"],
+             "pointer" | "hand2" => &["pointer", "hand2", "left_ptr"],
+             other => &[other, "left_ptr"],
+@@ -1091,6 +1109,9 @@
+                 WlArgument::uint(self.pointer_enter_serial), WlArgument::obj(self.cursor_surface.cast()),
+                 WlArgument::int(x / scale), WlArgument::int(y / scale),
+             ]);
++            if !self.display.is_null() {
++                let _ = (self.wl.display_flush)(self.display);
++            }
+         }
+     }
+ 
+@@ -1806,6 +1827,11 @@
+                                     &mut [WlArgument::uint(actions)],
+                                 );
+                             }
++                            let serial = self
++                                .pointer_presses
++                                .get(&1)
++                                .map(|&(_, _, s)| s)
++                                .unwrap_or(self.last_input_serial);
+                             self.wl.call(
+                                 self.data_device,
+                                 WL_DATA_DEVICE_START_DRAG,
+@@ -1813,7 +1839,7 @@
+                                     WlArgument::obj(src.cast()),
+                                     WlArgument::obj(origin_surface.cast()),
+                                     WlArgument::obj(icon_surface.cast()),
+-                                    WlArgument::uint(self.last_input_serial),
++                                    WlArgument::uint(serial),
+                                 ],
+                             );
+                             self.active_drag_source = src;
+@@ -2153,21 +2179,24 @@
+ }
+ 
+ fn surface_configured(state: &mut WaylandState, win_id: u32) {
+-    let (override_redirect, resized, first) = {
++    let (override_redirect, resized) = {
+         let Some(entry) = state.windows.get_mut(&win_id) else { return };
+         let Some(role) = entry.role.as_mut() else { return };
+-        let pending = (std::mem::take(&mut role.pending_w), std::mem::take(&mut role.pending_h));
++        let mut pending = (std::mem::take(&mut role.pending_w), std::mem::take(&mut role.pending_h));
++        if let Some((rw, rh)) = role.restore_pending.take() {
++            if pending.0 <= 0 { pending.0 = rw; }
++            if pending.1 <= 0 { pending.1 = rh; }
++        }
+         let previous = (entry.geometry.width, entry.geometry.height);
+         let (nw, nh) = resolve_configured_physical_size(previous, pending, role.scale.max(1));
+         (entry.geometry.width, entry.geometry.height) = (nw, nh);
+         let first = !std::mem::replace(&mut role.configured, true);
+-        (entry.override_redirect, first || previous != (nw, nh), first)
++        (entry.override_redirect, first || previous != (nw, nh))
+     };
+     if !resized && !override_redirect { return; }
+     state.apply_surface_scale_and_geometry(win_id, true);
+     state.sync_shadow(win_id);
+-    // GdkWindow tracks newly exposed strips on subsequent size changes.
+-    state.announce_geometry(win_id, first);
++    state.announce_geometry(win_id, true);
+ }
+ 
+ unsafe extern "C" fn xdg_toplevel_dispatcher(
+@@ -2179,7 +2208,7 @@
+     match opcode {
+         0 => {
+             let (w, h, arr) = unsafe { ((*args.add(0)).i, (*args.add(1)).i, (*args.add(2)).a) };
+-            let (mut activated, mut maximized, mut fullscreen) = (false, false, false);
++            let (mut activated, mut maximized, mut fullscreen, mut tiled) = (false, false, false, false);
+             if !arr.is_null() && !unsafe { (*arr).data }.is_null() {
+                 let slice = unsafe { std::slice::from_raw_parts((*arr).data.cast::<u32>(), (*arr).size / 4) };
+                 for &st in slice {
+@@ -2187,12 +2216,38 @@
+                         XDG_TOPLEVEL_STATE_ACTIVATED => activated = true,
+                         XDG_TOPLEVEL_STATE_MAXIMIZED => maximized = true,
+                         XDG_TOPLEVEL_STATE_FULLSCREEN => fullscreen = true,
++                        5..=8 => tiled = true,
+                         _ => {}
+                     }
+                 }
+             }
+             let (mut focus_changed, mut wm_state_changed) = (None, false);
+-            if let Some(role) = state.windows.get_mut(&win_id).and_then(|e| e.role.as_mut()) {
++            if let Some(entry) = state.windows.get_mut(&win_id) && let Some(role) = entry.role.as_mut() {
++                let scale = role.scale.max(1);
++                let current = (entry.geometry.width > 0 && entry.geometry.height > 0).then(|| (
++                    (i32::from(entry.geometry.width) / scale).max(1),
++                    (i32::from(entry.geometry.height) / scale).max(1),
++                ));
++                let was_floating = !role.maximized && !role.fullscreen && !role.tiled;
++                let now_floating = !maximized && !fullscreen && !tiled;
++                if was_floating && !now_floating {
++                    if let Some(size) = current {
++                        role.saved_floating = Some(size);
++                    }
++                    role.restore_pending = None;
++                }
++                if !role.fullscreen && fullscreen {
++                    if let Some(size) = current {
++                        role.pre_fullscreen = Some(size);
++                    }
++                    role.restore_pending = None;
++                } else if !was_floating && now_floating {
++                    role.pre_fullscreen = None;
++                    role.restore_pending = role.saved_floating.take();
++                } else if role.fullscreen && !fullscreen {
++                    role.restore_pending = role.pre_fullscreen.take().or(role.saved_floating);
++                }
++                role.tiled = tiled;
+                 (role.pending_w, role.pending_h) = (w, h);
+                 if role.activated != activated { role.activated = activated; focus_changed = Some(activated); wm_state_changed = true; }
+                 if role.maximized != maximized { role.maximized = maximized; wm_state_changed = true; }
+@@ -3009,6 +3064,9 @@
+                 Ok(R::CursorCreated(X11CursorLease::from_parts(owner, id)))
+             }
+             O::RetireCursor(lease) => {
++                if self.state.active_cursor_id == Some(lease.id()) {
++                    self.state.active_cursor_id = None;
++                }
+                 if let Some(CursorKind::Custom { mut slot, .. }) = self.state.cursors.remove(&lease.id())
+                     && let Some(mut s) = slot.take()
+                 {
+@@ -3020,7 +3078,12 @@
+             O::InstallOwnedCursor { window, cursor } => {
+                 let cid = cursor.map(X11CursorLease::id);
+                 if let Some(entry) = self.state.windows.get_mut(&window.id()) { entry.cursor = cid; }
+-                if self.state.pointer_hover_win == Some(window.id()) { self.state.apply_wayland_cursor(cid); }
++                if let Some(hover) = self.state.pointer_hover_win
++                    && self.state.nested_in(Some(hover)).contains(&window.id())
++                {
++                    let eff = self.state.effective_cursor_for(hover);
++                    self.state.apply_wayland_cursor(eff);
++                }
+                 Ok(R::CursorInstalled)
+             }
+             O::QueryInputDevices | O::GrabInputDevice { .. } | O::UngrabCurrentInputDevice { .. }
+@@ -3388,7 +3451,9 @@
+                             X11WindowControl::Minimize => wl.call(role.xdg_toplevel, 13, &mut []),
+                             X11WindowControl::Move { button, time, .. } | X11WindowControl::Resize { button, time, .. } => {
+                                 if let Some(&(id, press_time, serial)) = self.state.pointer_presses.get(&button)
+-                                    && id == window.id() && !self.state.seat.is_null()
++                                    && (id == window.id()
++                                        || self.state.surface_ancestor_and_offset(id).is_some_and(|(anc, ..)| anc == window.id()))
++                                    && !self.state.seat.is_null()
+                                     && (time.value() == 0 || time.value() == press_time)
+                                 {
+                                     let mut args = [WlArgument::obj(self.state.seat.cast()), WlArgument::uint(serial), WlArgument::uint(0)];
+@@ -3523,7 +3588,12 @@
+             NO::WindowCursor { window, image } => {
+                 let cid = image.map(|img| self.state.insert_custom_cursor(&img));
+                 if let Some(entry) = self.state.windows.get_mut(&window.id()) { entry.cursor = cid; }
+-                if self.state.pointer_hover_win == Some(window.id()) { self.state.apply_wayland_cursor(cid); }
++                if let Some(hover) = self.state.pointer_hover_win
++                    && self.state.nested_in(Some(hover)).contains(&window.id())
++                {
++                    let eff = self.state.effective_cursor_for(hover);
++                    self.state.apply_wayland_cursor(eff);
++                }
+                 Ok(N::Done)
+             }
+             NO::ShapeRectangles { .. } => Ok(N::ShapeRectangles(Vec::new())),

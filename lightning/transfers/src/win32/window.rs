@@ -381,6 +381,10 @@ pub fn find_window_ex(parent: Hwnd, class: &str) -> Option<Hwnd> {
     (!raw.is_null()).then(|| Hwnd::from_raw(raw))
 }
 
+pub fn is_tool_window(window: Hwnd) -> bool {
+    unsafe { ffi::GetWindowLongPtrW(window.as_raw(), -20) as u32 & 0x80 != 0 }
+}
+
 pub fn window_style(window: Hwnd) -> u32 {
     unsafe { ffi::GetWindowLongPtrW(window.as_raw(), -16) as u32 }
 }
@@ -407,87 +411,6 @@ pub fn extended_frame_bounds(window: Hwnd) -> Option<Rect> {
 pub fn window_dpi(window: Hwnd) -> u32 {
     let dpi = unsafe { ffi::GetDpiForWindow(window.as_raw()) };
     if dpi >= 96 { dpi } else { 96 }
-}
-
-/// Sync active Windows display DPI scaling to match the host scale percentage (e.g. 100, 125, 150, 200).
-pub fn sync_display_dpi_scale(scale_percent: u32) -> bool {
-    const QDC_ONLY_ACTIVE_PATHS: u32 = 2;
-    const GET_DPI_SCALE: i32 = -3;
-    const SET_DPI_SCALE: i32 = -4;
-    const DPI_STEPS: &[u32] = &[100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
-
-    let mut path_count = 0u32;
-    let mut mode_count = 0u32;
-    let status = unsafe {
-        ffi::GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
-    };
-    if status != 0 || path_count == 0 {
-        return false;
-    }
-    let mut paths = vec![ffi::DisplayConfigPathInfo::default(); path_count as usize];
-    let mut modes = vec![ffi::DisplayConfigModeInfo::default(); mode_count.max(1) as usize];
-    let status = unsafe {
-        ffi::QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut path_count,
-            paths.as_mut_ptr(),
-            &mut mode_count,
-            modes.as_mut_ptr(),
-            ptr::null_mut(),
-        )
-    };
-    if status != 0 {
-        return false;
-    }
-    let target_idx = DPI_STEPS
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, &step)| step.abs_diff(scale_percent))
-        .map_or(0, |(idx, _)| idx) as i32;
-    let mut changed = false;
-    let mut seen: Vec<(u32, i32, u32)> = Vec::new();
-    for path in paths.iter().take(path_count as usize) {
-        let key = (
-            path.source_adapter_id.low_part,
-            path.source_adapter_id.high_part,
-            path.source_id,
-        );
-        if seen.contains(&key) {
-            continue;
-        }
-        seen.push(key);
-        let mut get_pkt = ffi::DisplayConfigSourceDpiScaleGet {
-            header: ffi::DisplayConfigDeviceInfoHeader {
-                kind: GET_DPI_SCALE,
-                size: mem::size_of::<ffi::DisplayConfigSourceDpiScaleGet>() as u32,
-                adapter_id: path.source_adapter_id,
-                id: path.source_id,
-            },
-            ..Default::default()
-        };
-        if unsafe { ffi::DisplayConfigGetDeviceInfo(&mut get_pkt.header) } != 0 {
-            continue;
-        }
-        // `min_scale_rel` maps to 100% (index 0), so recommended scale index is `-min_scale_rel`.
-        let rec_idx = -get_pkt.min_scale_rel;
-        let target_rel = (target_idx - rec_idx).clamp(get_pkt.min_scale_rel, get_pkt.max_scale_rel);
-        if target_rel == get_pkt.cur_scale_rel {
-            continue;
-        }
-        let set_pkt = ffi::DisplayConfigSourceDpiScaleSet {
-            header: ffi::DisplayConfigDeviceInfoHeader {
-                kind: SET_DPI_SCALE,
-                size: mem::size_of::<ffi::DisplayConfigSourceDpiScaleSet>() as u32,
-                adapter_id: path.source_adapter_id,
-                id: path.source_id,
-            },
-            scale_rel: target_rel,
-        };
-        if unsafe { ffi::DisplayConfigSetDeviceInfo(&set_pkt.header) } == 0 {
-            changed = true;
-        }
-    }
-    changed
 }
 
 /// DWM reports the caption buttons in window-relative coordinates. A WinUI
@@ -584,6 +507,11 @@ pub fn set_foreground_window(window: Hwnd) {
     }
 }
 
+pub fn owner(window: Hwnd) -> Hwnd {
+    const GW_OWNER: u32 = 4;
+    Hwnd::from_raw(unsafe { ffi::GetWindow(window.as_raw(), GW_OWNER) })
+}
+
 pub fn ancestor(window: Hwnd, flag: u32) -> Hwnd {
     Hwnd::from_raw(unsafe { ffi::GetAncestor(window.as_raw(), flag) })
 }
@@ -596,12 +524,26 @@ pub fn is_window_visible(window: Hwnd) -> bool {
     unsafe { ffi::IsWindowVisible(window.as_raw()) != 0 }
 }
 
+pub fn is_zoomed(window: Hwnd) -> bool {
+    unsafe { ffi::IsZoomed(window.as_raw()) != 0 }
+}
+
 pub fn is_iconic(window: Hwnd) -> bool {
     unsafe { ffi::IsIconic(window.as_raw()) != 0 }
 }
 
 pub fn is_hung_app_window(window: Hwnd) -> bool {
     unsafe { ffi::IsHungAppWindow(window.as_raw()) != 0 }
+}
+
+pub fn work_area(window: Hwnd) -> Option<Rect> {
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    let monitor = unsafe { ffi::MonitorFromWindow(window.as_raw(), MONITOR_DEFAULTTONEAREST) };
+    let mut info = ffi::MonitorInfo {
+        size: mem::size_of::<ffi::MonitorInfo>() as u32,
+        ..Default::default()
+    };
+    (unsafe { ffi::GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info.work)
 }
 
 pub fn window_from_point(point: Point) -> Option<Hwnd> {
@@ -666,6 +608,102 @@ pub fn send_key(vk: u16, scan: u16, flags: u32) -> bool {
         },
     };
     unsafe { ffi::SendInput(1, &event, mem::size_of::<ffi::InputEvent>() as i32) == 1 }
+}
+
+/// Extract the window's or executable's icon as straight `edge x edge` RGBA bytes.
+pub fn extract_icon_rgba(hwnd: Hwnd, application: &str, edge: i32) -> Option<Vec<u8>> {
+    const WM_GETICON: u32 = 0x007F;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const ICON_SMALL2: usize = 2;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    const GCLP_HICON: i32 = -14;
+    const GCLP_HICONSM: i32 = -34;
+
+    if edge <= 0 || edge > 64 {
+        return None;
+    }
+    let mut owned_icon: ffi::Handle = ptr::null_mut();
+    let mut icon: ffi::Handle = ptr::null_mut();
+    for kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
+        let mut res = 0usize;
+        if unsafe {
+            ffi::SendMessageTimeoutW(
+                hwnd.as_raw(),
+                WM_GETICON,
+                kind,
+                0,
+                SMTO_ABORTIFHUNG,
+                100,
+                &mut res,
+            )
+        } != 0
+            && res != 0
+        {
+            icon = res as ffi::Handle;
+            break;
+        }
+    }
+    if icon.is_null() {
+        for idx in [GCLP_HICON, GCLP_HICONSM] {
+            let res = unsafe { ffi::GetClassLongPtrW(hwnd.as_raw(), idx) };
+            if res != 0 {
+                icon = res as ffi::Handle;
+                break;
+            }
+        }
+    }
+    if icon.is_null() && !application.is_empty() {
+        let path_w = wide(application);
+        let mut large: ffi::Handle = ptr::null_mut();
+        let mut small: ffi::Handle = ptr::null_mut();
+        let count = unsafe { ffi::ExtractIconExW(path_w.as_ptr(), 0, &mut large, &mut small, 1) };
+        if count > 0 {
+            if !large.is_null() {
+                owned_icon = large;
+                icon = large;
+                if !small.is_null() {
+                    unsafe { ffi::DestroyIcon(small) };
+                }
+            } else if !small.is_null() {
+                owned_icon = small;
+                icon = small;
+            }
+        }
+    }
+    if icon.is_null() {
+        return None;
+    }
+    let mut surface = super::gdi::DibSurface::new(Hwnd::NULL, edge, edge).ok();
+    let ok = surface.as_mut().is_some_and(|s| {
+        s.clear();
+        s.draw_icon(icon)
+    });
+    if !owned_icon.is_null() {
+        unsafe { ffi::DestroyIcon(owned_icon) };
+    }
+    if !ok {
+        return None;
+    }
+    let surface = surface?;
+    let bgra = surface.bgra_pixels();
+    let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
+    let has_color = bgra.chunks_exact(4).any(|p| p[0] != 0 || p[1] != 0 || p[2] != 0);
+    if !has_alpha && !has_color {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for p in bgra.chunks_exact(4) {
+        let a = if has_alpha {
+            p[3]
+        } else if p[0] != 0 || p[1] != 0 || p[2] != 0 {
+            255
+        } else {
+            0
+        };
+        rgba.extend_from_slice(&[p[2], p[1], p[0], a]);
+    }
+    Some(rgba)
 }
 
 pub fn send_mouse(x: i32, y: i32, data: u32, flags: u32) -> bool {

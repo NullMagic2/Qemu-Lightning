@@ -255,6 +255,7 @@
     "Ακύρωση",
     "Cancelar"
   ],
+  "Stop sharing": ["Parar de compartilhar", "Διακοπή κοινής χρήσης", "Dejar de compartir"],
   "Close": [
     "Fechar",
     "Κλείσιμο",
@@ -1515,26 +1516,6 @@
     "Πληκτρολόγιο και ποντίκι",
     "Teclado y ratón"
   ],
-  "Selecting 'Guest only' safely unmounts the drive from the host first.": [
-    "Selecionar 'Somente convidado' desmonta a unidade com segurança do host primeiro.",
-    "Η επιλογή «Μόνο επισκέπτης» αποπροσαρτά πρώτα με ασφάλεια τη μονάδα από τον κεντρικό υπολογιστή.",
-    "Seleccionar 'Solo invitado' desmonta primero la unidad del anfitrión de forma segura."
-  ],
-  "Sharing details": [
-    "Detalhes do compartilhamento",
-    "Λεπτομέρειες κοινής χρήσης",
-    "Detalles de uso compartido"
-  ],
-  "Private share": [
-    "Compartilhamento privado",
-    "Ιδιωτικός κοινόχρηστος φάκελος",
-    "Carpeta compartida privada"
-  ],
-  "Mount the drive on the host to enable sharing.": [
-    "Monte a unidade no host para ativar o compartilhamento.",
-    "Προσαρτήστε τη μονάδα στον κεντρικό υπολογιστή για κοινή χρήση.",
-    "Monta la unidad en el anfitrión para activar el uso compartido."
-  ],
   "Disconnected (saved)": [
     "Desconectado (salvo)",
     "Αποσυνδεδεμένο (αποθηκευμένο)",
@@ -1615,15 +1596,25 @@
     "Μόνο Ubuntu",
     "Solo Ubuntu"
   ],
-  "Selecting “{guest}” safely unmounts the drive from the host first.": [
-    "Ao selecionar “{guest}”, a unidade é desmontada com segurança do host primeiro.",
-    "Αν επιλέξετε «{guest}», ο δίσκος αποπροσαρτάται πρώτα με ασφάλεια από τον οικοδεσπότη.",
-    "Al seleccionar «{guest}», la unidad se desmonta primero del anfitrión de forma segura."
+  "Private SMB": [
+    "SMB privado",
+    "Ιδιωτικό SMB",
+    "SMB privado"
   ],
-  "Shared folder (9p)": [
-    "Pasta compartilhada (9p)",
-    "Κοινόχρηστος φάκελος (9p)",
-    "Carpeta compartida (9p)"
+  "Shared ({protocol})": [
+    "Compartilhado ({protocol})",
+    "Κοινή χρήση ({protocol})",
+    "Compartido ({protocol})"
+  ],
+  "Auto-mount": [
+    "Montagem automática",
+    "Αυτόματη προσάρτηση",
+    "Montaje automático"
+  ],
+  "On next start": [
+    "Na próxima inicialização",
+    "Στην επόμενη εκκίνηση",
+    "En el próximo inicio"
   ],
   "Known variations": [
     "Variações conhecidas",

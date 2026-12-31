@@ -97,10 +97,9 @@ const D3D10_MESON_OPTIONS: &[&str] = &[
     "-Dvulkan-drivers=[]",
     "--buildtype=release",
     "-Db_ndebug=true",
-    // Ship the feature level exercised by the native validation suite. Higher
-    // experimental DDI paths remain in source without advertising unverified caps.
-    "-Dc_args=-DQEMU_LIGHTNING_CAPS_10_1 -DQEMU_LIGHTNING_DDI_11_0 -DQEMU_LIGHTNING_D3D_LOADER",
-    "-Dcpp_args=-DQEMU_LIGHTNING_CAPS_10_1 -DQEMU_LIGHTNING_DDI_11_0 -DQEMU_LIGHTNING_D3D_LOADER",
+    // Advertise Feature Level 11_0 (M5) and D3D11.1 / DXGI 1.2 (M6).
+    "-Dc_args=-DQEMU_LIGHTNING_D3D_LOADER",
+    "-Dcpp_args=-DQEMU_LIGHTNING_D3D_LOADER",
 ];
 
 struct Build {

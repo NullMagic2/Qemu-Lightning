@@ -138,13 +138,6 @@ fn unknown_states_count_as_busy() {
 }
 
 #[test]
-fn tabs_stop_at_both_ends() {
-    assert_eq!(Tab::Display.moved(-1), Tab::Display);
-    assert_eq!(Tab::Display.moved(1), Tab::Usb);
-    assert_eq!(Tab::Settings.moved(1), Tab::Settings);
-}
-
-#[test]
 fn the_empty_snapshot_sentence_is_not_a_name() {
     assert_eq!(snapshot_names("first\nsecond\n"), ["first", "second"]);
     assert!(snapshot_names("No snapshots exist yet.").is_empty());

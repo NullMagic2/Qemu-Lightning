@@ -46,7 +46,11 @@ pub struct Tile {
 impl Tile {
     pub fn new(strip: Strip, place: GdkRectangle) -> UiResult<Self> {
         let size = PixelDimensions::new(place.width as u32, place.height as u32)?;
-        let image = Image::new_from_scaled_pixels(strip.pixels, size)?;
+        let image = if size == strip.pixels.dimensions() {
+            Image::new_from_pixels(strip.pixels)
+        } else {
+            Image::new_from_scaled_pixels(strip.pixels, size)?
+        };
         image.widget().show()?;
         Ok(Self { image, place })
     }

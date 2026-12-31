@@ -131,7 +131,20 @@ fn mouse(x: u64, y: u64, buttons: u32) {
     super::apps_guest::drag_pointer(x, y, buttons);
 }
 
+pub(super) struct Imports(mpsc::SyncSender<DropFiles>);
+
+impl Imports {
+    pub(super) fn submit(&self, drop: super::apps_wire::WindowDrop, app: String) -> io::Result<()> {
+        self.0.try_send(DropFiles {
+            target: Some((drop.id, app)),
+            ids: vec![drop.token], files: Vec::new(),
+            x: drop.x.into(), y: drop.y.into(),
+        }).map_err(|_| wire::fail("Window drop queue unavailable"))
+    }
+}
+
 struct DropFiles {
+    target: Option<(u64, String)>,
     ids: Vec<String>,
     files: Vec<PathBuf>,
     x: u64,
@@ -175,6 +188,8 @@ impl PressWake {
 }
 
 impl Desktop {
+    pub(super) fn imports(&self) -> Imports { Imports(self.imports.clone()) }
+
     pub fn open(client: Client, notify: Hwnd) -> io::Result<Self> {
         let ole = OleInitGuard::init().map_err(|_| wire::fail("Could not initialize Windows OLE"))?;
         let (files, receiver) = mpsc::channel();
@@ -436,7 +451,7 @@ fn poll(client: &Client) -> io::Result<(bool, Vec<DropFiles>)> {
             files.push(client.downloads.join(&id).join(name));
             ids.push(id);
         }
-        drops.push(DropFiles { ids, files, x, y });
+        drops.push(DropFiles { target: None, ids, files, x, y });
     }
     Ok((armed, drops))
 }
@@ -454,7 +469,22 @@ impl DropFiles {
     }
 }
 
-fn import(client: &Client, drop: DropFiles) -> io::Result<()> {
+fn import(client: &Client, mut drop: DropFiles) -> io::Result<()> {
+    let entries = if drop.ids.is_empty() { None } else {
+        Some(super::virtual_stream::fetch_host_manifest(client, &drop.ids)?)
+    };
+    if let Some((id, app)) = &drop.target {
+        let point = super::apps_guest::drop_point(*id, app, drop.x as u32, drop.y as u32)
+            .ok_or_else(|| wire::fail("Shared window is closed or obscured"))?;
+        let normalize = |pixel: i32, metric| {
+            let extent = w32::system_metrics(metric);
+            if pixel < 0 || pixel >= extent || extent < 2 { return Err(wire::fail("Drop outside screen")); }
+            let last = (extent - 1) as u64;
+            Ok((pixel as u64 * wire::COORDINATE_MAX + last / 2) / last)
+        };
+        drop.x = normalize(point.x, w32::SM_CXSCREEN)?;
+        drop.y = normalize(point.y, w32::SM_CYSCREEN)?;
+    }
     let point = drop.point();
     let screen_w = w32::system_metrics(w32::SM_CXSCREEN);
     let screen_h = w32::system_metrics(w32::SM_CYSCREEN);
@@ -466,12 +496,11 @@ fn import(client: &Client, drop: DropFiles) -> io::Result<()> {
         .and_then(w32::window_class_name)
         .unwrap_or_else(|| "<none>".to_owned());
 
-    let desktop_hit = desktop_at(point);
+    let desktop_hit = if drop.target.is_none() { desktop_at(point) } else { None };
     let desktop_dir = desktop_hit
         .and_then(|_| super::win32::shell::desktop_folder().ok());
 
-    let (data, item_count, keepalive) = if !drop.ids.is_empty() {
-        let entries = super::virtual_stream::fetch_host_manifest(client, &drop.ids)?;
+    let (data, item_count, keepalive) = if let Some(entries) = entries {
         let count = entries.len();
         let provider = super::virtual_stream::VirtualFilesData::with_target_dir(
             client.clone(),
@@ -733,6 +762,7 @@ mod tests {
             import(
                 &test_client(),
                 DropFiles {
+                    target: None,
                     ids: Vec::new(),
                     files: vec![source.clone()],
                     x: wire::COORDINATE_MAX / 2,
@@ -797,6 +827,7 @@ mod tests {
             let result = import(
                 &test_client(),
                 DropFiles {
+                    target: None,
                     ids: Vec::new(),
                     files: vec![file.clone()],
                     x: 150 * wire::COORDINATE_MAX

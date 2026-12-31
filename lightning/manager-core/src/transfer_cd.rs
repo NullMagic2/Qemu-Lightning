@@ -4,36 +4,32 @@ use lightning_protocol::sha256::digest_reader_hex;
 use std::{fs, path::Path, process::Command};
 
 pub(crate) fn prepare(tools: &Path, root: &Path, configuration: String, force: bool) -> Result<()> {
-    let mut files = vec![
+    let mut files: Vec<(String, Vec<u8>)> = vec![
         (
-            "QemuTransfers.exe",
+            "QemuTransfers.exe".to_owned(),
             fs::read(tools.join("QemuTransfers.exe"))
                 .context("Build the Windows transfer helper first")?,
         ),
         (
-            "QemuGuestSetup.exe",
+            "QemuGuestSetup.exe".to_owned(),
             fs::read(tools.join("QemuGuestSetup.exe"))
                 .context("Rebuild guest tools to include the installer")?,
         ),
-        ("transfer.conf", configuration.into_bytes()),
-        (
-            "autorun.inf",
-            b"[autorun]\r\nopen=QemuGuestSetup.exe\r\nlabel=Qemu Guest Setup\r\n".to_vec(),
-        ),
-        (
-            "tools.version",
-            format!("{}\n", lightning_protocol::wire::GUEST_TOOLS_VERSION).into_bytes(),
-        ),
+        ("transfer.conf".to_owned(), configuration.into_bytes()),
     ];
-    let catalog_root = tools.join("guest-packages");
-    if let Ok(catalog) = lightning_guest_packages::Catalog::load(&catalog_root) {
-        if let Ok(Some((pkg, installer))) =
-            catalog.verified_standalone_installer(&catalog_root, "windows")
-        {
-            files.push(("QemuGraphicsSetup.exe", installer));
-            files.push(("graphics.version", pkg.version.as_bytes().to_vec()));
-        }
+    let graphics_setup = tools.join("QemuGraphicsSetup.exe");
+    let graphics_version = tools.join("graphics.version");
+    if graphics_setup.is_file() && graphics_version.is_file() {
+        files.push((
+            "QemuGraphicsSetup.exe".to_owned(),
+            fs::read(&graphics_setup).context("Failed reading QemuGraphicsSetup.exe")?,
+        ));
+        files.push((
+            "graphics.version".to_owned(),
+            fs::read(&graphics_version).context("Failed reading graphics.version")?,
+        ));
     }
+    // No AutoRun or version trigger for legacy helpers. Only the user can start setup.
     let mut digest = lightning_protocol::sha256::Sha256::new();
     for (name, contents) in &files {
         ensure!(!contents.is_empty(), "Empty guest tools file: {name}");
@@ -58,7 +54,11 @@ pub(crate) fn prepare(tools: &Path, root: &Path, configuration: String, force: b
     let media = staging.path().join("media");
     fs::create_dir(&media)?;
     for (name, contents) in files {
-        fs::write(media.join(name), contents)?;
+        let dst = media.join(&name);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(dst, contents)?;
     }
     let output = staging.path().join("helper.iso");
     let result = Command::new("xorriso")
@@ -133,10 +133,8 @@ mod tests {
                 fs::read(file).unwrap()
             );
         }
-        assert_eq!(
-            fs::read_to_string(out.join("tools.version")).unwrap().trim(),
-            lightning_protocol::wire::GUEST_TOOLS_VERSION
-        );
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 3);
+        assert_eq!(fs::read_to_string(out.join("transfer.conf")).unwrap(), "test configuration");
         fs::remove_file(setup).unwrap();
         assert!(make(false).is_err());
         assert!(make(true).is_err());

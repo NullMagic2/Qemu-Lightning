@@ -287,7 +287,11 @@ pub fn build(layout: &Layout) -> io::Result<()> {
         env::var_os("WINDOWS_LINKER").unwrap_or_else(|| "x86_64-w64-mingw32-gcc".into());
     checked(
         windows_rustc()
-            .args(["-Dwarnings", "-Clink-arg=-static-libgcc"])
+            .args([
+                "-Dwarnings",
+                "-Clink-arg=-static-libgcc",
+                "-Clink-arg=-Wl,--nxcompat,--dynamicbase,--high-entropy-va,--tsaware",
+            ])
             .arg(format!("-Clinker={}", display_linker.to_string_lossy()))
             .arg(source.join("src/bin/single_display.rs"))
             .arg("-o")
@@ -313,7 +317,11 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     let driver_installer = output.join("QemuLightningDriverInstall.exe");
     checked(
         windows_rustc()
-            .args(["-Dwarnings", "-Clink-arg=-static-libgcc"])
+            .args([
+                "-Dwarnings",
+                "-Clink-arg=-static-libgcc",
+                "-Clink-arg=-Wl,--nxcompat,--dynamicbase,--high-entropy-va,--tsaware",
+            ])
             .arg(format!("-Clinker={}", display_linker.to_string_lossy()))
             .arg(format!("-Ldependency={}", output.display()))
             .arg("--extern")

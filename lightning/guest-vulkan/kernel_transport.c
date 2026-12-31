@@ -949,7 +949,8 @@ static NTSTATUS arm_watch(QLV_KERNEL_ADAPTER *adapter, QLV_KERNEL_CLIENT *client
 
         if (watch->event)
             continue;
-        if (++adapter->watch_generation[slot] > QLV_WATCH_GENERATIONS)
+        if (++adapter->watch_generation[slot] == 0 ||
+            adapter->watch_generation[slot] > QLV_WATCH_GENERATIONS)
             adapter->watch_generation[slot] = 1;
         watch->client = client;
         watch->event = event;

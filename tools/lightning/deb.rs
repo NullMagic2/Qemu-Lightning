@@ -15,7 +15,8 @@ use std::{
 const VERSION: &str = "0.4.0";
 /// HexTk opens these when it runs, so they are invisible to dpkg-shlibdeps.
 const HEXTK_LIBRARIES: &str = "libvulkan1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libegl1, libgl1, libgles2, fontconfig, fonts-noto-core";
-/// The Windows guest tools packaged from share/qemu-lightning.
+/// Optional unified Windows graphics driver installer bundled into QemuGuestSetup media.
+const OPTIONAL_GUEST_GRAPHICS: [&str; 2] = ["QemuGraphicsSetup.exe", "graphics.version"];
 const GUEST_TOOLS: [&str; 4] = [
     "QemuTransfers.exe",
     "QemuGuestSetup.exe",
@@ -104,6 +105,12 @@ pub fn build(layout: &Layout) -> io::Result<()> {
                     runtime.join(directory).join(name),
                 )?;
             }
+            for name in OPTIONAL_GUEST_GRAPHICS {
+                let src = layout.binaries.join(directory).join(name);
+                if src.is_file() {
+                    fs::copy(&src, runtime.join(directory).join(name))?;
+                }
+            }
             let packages = layout.binaries.join(directory).join("guest-packages");
             if packages.is_dir() {
                 tree(&packages, &runtime.join(directory).join("guest-packages"))?;
@@ -164,7 +171,7 @@ pub fn build(layout: &Layout) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("Missing package dependencies"))?;
     let control = root.join("DEBIAN");
     fs::create_dir_all(&control)?;
-    fs::write(control.join("control"),format!("Package: qemu-lightning\nVersion: {VERSION}\nArchitecture: amd64\nSection: otherosfs\nPriority: optional\nMaintainer: Qemu Lightning contributors <noreply@localhost>\nDepends: {dependencies}, xorriso, swtpm, ovmf, {HEXTK_LIBRARIES}, xdg-utils\nRecommends: mesa-vulkan-drivers, libheif1\nDescription: QEMU Lightning virtual machine manager\n Native HexTk manager, QEMU with the Venus GPU transport, and Windows guest tools.\n Includes authenticated file transfers and display drag-and-drop for NAT guests,\n and an unprivileged user-mode network backend (NAT, port forwards, egress policy).\n Guest tools require a one-time installation in the Windows account.\n"))?;
+    fs::write(control.join("control"),format!("Package: qemu-lightning\nVersion: {VERSION}\nArchitecture: amd64\nSection: otherosfs\nPriority: optional\nMaintainer: Qemu Lightning contributors <noreply@localhost>\nDepends: {dependencies}, udisks2, xorriso, swtpm, ovmf, {HEXTK_LIBRARIES}, xdg-utils\nRecommends: mesa-vulkan-drivers, libheif1\nSuggests: samba, rclone, virtiofsd, openssl\nDescription: QEMU Lightning virtual machine manager\n Native HexTk manager, QEMU with the Venus GPU transport, and Windows guest tools.\n Includes authenticated file transfers and display drag-and-drop for NAT guests,\n and an unprivileged user-mode network backend (NAT, port forwards, egress policy).\n Guest tools require a one-time installation in the Windows account.\n"))?;
     let filename = format!("qemu-lightning_{VERSION}_ubuntu26.04_amd64.deb");
     let deb = staging.join(&filename);
     checked(

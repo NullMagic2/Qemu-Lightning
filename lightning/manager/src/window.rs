@@ -13,13 +13,12 @@ use crate::{
     widgets::{self, Panel, UiResult},
 };
 use hextk::{
-    gdk_desktop::{GdkCursor, GdkCursorTheme},
-    gdk_event::{GdkEventMask, GdkEventPayload, GdkEventType},
-    signal::HandlerId,
+    paned::PanedChangeKind,
     widget::WidgetState,
     widget_box::WidgetBox,
     widget_layout::{WidgetAlignment, WidgetLayoutAxis},
     widget_object::OwnedWidget,
+    Paned,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -30,21 +29,19 @@ use std::{
 const MAIN_GAP: i16 = 14;
 const TITLE_GAP: i16 = 19;
 const CONTROL_GAP: i16 = 13;
-const DIVIDER_WIDTH: i32 = 6;
-const PRIMARY_BUTTON: u32 = 1;
 mod sizing;
 use sizing::{Geometry, Toolbar};
 
 pub struct Shell {
     head: WidgetState,
     side: Sidebar,
-    divider: WidgetState,
-    divider_win: (WidgetState, HandlerId),
+    split: Paned,
     content: WidgetBox,
     main: Panel,
     title_slot: WidgetState,
     title: WidgetBox,
     toolbar: Rc<Cell<Toolbar>>,
+    toolbar_state: Cell<Option<(i32, bool)>>,
     geometry: Cell<Option<Geometry>>,
     settled: Cell<Option<Geometry>>,
     changed: Cell<Option<Instant>>,
@@ -95,25 +92,38 @@ impl Shell {
         widgets::grow(&content, scroll.clone())?;
         let main = widgets::panel(content.clone(), "ql-main")?;
         layers::show_through(app, &scroll, Vec::new())?;
-        let (divider, divider_win) = build_divider(app, &side)?;
-        let body = widgets::row(0);
-        widgets::add(&body, side.widget())?;
-        widgets::add(&body, divider.clone())?;
-        widgets::grow(&body, main.clone())?;
-        let body = OwnedWidget::new(body);
+        layers::show_pane(app, &side.widget().widget(), false)?;
+        layers::show_pane(app, &main.widget(), true)?;
+        let split = Paned::horizontal();
+        let first = split.add_first(OwnedWidget::new(side.widget()))?;
+        split.set_child_property(first, "shrink", false)?;
+        let second = split.add_second(OwnedWidget::new(main.clone()))?;
+        main.widget().set_size_request(crate::sidebar::MIN_MAIN_WIDTH, -1);
+        split.set_child_property(second, "shrink", false)?;
+        split.set_position(Sidebar::width(app));
+        let handle = app.clone();
+        split.connect_changed(move |change| {
+            if change.kind == PanedChangeKind::PositionChanged {
+                let position = change.after.history.position;
+                if position != Sidebar::width(&handle) {
+                    handle.set_sidebar_width(position);
+                }
+            }
+        });
+        let body = OwnedWidget::new(split.clone());
         body.show_all()?;
         app.set_main_content(&body)?;
 
         let shell = Self {
             head: head.widget(),
             side,
-            divider: divider.widget(),
-            divider_win,
+            split,
             content,
             main,
             title_slot: title_slot.widget(),
             title,
             toolbar,
+            toolbar_state: Cell::new(None),
             geometry: Cell::new(None),
             settled: Cell::new(None),
             changed: Cell::new(None),
@@ -141,15 +151,23 @@ impl Shell {
         });
         let filled = (expanded && app.is_fullscreen()) || corners::radius(app.window()) == 0;
         widgets::set_class(&app.window().widget(), "filled", filled)?;
+        if !expanded && app.sidebar_width().is_none() {
+            let width = Sidebar::width(app);
+            if self.split.position() != width {
+                self.split.set_position(width);
+            }
+        }
         self.side.render(app)?;
         let controls = power.is_some_and(|p| !matches!(p, Power::Off | Power::Stopping));
         let text = width >= 820;
-        let compact = width < 700;
-        widgets::set_class(&self.title.widget(), "ql-compact", compact)?;
-        self.title.set_spacing((width / 54).clamp(6, 22) as i16);
-        self.controls.set_spacing((width / 80).clamp(4, 16) as i16);
-        let control_width = if controls { Toolbar::controls(width) } else { -1 };
-        self.controls.widget().set_size_request(control_width, -1);
+        if self.toolbar_state.replace(Some((width, controls))) != Some((width, controls)) {
+            let compact = width < 700;
+            widgets::set_class(&self.title.widget(), "ql-compact", compact)?;
+            self.title.set_spacing((width / 54).clamp(6, 22) as i16);
+            self.controls.set_spacing((width / 80).clamp(4, 16) as i16);
+            let control_width = if controls { Toolbar::controls(width) } else { -1 };
+            self.controls.widget().set_size_request(control_width, -1);
+        }
         self.tabs.render(tab, width >= if controls { 700 } else { 570 })?;
         self.render_controls(app, power, text)?;
         let bounds = layout.bounds(self.title_slot.allocation());
@@ -157,7 +175,7 @@ impl Shell {
             self.title.widget().size_allocate(bounds)?;
             self.title_slot.queue_draw()?;
         }
-        self.render_expanded(app, expanded)?;
+        self.render_expanded(expanded)?;
         app.display().render(app, power, expanded)?;
 
         let [display, page] = &self.shown;
@@ -185,22 +203,19 @@ impl Shell {
         OwnedWidget::new(self.controls.clone()).show_all()?;
         widgets::set_shown(&self.controls.widget(), shown)?;
         self.title_slot.queue_resize()?;
-        self.title_slot.queue_draw()?;
         Ok(())
     }
 
-    fn render_expanded(&self, app: &App, expanded: bool) -> UiResult {
+    fn render_expanded(&self, expanded: bool) -> UiResult {
         if self.expanded.replace(expanded) == expanded {
             return Ok(());
         }
         self.content.set_spacing(if expanded { 0 } else { MAIN_GAP });
         widgets::set_shown(&self.head, !expanded)?;
         widgets::set_shown(&self.side.widget().widget(), !expanded)?;
-        widgets::set_shown(&self.divider, !expanded)?;
         widgets::set_shown(&self.title_slot, !expanded)?;
         widgets::set_class(&self.main.widget(), "expanded", expanded)?;
         self.main.widget().queue_resize()?;
-        app.window().widget().queue_draw()?;
         Ok(())
     }
 
@@ -214,7 +229,6 @@ impl Shell {
         pages::fill(app, &self.page, tab)?;
         OwnedWidget::new(self.page.clone()).show_all()?;
         self.shown[1].queue_resize()?;
-        self.shown[1].queue_draw()?;
         self.page_key.replace(key);
         Ok(())
     }
@@ -244,152 +258,4 @@ fn page_key(app: &App, state: &State, tab: Tab) -> String {
             (crate::shortcut::current(), crate::shortcut::release())
         ),
     }
-}
-
-impl Drop for Shell {
-    fn drop(&mut self) {
-        self.divider_win.0.disconnect_event(self.divider_win.1);
-    }
-}
-
-/// Windowless resize handle between the sidebar and main area, preserving the window gradient.
-fn build_divider(app: &App, side: &Sidebar) -> UiResult<(Panel, (WidgetState, HandlerId))> {
-    let divider = widgets::empty_panel()?;
-    widgets::style(&divider, "ql-divider")?;
-    divider.widget().set_size_request(DIVIDER_WIDTH, -1);
-    divider
-        .widget()
-        .set_expand(WidgetLayoutAxis::Horizontal, false)?;
-    divider
-        .widget()
-        .set_expand(WidgetLayoutAxis::Vertical, true)?;
-    let handle_widget = divider.widget();
-    widgets::listen(
-        &handle_widget,
-        &[
-            widgets::interest::ENTER_NOTIFY,
-            widgets::interest::LEAVE_NOTIFY,
-            GdkEventMask::BUTTON_PRESS,
-            GdkEventMask::BUTTON_RELEASE,
-            GdkEventMask::POINTER_MOTION,
-        ],
-    )?;
-
-    let dragging = Rc::new(Cell::new(false));
-    let hovered = Rc::new(Cell::new(false));
-
-    let set_resize_cursor = |app: &App, active: bool| {
-        let Some(window) = app.window().widget().get_window() else {
-            return;
-        };
-        let cursor = if active {
-            app.window()
-                .widget()
-                .get_display()
-                .ok()
-                .and_then(|display| {
-                    GdkCursor::new_from_name(&display, "col-resize", &GdkCursorTheme::default())
-                        .ok()
-                })
-        } else {
-            None
-        };
-        app.context().spawn_local(async move {
-            widgets::report(window.set_cursor(cursor.as_ref()).await.map_err(Into::into));
-        });
-    };
-
-    let (app_ev, div_ev, drag_ev, hov_ev) = (
-        app.clone(),
-        handle_widget.clone(),
-        dragging.clone(),
-        hovered.clone(),
-    );
-    handle_widget.connect_event(move |event| {
-        match event.event.get_event_type() {
-            GdkEventType::EnterNotify => {
-                hov_ev.set(true);
-                widgets::report(widgets::set_class(&div_ev, "active", true));
-                set_resize_cursor(&app_ev, true);
-            }
-            GdkEventType::LeaveNotify => {
-                hov_ev.set(false);
-                if !drag_ev.get() {
-                    widgets::report(widgets::set_class(&div_ev, "active", false));
-                    set_resize_cursor(&app_ev, false);
-                }
-            }
-            GdkEventType::ButtonPress => {
-                if let GdkEventPayload::Button { button, .. } = event.event.payload() {
-                    if *button == PRIMARY_BUTTON {
-                        drag_ev.set(true);
-                        widgets::report(widgets::set_class(&div_ev, "active", true));
-                        set_resize_cursor(&app_ev, true);
-                        return true;
-                    }
-                }
-            }
-            GdkEventType::ButtonRelease => {
-                if drag_ev.replace(false) {
-                    if !hov_ev.get() {
-                        widgets::report(widgets::set_class(&div_ev, "active", false));
-                        set_resize_cursor(&app_ev, false);
-                    }
-                    return true;
-                }
-            }
-            _ => {}
-        }
-        false
-    })?;
-
-    // Track motion and release on the toplevel window so fast drags never slip off the 6 px handle.
-    let win_widget = app.window().widget();
-    if !win_widget.get_realized() {
-        widgets::listen(
-            &win_widget,
-            &[GdkEventMask::POINTER_MOTION, GdkEventMask::BUTTON_RELEASE],
-        )?;
-    }
-    let (app_win, side_win, div_win, drag_win, hov_win) = (
-        app.clone(),
-        side.widget(),
-        handle_widget.clone(),
-        dragging,
-        hovered,
-    );
-    let win_handler = win_widget.connect_event(move |event| {
-        if !drag_win.get() {
-            return false;
-        }
-        match event.event.get_event_type() {
-            GdkEventType::MotionNotify => {
-                if let GdkEventPayload::Motion { pointer, .. } = event.event.payload() {
-                    let window_width = app_win.window().widget().allocation().width;
-                    let desired = pointer.position.x.round() as i32 - DIVIDER_WIDTH / 2;
-                    let clamped = if window_width > 0 {
-                        Sidebar::clamp_width(window_width, desired)
-                    } else {
-                        desired.max(crate::sidebar::MIN_WIDTH)
-                    };
-                    app_win.set_sidebar_width(clamped);
-                    side_win.widget().set_size_request(clamped, -1);
-                    widgets::report(side_win.widget().queue_resize().map_err(Into::into));
-                    return true;
-                }
-            }
-            GdkEventType::ButtonRelease => {
-                drag_win.set(false);
-                if !hov_win.get() {
-                    widgets::report(widgets::set_class(&div_win, "active", false));
-                    set_resize_cursor(&app_win, false);
-                }
-                return true;
-            }
-            _ => {}
-        }
-        false
-    })?;
-
-    Ok((divider, (win_widget, win_handler)))
 }

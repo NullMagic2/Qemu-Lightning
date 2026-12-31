@@ -67,7 +67,7 @@ pub fn fill(app: &App, page: &WidgetBox) -> UiResult {
 
     for entry in app.seamless().entries() {
         let (caption, look) = if entry.shared {
-            ("Close", "ql-neutral ql-small")
+            ("Stop sharing", "ql-neutral ql-small")
         } else {
             ("Open", "ql-berry ql-small")
         };

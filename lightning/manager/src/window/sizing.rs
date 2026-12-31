@@ -140,6 +140,12 @@ impl Shell {
         let Some(display) = native.get_screen().get_display().native_display() else {
             return Ok(());
         };
+        // Wayland toplevel container bounds are owned exclusively by compositor
+        // xdg_toplevel.configure events; client-side resize only desynchronizes
+        // the buffer geometry from the compositor's window borders.
+        if display.is_wayland() {
+            return Ok(());
+        }
         let (w, h) = work_area(&display);
         if let Some((width, height)) = current.fit(previous, (w as i32, h as i32)) {
             let window = window.clone();

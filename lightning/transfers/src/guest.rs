@@ -287,7 +287,7 @@ mod window {
         let hwnd = event_target()?;
         let drag = super::ole_drag::Desktop::open(client.clone(), hwnd)?;
         let sharing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        super::apps_guest::start(client.clone(), sharing.clone());
+        super::apps_guest::start(client.clone(), sharing.clone(), drag.imports());
         let state = Box::new(State {
             clipboard: super::clipboard_guest::Sync::start(client.clone(), hwnd),
             drag,
@@ -298,7 +298,6 @@ mod window {
         w32::set_timer(hwnd, TIMER_ID, TIMER_MS)?;
         thread::spawn(move || {
             let mut last_error = None;
-            let mut tick = 0u64;
             loop {
                 let error = client.receive().err().map(|e| e.kind());
                 if error != last_error {
@@ -307,10 +306,6 @@ mod window {
                     }
                     last_error = error;
                 }
-                if tick % 3 == 0 && super::virtual_stream::active_transfer_count() == 0 {
-                    try_cdrom_auto_update();
-                }
-                tick = tick.wrapping_add(1);
                 thread::sleep(Duration::from_secs(POLL_SECONDS));
             }
         });
@@ -318,42 +313,6 @@ mod window {
         w32::set_window_text(hwnd, "QemuTransfersReady");
         w32::run_message_loop();
         Ok(())
-    }
-
-    fn try_cdrom_auto_update() {
-        const DRIVE_CDROM: u32 = 5;
-        for letter in b'A'..=b'Z' {
-            let root_wide = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
-            if super::win32::shell::get_drive_type(&root_wide) != DRIVE_CDROM {
-                continue;
-            }
-            let root = PathBuf::from(format!("{}:\\", char::from(letter)));
-            let Ok(cd_version) = fs::read_to_string(root.join("tools.version")) else {
-                continue;
-            };
-            let cd_version = cd_version.trim();
-            if wire::compare_dotted_versions(cd_version, wire::GUEST_TOOLS_VERSION)
-                != Some(std::cmp::Ordering::Greater)
-            {
-                continue;
-            }
-            let setup_exe = root.join("QemuGuestSetup.exe");
-            if !setup_exe.is_file() {
-                continue;
-            }
-            super::ole_drag::log_drag(&format!(
-                "auto-updating guest tools {} -> {cd_version}",
-                wire::GUEST_TOOLS_VERSION
-            ));
-            if std::process::Command::new(setup_exe)
-                .arg("--silent-update")
-                .spawn()
-                .is_ok()
-            {
-                thread::sleep(Duration::from_secs(20));
-            }
-            return;
-        }
     }
 
     #[test]

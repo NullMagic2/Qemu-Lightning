@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 use sync_publish::Publisher;
-use sync_watch::{FencePoints, Watch, WatchPoint, Watches};
+use sync_watch::{PendingFence, PendingPoint, Watch, WatchPoint, Watches};
 use transport_contract::{
     SyncPoint, APERTURE_BYTES, COMMAND_WORD_BYTES, MAX_CAPSET_BYTES, MAX_PAYLOAD_BYTES,
     MAX_SUBMIT_SYNCS, MAX_SYNCS, MAX_TIMELINES, MAX_WATCHES, PAGE_BYTES, RING_TIMELINE_SLOTS,
@@ -138,41 +138,38 @@ impl Blob {
         Ok(*references == 0)
     }
 }
-struct PendingPoint {
-    value: u64,
-    counter: Arc<AtomicU64>,
-}
-struct PendingFence {
-    ring: u32,
-    fence: u64,
-    points: Vec<PendingPoint>,
-}
 fn retire_completed_fences(
     pending: &mut Vec<PendingFence>,
-    completed: impl Fn(u32) -> u64,
-) -> Vec<(u32, u64)> {
-    let mut retired = Vec::new();
-    pending.retain(|fence| {
-        if completed(fence.ring) < fence.fence {
+    completed: &[u64; MAX_TIMELINES as usize],
+    spare: &mut Vec<PendingPoint>,
+) -> bool {
+    let before = pending.len();
+    pending.retain_mut(|fence| {
+        if completed[fence.ring as usize] < fence.fence {
             return true;
         }
-        for point in &fence.points {
+        for point in fence.points.drain(..) {
             point.counter.fetch_max(point.value, Ordering::Release);
         }
-        retired.push((fence.ring, fence.fence));
+        if fence.points.capacity() > spare.capacity() {
+            std::mem::swap(spare, &mut fence.points);
+        }
         false
     });
-    retired
+    pending.len() != before
 }
 
 struct Context {
     syncs: BTreeMap<u64, Arc<AtomicU64>>,
     pending: Vec<PendingFence>,
+    spare_points: Vec<PendingPoint>,
     next_fence: u64,
     lost: bool,
 }
 pub struct HostService {
     renderer: Backend,
+    // The renderer consumes the aligned command words synchronously.
+    command_words: Vec<u32>,
     contexts: BTreeMap<u64, Context>,
     blobs: BTreeMap<u64, Blob>,
     next_handle: u32,
@@ -204,16 +201,6 @@ impl SyncEvents {
     pub fn publisher(&self) -> MutexGuard<'_, Publisher> {
         self.publisher.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-}
-fn fence_points(pending: &[PendingFence]) -> Vec<FencePoints<'_>> {
-    pending
-        .iter()
-        .map(|fence| FencePoints {
-            ring: fence.ring,
-            fence: fence.fence,
-            points: fence.points.iter().map(|point| (&point.counter, point.value)).collect(),
-        })
-        .collect()
 }
 fn token(native: u32, generation: u64) -> u64 {
     (generation << HANDLE_GENERATION_SHIFT) | native as u64
@@ -269,6 +256,7 @@ impl HostService {
         }
         Ok(Self {
             renderer: Backend::open()?,
+            command_words: Vec::new(),
             contexts: BTreeMap::new(),
             blobs: BTreeMap::new(),
             next_handle: 1,
@@ -321,11 +309,10 @@ impl HostService {
             });
         }
         let watch = Watch { context, native, token, any, points: watch_points };
-        let pending = fence_points(&owner.pending);
         let renderer = &self.renderer;
         let satisfied = self.events_lock().add(
             watch,
-            &pending,
+            &owner.pending,
             &|native, ring| renderer.completed_fence(native, ring),
             MAX_WATCHES,
         )?;
@@ -351,6 +338,7 @@ impl HostService {
             Context {
                 syncs: BTreeMap::new(),
                 pending: Vec::new(),
+                spare_points: Vec::new(),
                 next_fence: 1,
                 lost: false,
             },
@@ -361,7 +349,7 @@ impl HostService {
     // observe their real retired fences without making the context usable again.
     fn retained_context(&self, handle: u64) -> Result<&Context, String> {
         native(handle, self.generation)?;
-        self.contexts.get(&handle).ok_or("Unknown Venus context".into())
+        self.contexts.get(&handle).ok_or_else(|| "Unknown Venus context".into())
     }
     fn context(&self, handle: u64) -> Result<&Context, String> {
         let context = self.retained_context(handle)?;
@@ -600,8 +588,7 @@ impl HostService {
         // The proxy attach uses an asynchronous socket while the guest writes
         // Vulkan commands directly into a shared ring. A CPU-timeline fence on
         // that socket proves attachment before the guest may submit its import.
-        let fence = self.context(context)?.next_fence;
-        self.submit(context, CPU_TIMELINE, &[], &[])?;
+        let fence = self.issue_fence(context, CPU_TIMELINE)?;
         let id = native(context, self.generation)?;
         let deadline = Instant::now() + IMPORT_ATTACH_TIMEOUT;
 
@@ -718,6 +705,21 @@ impl HostService {
         self.publisher_lock().release(sync);
         Ok(())
     }
+    // Only image attachment and explicit guest signals need a completion ID.
+    fn issue_fence(&mut self, context: u64, ring: u32) -> Result<u64, String> {
+        let id = native(context, self.generation)?;
+        let owner = self.contexts.get_mut(&context).ok_or("Unknown Venus context")?;
+        let fence = owner.next_fence;
+        let next = fence.checked_add(1).ok_or("Venus fence IDs exhausted")?;
+        let status = unsafe { qlv_venus_fence(id, ring, fence) };
+        if status != 0 {
+            owner.lost = true;
+            return Err(format!("Venus renderer fence submission failed: {status}"));
+        }
+        owner.next_fence = next;
+        Ok(fence)
+    }
+
     pub fn submit(
         &mut self,
         context: u64,
@@ -725,45 +727,42 @@ impl HostService {
         commands: &[u8],
         points: &[SyncPoint],
     ) -> Result<(), String> {
-        // Mapped completion counters can satisfy guest waits without read_sync.
-        // Reap backend-completed work before enforcing the in-flight quota.
-        // A failed command stream still needs a real queue fence for cleanup.
-        // Only sync-only submissions survive logical context loss; they cannot
-        // decode commands or reopen admission. Stale/closed contexts still fail.
-        let owner = if commands.is_empty() {
-            self.poll_retired(context)?;
-            self.retained_context(context)?
-        } else {
-            self.poll(context)?;
-            self.context(context)?
-        };
-
         if ring >= MAX_TIMELINES
             || !commands.len().is_multiple_of(COMMAND_WORD_BYTES)
             || commands.len() > MAX_PAYLOAD_BYTES
             || points.len() > MAX_SUBMIT_SYNCS
-            || owner.pending.len() >= MAX_PENDING_FENCES
-            || owner.next_fence == u64::MAX
         {
-            return Err("Venus submission framing or quota is invalid".into());
+            return Err("Invalid Venus submission framing".into());
         }
-        for point in points {
-            let previous = owner
-                .syncs
-                .get(&point.sync)
-                .ok_or("Unknown submitted Venus sync")?;
-
-            if point.value < previous.load(Ordering::Acquire) {
-                return Err("Submitted Venus sync moves backwards".into());
+        // A lost decoder still accepts terminal signals for earlier GPU work.
+        if commands.is_empty() {
+            self.retained_context(context)?;
+        } else {
+            self.context(context)?;
+        }
+        let mut signals = Vec::new();
+        if !points.is_empty() {
+            self.poll_retired(context)?;
+            let owner = self.contexts.get_mut(&context).unwrap();
+            if owner.pending.len() >= MAX_PENDING_FENCES || owner.next_fence == u64::MAX {
+                return Err("Venus submission quota exceeded".into());
+            }
+            signals = std::mem::take(&mut owner.spare_points);
+            signals.reserve(points.len());
+            for point in points {
+                let counter = owner.syncs.get(&point.sync).ok_or("Unknown submitted Venus sync")?;
+                if point.value < counter.load(Ordering::Acquire) {
+                    return Err("Submitted Venus sync moves backwards".into());
+                }
+                signals.push(PendingPoint { value: point.value, counter: counter.clone() });
             }
         }
-        // A sync-only submission is valid: enqueue a real renderer fence after
-        // prior work, without passing an empty stream to the command decoder.
         if !commands.is_empty() {
-            let mut words: Vec<u32> = commands
-                .chunks_exact(COMMAND_WORD_BYTES)
-                .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
-                .collect();
+            let words = &mut self.command_words;
+            words.clear();
+            words.extend(commands.chunks_exact(COMMAND_WORD_BYTES).map(|word| {
+                u32::from_le_bytes(word.try_into().unwrap())
+            }));
             let status = unsafe {
                 qlv_venus_submit(
                     native(context, self.generation)?,
@@ -771,43 +770,30 @@ impl HostService {
                     words.len() as u32,
                 )
             };
-
             if status != 0 {
                 self.contexts.get_mut(&context).unwrap().lost = true;
                 return Err(format!("Venus command submission failed: {status}"));
             }
         }
-        let fence = self.contexts.get(&context).unwrap().next_fence;
-        let status = unsafe { qlv_venus_fence(native(context, self.generation)?, ring, fence) };
-
-        if status != 0 {
-            self.contexts.get_mut(&context).unwrap().lost = true;
-            return Err(format!("Venus renderer fence submission failed: {status}"));
+        // The command stream is ordered by the renderer. With no signal
+        // there is no completion to publish, watch or retain.
+        if points.is_empty() {
+            return Ok(());
         }
-        let bound: Vec<(u64, u64)> = points.iter().map(|point| (point.sync, point.value)).collect();
-        let bound = self.publisher_lock().bind(context, ring, fence, &bound);
+        let fence = self.issue_fence(context, ring)?;
+        let bound = self.publisher_lock().bind(context, ring, fence, points);
         if let Err(error) = bound {
             self.contexts.get_mut(&context).unwrap().lost = true;
             return Err(error);
         }
-        let owner = self.contexts.get_mut(&context).unwrap();
-        owner.next_fence += 1;
-        owner.pending.push(PendingFence {
-            ring,
-            fence,
-            points: points
-                .iter()
-                .map(|point| PendingPoint {
-                    value: point.value,
-                    counter: owner.syncs.get(&point.sync).unwrap().clone(),
-                })
-                .collect(),
-        });
-        // Watches waiting for this signal can now bind to its fence.
-        let pending = fence_points(&self.contexts[&context].pending);
-        self.events_lock().bind_context(context, &pending);
-        drop(pending);
-        self.renderer.observer().notify();
+        let submitted = PendingFence { ring, fence, points: signals };
+        self.events_lock().bind_context(context, &submitted);
+        self.contexts.get_mut(&context).unwrap().pending.push(submitted);
+        // Normally the completion callback wakes the notifier. Repeat that
+        // wake only if completion raced ahead of the bindings above.
+        if self.renderer.completed_fence(context as u32, ring) >= fence {
+            self.renderer.observer().notify();
+        }
         Ok(())
     }
     /// Advance guest syncs whose renderer fence the backend sync thread has
@@ -820,14 +806,10 @@ impl HostService {
         let id = native(context, self.generation)?;
         self.retained_context(context)?;
         let owner = self.contexts.get_mut(&context).unwrap();
-        let renderer = &self.renderer;
-        let retired = retire_completed_fences(&mut owner.pending, |ring| {
-            renderer.completed_fence(id, ring)
-        });
-        if !retired.is_empty() {
-            let mut publisher = self.publisher_lock();
-            for (ring, fence) in retired {
-                publisher.retired(context, ring, fence);
+        if !owner.pending.is_empty() {
+            let completed = self.renderer.completed_rings(id);
+            if retire_completed_fences(&mut owner.pending, &completed, &mut owner.spare_points) {
+                self.publisher_lock().retired(context, &completed);
             }
         }
         Ok(())
@@ -840,7 +822,7 @@ impl HostService {
             .syncs
             .get(&sync)
             .map(|counter| counter.load(Ordering::Acquire))
-            .ok_or("Unknown Venus sync".into())
+            .ok_or_else(|| "Unknown Venus sync".into())
     }
     /// Report whether the points are satisfied right now. The guest polls with
     /// zero-timeout checks so the serialized mailbox stays free between them.
@@ -918,8 +900,10 @@ mod tests {
                 }],
             })
             .collect();
-        let retired = retire_completed_fences(&mut pending, |_| MAX_PENDING_FENCES as u64);
-        assert_eq!(retired.len(), MAX_PENDING_FENCES);
+        let mut spare = Vec::new();
+        let done = [MAX_PENDING_FENCES as u64; MAX_TIMELINES as usize];
+        assert!(retire_completed_fences(&mut pending, &done, &mut spare));
+        assert!(spare.capacity() >= 1 && spare.is_empty());
         assert!(pending.is_empty());
         assert_eq!(counter.load(Ordering::Acquire), MAX_PENDING_FENCES as u64);
     }
@@ -950,14 +934,11 @@ mod tests {
                 }],
             },
         ];
-        let retired = retire_completed_fences(&mut pending, |ring| {
-            if ring == COMPLETE_RING {
-                FENCE
-            } else {
-                FENCE - 1
-            }
-        });
-        assert_eq!(retired, vec![(COMPLETE_RING, FENCE)]);
+        let mut done = [FENCE - 1; MAX_TIMELINES as usize];
+        done[COMPLETE_RING as usize] = FENCE;
+        let mut spare = Vec::new();
+        assert!(retire_completed_fences(&mut pending, &done, &mut spare));
+        assert!(!retire_completed_fences(&mut pending, &done, &mut spare));
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].ring, WAITING_RING);
         assert_eq!(completed_counter.load(Ordering::Acquire), LATER_VALUE);

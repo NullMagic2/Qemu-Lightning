@@ -460,6 +460,11 @@ mod imp {
         }
     }
 
+    // D3DKMTEscape consumes these bytes before returning. Keep small packets
+    // on this call's stack, including a full 64-point signal batch.
+    const LOCAL_BYTES: usize = HEADER_BYTES + MAX_SUBMIT_SYNCS * mem::size_of::<SyncPoint>();
+    type LocalPacket = mem::MaybeUninit<[u64; LOCAL_BYTES / 8]>;
+
     unsafe extern "C" fn escape(
         cookie: *mut c_void,
         header: *mut Header,
@@ -475,23 +480,23 @@ mod imp {
             return -1;
         }
         let packet_bytes = mem::size_of::<Header>() + storage_bytes;
-        let packet = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, packet_bytes).cast::<u8>();
+        let mut local = LocalPacket::uninit();
+        let packet = if packet_bytes <= LOCAL_BYTES {
+            local.as_mut_ptr().cast::<u8>()
+        } else {
+            HeapAlloc(GetProcessHeap(), 0, packet_bytes).cast::<u8>()
+        };
         if packet.is_null() {
             hdr.status = wire::STATUS_NO_MEMORY;
             return 0;
         }
-        ptr::copy_nonoverlapping(
-            (hdr as *const Header).cast::<u8>(),
-            packet,
-            mem::size_of::<Header>(),
-        );
+        packet.cast::<Header>().write(*hdr);
+        let payload = packet.add(HEADER_BYTES);
         if payload_bytes != 0 {
-            ptr::copy_nonoverlapping(
-                input.cast::<u8>(),
-                packet.add(mem::size_of::<Header>()),
-                payload_bytes,
-            );
+            ptr::copy_nonoverlapping(input.cast::<u8>(), payload, payload_bytes);
         }
+        // Only the output-only tail has not already been initialized.
+        ptr::write_bytes(payload.add(payload_bytes), 0, storage_bytes - payload_bytes);
         let request = D3dkmtEscape {
             h_adapter: session.adapter,
             h_device: session.device,
@@ -503,12 +508,7 @@ mod imp {
         };
         let mut status = D3DKMTEscape(&request);
         if status >= 0 {
-            let mut response = Header::request(0, 0);
-            ptr::copy_nonoverlapping(
-                packet,
-                (&mut response as *mut Header).cast::<u8>(),
-                mem::size_of::<Header>(),
-            );
+            let response = packet.cast::<Header>().read();
             if (response.payload_bytes as usize) > output_bytes {
                 status = -1;
             } else {
@@ -522,7 +522,9 @@ mod imp {
                 }
             }
         }
-        let _ = HeapFree(GetProcessHeap(), 0, packet.cast());
+        if packet_bytes > LOCAL_BYTES {
+            let _ = HeapFree(GetProcessHeap(), 0, packet.cast());
+        }
         if status < 0 {
             status
         } else {
@@ -702,20 +704,28 @@ mod imp {
         }
         let prefix = (count as usize) * mem::size_of::<SyncPoint>();
         let size = mem::size_of::<QlvNativeJobPacket>() + prefix + (bytes as usize);
-        let raw = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size).cast::<u8>();
+        let mut local = LocalPacket::uninit();
+        let raw = if size <= LOCAL_BYTES {
+            local.as_mut_ptr().cast::<u8>()
+        } else {
+            HeapAlloc(GetProcessHeap(), 0, size).cast::<u8>()
+        };
         if raw.is_null() {
             return VK_ERROR_OUT_OF_HOST_MEMORY;
         }
         let packet = raw.cast::<QlvNativeJobPacket>();
-        (*packet).magic = QLV_NATIVE_JOB_MAGIC;
-        (*packet).version = QLV_NATIVE_JOB_VERSION;
-        (*packet).operation = QLV_NATIVE_JOB_STAGE;
-        (*packet).bytes = mem::size_of::<QlvNativeJobPacket>() as u32;
-        (*packet).session = sess.connection.context;
-        (*packet).queue_key = key;
-        (*packet).ring_index = ring;
-        (*packet).command_bytes = bytes;
-        (*packet).sync_count = count;
+        packet.write(QlvNativeJobPacket {
+            magic: QLV_NATIVE_JOB_MAGIC,
+            version: QLV_NATIVE_JOB_VERSION,
+            operation: QLV_NATIVE_JOB_STAGE,
+            bytes: mem::size_of::<QlvNativeJobPacket>() as u32,
+            session: sess.connection.context,
+            queue_key: key,
+            ring_index: ring,
+            command_bytes: bytes,
+            sync_count: count,
+            ..Default::default()
+        });
         let payload = raw.add(mem::size_of::<QlvNativeJobPacket>());
         if prefix != 0 {
             ptr::copy_nonoverlapping(syncs.cast::<u8>(), payload, prefix);
@@ -729,7 +739,9 @@ mod imp {
                 *job = (*packet).job;
             }
         }
-        let _ = HeapFree(GetProcessHeap(), 0, raw.cast());
+        if size > LOCAL_BYTES {
+            let _ = HeapFree(GetProcessHeap(), 0, raw.cast());
+        }
         status
     }
 

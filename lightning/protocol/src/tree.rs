@@ -1,7 +1,7 @@
 //! Module: lightning.protocol.tree
 //! Purpose: Bounded local directory-tree collection, streaming, extraction, and batch pruning.
 //! Created: 2026-12-24
-//! Architecture: Rejects symlinks, reparse points, offline placeholders, reserved Windows names,
+//! Architecture: Rejects symlinks, redirects, offline placeholders, reserved Windows names,
 //! duplicate roots/paths, and oversized trees on both host and Windows guest.
 use crate::wire::{self, clipboard_part, fail, filename, u64_read, u64_write};
 use std::{
@@ -100,20 +100,59 @@ pub struct LocalTreeEntry {
     pub size: u64,
 }
 
+// OneDrive-backed desktops can have a Cloud Files tag even on fully local
+// files. Inspect the tag on the open handle without following redirects.
+#[cfg(windows)]
+fn check_local_handle(file: &File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct TagInfo { attributes: u32, tag: u32 }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandleEx(handle: *mut std::ffi::c_void, class: i32, info: *mut TagInfo, size: u32) -> i32;
+    }
+    let mut info = TagInfo { attributes: 0, tag: 0 };
+    // FileAttributeTagInfo = 9. The buffer lives through this synchronous call.
+    if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), 9, &mut info, std::mem::size_of::<TagInfo>() as u32) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    const OFFLINE_OR_RECALL: u32 = 0x1000 | 0x40000 | 0x400000;
+    if info.attributes & OFFLINE_OR_RECALL != 0
+        || (info.attributes & 0x400 != 0 && info.tag & !0xf000 != 0x9000001a)
+    {
+        return Err(fail("Unsupported reparse or offline entry"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn local_metadata(path: &Path) -> io::Result<Metadata> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let meta = fs::symlink_metadata(path)?;
+    let attrs = meta.file_attributes();
+    if attrs & (0x1000 | 0x40000 | 0x400000) != 0 {
+        return Err(fail("Offline or recall-only entry"));
+    }
+    if attrs & 0x400 != 0 {
+        let file = OpenOptions::new().access_mode(0x80)
+            .custom_flags(0x02200000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+            .open(path)?;
+        check_local_handle(&file)?;
+        return file.metadata();
+    }
+    Ok(meta)
+}
+
 pub fn is_safe_local_entry(path: &Path, _check_ancestors: bool) -> io::Result<Metadata> {
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        const UNAVAILABLE: u32 = 0x400 | 0x1000 | 0x40000 | 0x400000;
         if _check_ancestors {
-            for ancestor in path.ancestors().filter(|p| p.has_root()) {
-                if fs::symlink_metadata(ancestor)?.file_attributes() & UNAVAILABLE != 0 {
-                    return Err(fail("Unsupported reparse or offline ancestor"));
-                }
+            for ancestor in path.ancestors().skip(1).filter(|p| p.has_root()) {
+                local_metadata(ancestor)?;
             }
         }
-        let meta = fs::symlink_metadata(path)?;
-        if meta.file_attributes() & UNAVAILABLE != 0 || (!meta.is_file() && !meta.is_dir()) {
+        let meta = local_metadata(path)?;
+        if !meta.is_file() && !meta.is_dir() {
             return Err(fail("Unsupported local entry"));
         }
         Ok(meta)
@@ -132,14 +171,15 @@ pub fn is_safe_local_entry(path: &Path, _check_ancestors: bool) -> io::Result<Me
 pub fn open_safe_local_file(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        const UNAVAILABLE: u32 = 0x400 | 0x1000 | 0x40000 | 0x400000;
+        use std::os::windows::fs::OpenOptionsExt;
+        is_safe_local_entry(path, true)?;
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(0x00200000)
             .open(path)?;
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.file_attributes() & UNAVAILABLE != 0 {
+        check_local_handle(&file)?;
+        if !meta.is_file() {
             return Err(fail("Unsupported local file"));
         }
         Ok(file)

@@ -146,7 +146,8 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
     if (!ql_dx12_native_device_version_in(create.Interface, create.Version, available, available_count)) {
         return E_NOINTERFACE;
     }
-    if ((create.Flags & ~D3D12DDI_CREATE_DEVICE_FLAG_DISABLE_IMPLICIT_MGPU) != 0 ||
+    if ((create.Flags & ~(D3D12DDI_CREATE_DEVICE_FLAG_DISABLE_IMPLICIT_MGPU |
+            D3D12DDI_CREATE_DEVICE_FLAG_DEBUGGABLE)) != 0 ||
         create.hRTDevice.handle == NULL || create.hDrvDevice.pDrvPrivate == NULL ||
         create.pKTCallbacks == NULL || create.p12UMCallbacks == NULL ||
         !ql_dx12_native_storage_disjoint(create.hDrvDevice.pDrvPrivate, QLDX12_NATIVE_STORAGE_BYTES, args, sizeof(*args)) ||
@@ -173,6 +174,8 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
     }
 
     if (profile >= QLDX12_R0_WDDM_VERSION) {
+        extern PFND3D12DDI_CREATECONTEXT_CB ql_dx12_wddm_legacy_create_context_cb;
+        ql_dx12_wddm_legacy_create_context_cb = create.p12UMCallbacks->pfnCreateContextCb;
         wddm_queue_callbacks.create_context = (uintptr_t)create.p12UMCallbacks->pfnCreateContextVirtualCb;
         wddm_queue_callbacks.destroy_context = (uintptr_t)create.p12UMCallbacks->pfnDestroyContextCb;
         wddm_queue_callbacks.create_paging_queue = (uintptr_t)create.p12UMCallbacks->pfnCreatePagingQueueCb;
@@ -223,7 +226,13 @@ HRESULT APIENTRY ql_dx12_native_ddi_create_device(D3D12DDI_HADAPTER adapter,
         if (profile >= QLDX12_NATIVE_R0_MAPPED_RESOURCE_PROFILE) {
             if (!wddm_resources.deallocate2) return E_INVALIDARG;
             wddm_resources.make_resident = (uintptr_t)create.p12UMCallbacks->pfnMakeResidentCb;
+            if (!wddm_resources.make_resident) {
+                wddm_resources.make_resident = (uintptr_t)create.pKTCallbacks->pfnMakeResidentCb;
+            }
             wddm_resources.evict = (uintptr_t)create.p12UMCallbacks->pfnEvictCb;
+            if (!wddm_resources.evict) {
+                wddm_resources.evict = (uintptr_t)create.pKTCallbacks->pfnEvictCb;
+            }
             wddm_resources.offer = (uintptr_t)create.p12UMCallbacks->pfnOfferAllocationsCb;
             wddm_resources.reclaim = (uintptr_t)create.p12UMCallbacks->pfnReclaimAllocations2Cb;
             wddm_resources.create_paging = (uintptr_t)create.pKTCallbacks->pfnCreatePagingQueueCb;
@@ -335,12 +344,12 @@ static SIZE_T APIENTRY allocator_size(D3D12DDI_HDEVICE device,
     const D3D12DDIARG_CREATECOMMANDALLOCATOR *args)
 {
     uint64_t cookie;
+    SIZE_T sz = 0;
 
-    if (args == NULL || FAILED(ql_dx12_native_cookie_for(device.pDrvPrivate, QLDX12_NATIVE_KIND_DEVICE, &cookie))) {
-        return 0;
+    if (args != NULL && SUCCEEDED(ql_dx12_native_cookie_for(device.pDrvPrivate, QLDX12_NATIVE_KIND_DEVICE, &cookie))) {
+        sz = ql_dx12_native_allocator_size((uintptr_t)device.pDrvPrivate, cookie, args->Type, args->QueueFlags);
     }
-
-    return ql_dx12_native_allocator_size((uintptr_t)device.pDrvPrivate, cookie, args->Type, args->QueueFlags);
+    return sz;
 }
 
 static HRESULT APIENTRY create_allocator(D3D12DDI_HDEVICE device,
@@ -373,7 +382,6 @@ static HRESULT APIENTRY create_allocator(D3D12DDI_HDEVICE device,
     if (SUCCEEDED(status)) {
         ql_dx12_native_write_cookie(create.hDrvCommandAllocator.pDrvPrivate, cookie);
     }
-
     return status;
 }
 

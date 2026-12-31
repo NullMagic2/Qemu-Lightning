@@ -9,6 +9,7 @@
 //! holds it), and the service thread flushes before each reply. Therefore a
 //! reply is always preceded on the stream by frames carrying values at least
 //! as new as the state that reply depends on, including a WRITE_SYNC reset.
+use crate::transport_contract::{SyncPoint, MAX_SUBMIT_SYNCS, MAX_TIMELINES};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -43,7 +44,9 @@ pub struct Publication {
 }
 
 pub struct Publisher {
+    // Keep slot numbers stable but avoid scanning an unused timeline page.
     slots: Vec<Option<Slot>>,
+    max_slots: usize,
     /// Bounds bindings per slot like the service's pending-fence quota.
     max_bindings: usize,
 }
@@ -51,7 +54,8 @@ pub struct Publisher {
 impl Publisher {
     pub fn new(slots: usize, max_bindings: usize) -> Self {
         Self {
-            slots: (0..slots).map(|_| None).collect(),
+            slots: Vec::new(),
+            max_slots: slots,
             max_bindings,
         }
     }
@@ -68,7 +72,13 @@ impl Publisher {
         if self.slot_of(sync).is_some() {
             return None;
         }
-        let index = self.slots.iter().position(Option::is_none)?;
+        let index = self.slots.iter().position(Option::is_none).unwrap_or(self.slots.len());
+        if index == self.slots.len() {
+            if index == self.max_slots {
+                return None;
+            }
+            self.slots.push(None);
+        }
         self.slots[index] = Some(Slot {
             context,
             native_context,
@@ -91,6 +101,7 @@ impl Publisher {
     pub fn release(&mut self, sync: u64) {
         if let Some(index) = self.slot_of(sync) {
             self.slots[index] = None;
+            self.trim_unused_tail();
         }
     }
 
@@ -99,6 +110,13 @@ impl Publisher {
             if slot.as_ref().is_some_and(|slot| slot.context == context) {
                 *slot = None;
             }
+        }
+        self.trim_unused_tail();
+    }
+
+    fn trim_unused_tail(&mut self) {
+        while let Some(None) = self.slots.last() {
+            self.slots.pop();
         }
     }
 
@@ -109,40 +127,42 @@ impl Publisher {
         context: u64,
         ring: u32,
         fence: u64,
-        points: &[(u64, u64)],
+        points: &[SyncPoint],
     ) -> Result<(), String> {
-        let mut targets = Vec::new();
-
-        for (sync, value) in points {
-            if let Some(index) = self.slot_of(*sync) {
-                let slot = self.slots[index].as_ref().unwrap();
-
-                if slot.context != context {
-                    return Err("Published sync belongs to another context".into());
-                }
-                if slot.bindings.len() >= self.max_bindings {
-                    return Err("Published sync binding quota exceeded".into());
-                }
-                targets.push((index, *value));
+        if points.len() > MAX_SUBMIT_SYNCS || ring >= MAX_TIMELINES {
+            return Err("Invalid timeline binding".into());
+        }
+        // Validate the whole batch before publishing any of it. Repeated
+        // signals on one fence only need the highest value for each slot.
+        let mut targets = [(0usize, 0u64); MAX_SUBMIT_SYNCS];
+        let mut count = 0;
+        for point in points {
+            let Some(index) = self.slot_of(point.sync) else { continue };
+            let slot = self.slots[index].as_ref().unwrap();
+            if slot.context != context {
+                return Err("Published sync belongs to another context".into());
+            }
+            if slot.bindings.len() >= self.max_bindings {
+                return Err("Published sync binding quota exceeded".into());
+            }
+            if let Some((_, value)) = targets[..count].iter_mut().find(|(i, _)| *i == index) {
+                *value = (*value).max(point.value);
+            } else {
+                targets[count] = (index, point.value);
+                count += 1;
             }
         }
-        for (index, value) in targets {
-            self.slots[index]
-                .as_mut()
-                .unwrap()
-                .bindings
-                .push(Binding { ring, fence, value });
+        for &(index, value) in &targets[..count] {
+            self.slots[index].as_mut().unwrap().bindings.push(Binding { ring, fence, value });
         }
         Ok(())
     }
 
-    /// The service retired (ring, fence) itself and advanced the counters;
-    /// drop the matching bindings so they cannot re-apply after a later reset.
-    pub fn retired(&mut self, context: u64, ring: u32, fence: u64) {
+    /// Drop every binding covered by the service's snapshot before a reset.
+    pub fn retired(&mut self, context: u64, completed: &[u64; MAX_TIMELINES as usize]) {
         for slot in self.slots.iter_mut().flatten() {
             if slot.context == context {
-                slot.bindings
-                    .retain(|binding| binding.ring != ring || binding.fence != fence);
+                slot.bindings.retain(|b| b.fence > completed[b.ring as usize]);
             }
         }
     }
@@ -152,8 +172,15 @@ impl Publisher {
         for slot in self.slots.iter_mut().flatten() {
             let (native, counter) = (slot.native_context, &slot.counter);
 
+            // A run of bindings on one ring needs only one observer lookup.
+            let mut ring = MAX_TIMELINES;
+            let mut through = 0;
             slot.bindings.retain(|binding| {
-                if completed(native, binding.ring) < binding.fence {
+                if binding.ring != ring {
+                    ring = binding.ring;
+                    through = completed(native, ring);
+                }
+                if through < binding.fence {
                     return true;
                 }
                 counter.fetch_max(binding.value, Ordering::Release);
@@ -233,7 +260,7 @@ mod tests {
         let mut done = BTreeMap::new();
         publisher.allocate(7, 3, 10, a.clone()).unwrap();
         flushed(&mut publisher);
-        publisher.bind(7, 1, 20, &[(10, 4), (99, 1)]).unwrap();
+        publisher.bind(7, 1, 20, &[SyncPoint { sync: 10, value: 4 }, SyncPoint { sync: 99, value: 1 }]).unwrap();
         let completed = |done: &BTreeMap<(u32, u32), u64>| {
             let done = done.clone();
             move |native: u32, ring: u32| done.get(&(native, ring)).copied().unwrap_or(0)
@@ -258,10 +285,12 @@ mod tests {
         let mut publisher = Publisher::new(1, 4);
         let a = counter(0);
         publisher.allocate(7, 3, 10, a.clone()).unwrap();
-        publisher.bind(7, 2, 5, &[(10, 9)]).unwrap();
+        publisher.bind(7, 2, 5, &[SyncPoint { sync: 10, value: 9 }]).unwrap();
         // The service saw the fence first and advanced the counter itself.
         a.fetch_max(9, Ordering::Release);
-        publisher.retired(7, 2, 5);
+        let mut done = [0; MAX_TIMELINES as usize];
+        done[2] = 5;
+        publisher.retired(7, &done);
         a.store(0, Ordering::Release);
         publisher.advance(&|_, _| u64::MAX);
         assert_eq!(a.load(Ordering::Acquire), 0, "no binding survived service retirement");
@@ -272,11 +301,45 @@ mod tests {
         let mut publisher = Publisher::new(2, 1);
         let a = counter(0);
         publisher.allocate(7, 3, 10, a.clone()).unwrap();
-        assert!(publisher.bind(8, 1, 1, &[(10, 1)]).is_err(), "other contexts cannot bind");
-        publisher.bind(7, 1, 1, &[(10, 1)]).unwrap();
-        assert!(publisher.bind(7, 1, 2, &[(10, 2)]).is_err(), "per-slot quota");
+        assert!(publisher.bind(8, 1, 1, &[SyncPoint { sync: 10, value: 1 }]).is_err(), "other contexts cannot bind");
+        publisher.bind(7, 1, 1, &[SyncPoint { sync: 10, value: 1 }]).unwrap();
+        assert!(publisher.bind(7, 1, 2, &[SyncPoint { sync: 10, value: 2 }]).is_err(), "per-slot quota");
         let failed: Result<(), &str> = publisher.flush(|_| Err("closed"));
         assert!(failed.is_err());
         assert_eq!(flushed(&mut publisher).len(), 1, "a failed emit is retried");
+    }
+
+    #[test]
+    fn sparse_page_keeps_live_slot_numbers_and_reuses_holes() {
+        let mut page = Publisher::new(256, 4);
+        assert!(page.slots.is_empty());
+        assert_eq!(page.allocate(7, 1, 10, counter(1)), Some(0));
+        assert_eq!(page.allocate(8, 2, 11, counter(2)), Some(1));
+        page.release(10);
+        assert_eq!(flushed(&mut page)[0].slot, 1);
+        assert_eq!(page.allocate(7, 1, 12, counter(3)), Some(0));
+        page.drop_context(8);
+        assert_eq!(page.slots.len(), 1);
+        page.drop_context(7);
+        assert!(page.slots.is_empty());
+        assert_eq!(Publisher::new(0, 4).allocate(7, 1, 13, counter(4)), None);
+    }
+
+    #[test]
+    fn one_fence_publishes_the_highest_value_once_and_rejects_partial_batches() {
+        let mut page = Publisher::new(2, 1);
+        let a = counter(0);
+        page.allocate(7, 3, 10, a.clone()).unwrap();
+        page.allocate(8, 4, 11, counter(0)).unwrap();
+        let high = SyncPoint { sync: 10, value: 9 };
+        let low = SyncPoint { sync: 10, value: 5 };
+        let foreign = SyncPoint { sync: 11, value: 1 };
+        assert!(page.bind(7, 1, 8, &[high, foreign]).is_err());
+        page.bind(7, 1, 9, &[low, high, low]).unwrap();
+        assert_eq!(page.slots[0].as_ref().unwrap().bindings.len(), 1);
+        page.advance(&|_, _| 8);
+        assert_eq!(a.load(Ordering::Acquire), 0);
+        page.advance(&|_, _| 9);
+        assert_eq!(a.load(Ordering::Acquire), 9);
     }
 }

@@ -311,14 +311,16 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
     zink_batch_reference_resource_rw(ctx, src, false);
     zink_batch_reference_resource_rw(ctx, dst, true);
     if (unlikely(zink_debug & ZINK_DEBUG_SYNC)) {
-@@ -5377,6 +5445,10 @@
+@@ -5377,6 +5445,12 @@
     if (res->base.b.target == PIPE_BUFFER) {
        /* force counter buffer reset */
        res->so_valid = false;
 +
 +      /* A discard replaces storage without changing the resource pointer. */
-+      if (ctx->index_buffer == &res->base.b)
++      if (ctx->index_buffer == &res->base.b) {
 +         ctx->index_buffer = NULL;
++         ctx->lightning_index_vk_buffer = VK_NULL_HANDLE;
++      }
        return rebind_buffer(ctx, res, 0, 0) == res->bind_count[0] + res->bind_count[1];
     }
     rebind_image(ctx, res);
@@ -518,7 +520,7 @@ diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zi
     VkSampleMask sample_mask;
     uint32_t blend_id;
     VkPipeline pipeline;
-@@ -1988,6 +1992,10 @@
+@@ -1988,6 +1992,11 @@
     bool rasterizer_discard_changed : 1;
     bool rp_tc_info_updated : 1;
     bool last_work_was_compute : 1;
@@ -526,6 +528,7 @@ diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zi
 +   /* Lightning: immediate D3D indexed-indirect binding offset. The target
 +    * scopes this to one draw and invalidates the index binding cache. */
 +   unsigned lightning_index_buffer_offset;
++   VkBuffer lightning_index_vk_buffer;
  };
  
  static inline struct zink_context *
@@ -560,9 +563,13 @@ diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/z
     unsigned index_size = dinfo->index_size;
     struct pipe_resource *index_buffer = NULL;
     if (index_size > 0) {
-@@ -591,6 +595,11 @@
-       } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource || ctx->index_size != dinfo->index_size) {
+@@ -591,10 +595,19 @@
+-      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource || ctx->index_size != dinfo->index_size) {
++      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource ||
++                 ctx->lightning_index_vk_buffer != zink_resource(dinfo->index.resource)->obj->buffer ||
++                 ctx->index_size != dinfo->index_size) {
           ctx->index_buffer = index_buffer = dinfo->index.resource;
++         ctx->lightning_index_vk_buffer = zink_resource(index_buffer)->obj->buffer;
           ctx->index_size = dinfo->index_size;
 +         /* Usage tracking alone does not own the current Vulkan buffer. An
 +          * application may discard or release its index buffer before this
@@ -572,6 +579,11 @@ diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/z
           zink_batch_resource_usage_set(ctx->bs, zink_resource(index_buffer), false, true);
        }
        assert(index_size <= 4 && index_size != 3);
+       assert(index_size != 1 || screen->info.have_EXT_index_type_uint8);
+    } else {
+       ctx->index_buffer = NULL;
++      ctx->lightning_index_vk_buffer = VK_NULL_HANDLE;
+    }
 
 diff --git a/src/gallium/drivers/zink/zink_screen.h b/src/gallium/drivers/zink/zink_screen.h
 --- a/src/gallium/drivers/zink/zink_screen.h

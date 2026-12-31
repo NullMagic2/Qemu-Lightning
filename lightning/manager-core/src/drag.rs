@@ -7,59 +7,79 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex, Weak,
+        Arc, Mutex, Weak,
     },
-    time::{Duration, Instant},
+    task::{Context, Poll, Waker},
+    time::Instant,
 };
 
 #[derive(Default)]
 pub struct State {
     pub console: Mutex<Option<PathBuf>>,
     pub armed: AtomicBool,
+    pub local_gesture: AtomicBool,
     pub incoming: Mutex<Vec<Drop>>,
-    pub outgoing: Mutex<Option<(Instant, Vec<PathBuf>)>>,
-    pub outgoing_ready: Condvar,
+    pub(crate) outgoing: Mutex<Outgoing>,
+}
+
+#[derive(Default)]
+pub(crate) struct Outgoing {
+    pub offer: Option<(Instant, Vec<PathBuf>)>,
+    waiter: Option<Waker>,
 }
 
 impl State {
     /// Update armed state and wake any UI waiter immediately on disarm.
     pub fn set_armed(&self, armed: bool) {
-        let _guard = self.outgoing.lock();
+        self.set_gesture(armed, false);
+    }
+
+    pub fn set_gesture(&self, armed: bool, local: bool) {
+        let Ok(mut slot) = self.outgoing.lock() else {
+            return;
+        };
+        if !local && self.local_gesture.load(Ordering::Acquire) {
+            return;
+        }
+        self.local_gesture.store(armed && local, Ordering::Release);
         self.armed.store(armed, Ordering::Release);
         if !armed {
-            self.outgoing_ready.notify_all();
+            slot.offer.take();
+            slot.wake();
         }
     }
 
     /// Publish exported guest files and wake any waiting display drag task immediately.
     pub fn publish_outgoing(&self, paths: Vec<PathBuf>) -> Result<(), &'static str> {
         let mut slot = self.outgoing.lock().map_err(|_| "Drag state unavailable")?;
-        *slot = Some((Instant::now(), paths));
-        self.outgoing_ready.notify_all();
+        if !self.armed.load(Ordering::Acquire) {
+            return Err("Drag gesture ended");
+        }
+        slot.offer = Some((Instant::now(), paths));
+        slot.wake();
         Ok(())
     }
 
-    /// Block off the UI thread until exported files arrive, the gesture disarms, or `keep_waiting`
-    /// returns `false` (checked on each wake or `slice` interval).
-    pub fn wait_outgoing(
-        &self,
-        slice: Duration,
-        keep_waiting: impl Fn() -> bool,
-    ) -> Option<(Instant, Vec<PathBuf>)> {
-        let Ok(mut guard) = self.outgoing.lock() else {
-            return None;
+    /// Wake the UI directly, without blocking a worker thread on every click.
+    pub fn poll_outgoing(&self, cx: &Context<'_>) -> Poll<Option<(Instant, Vec<PathBuf>)>> {
+        let Ok(mut slot) = self.outgoing.lock() else {
+            return Poll::Ready(None);
         };
-        loop {
-            if !self.armed.load(Ordering::Acquire) || !keep_waiting() {
-                return None;
-            }
-            if let Some(offer) = guard.take() {
-                return Some(offer);
-            }
-            let Ok((next, _)) = self.outgoing_ready.wait_timeout(guard, slice) else {
-                return None;
-            };
-            guard = next;
+        if !self.local_gesture.load(Ordering::Acquire) {
+            return Poll::Ready(None);
+        }
+        if let Some(offer) = slot.offer.take() {
+            return Poll::Ready(Some(offer));
+        }
+        slot.waiter = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl Outgoing {
+    fn wake(&mut self) {
+        if let Some(waiter) = self.waiter.take() {
+            waiter.wake();
         }
     }
 }
@@ -74,25 +94,34 @@ pub type Registry = Arc<Mutex<HashMap<uuid::Uuid, Weak<State>>>>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread;
+    use std::{sync::atomic::AtomicUsize, task::Wake};
 
     #[test]
-    fn wait_outgoing_wakes_on_publish_and_disarm() {
-        let state = Arc::new(State::default());
-        state.set_armed(true);
-        let waiter = Arc::clone(&state);
-        let handle = thread::spawn(move || waiter.wait_outgoing(Duration::from_secs(5), || true));
-        thread::sleep(Duration::from_millis(10));
+    fn wake_on_publish_and_disarm() {
+        #[derive(Default)]
+        struct Count(AtomicUsize);
+        impl Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(count.clone());
+        let cx = Context::from_waker(&waker);
+        let state = State::default();
+        state.set_gesture(true, true);
+        assert!(state.poll_outgoing(&cx).is_pending());
         state
-            .publish_outgoing(vec![PathBuf::from("/tmp/guest.txt")])
+            .publish_outgoing(vec![PathBuf::from("guest.txt")])
             .unwrap();
-        let (_, paths) = handle.join().unwrap().expect("expected published offer");
-        assert_eq!(paths, vec![PathBuf::from("/tmp/guest.txt")]);
-
-        let waiter = Arc::clone(&state);
-        let handle = thread::spawn(move || waiter.wait_outgoing(Duration::from_secs(5), || true));
-        thread::sleep(Duration::from_millis(10));
-        state.set_armed(false);
-        assert!(handle.join().unwrap().is_none());
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        let Poll::Ready(Some((_, paths))) = state.poll_outgoing(&cx) else {
+            panic!()
+        };
+        assert_eq!(paths, vec![PathBuf::from("guest.txt")]);
+        assert!(state.poll_outgoing(&cx).is_pending());
+        state.set_gesture(false, true);
+        assert_eq!(count.0.load(Ordering::Relaxed), 2);
+        assert!(matches!(state.poll_outgoing(&cx), Poll::Ready(None)));
     }
 }

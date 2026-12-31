@@ -123,6 +123,39 @@ impl DibSurface {
         })
     }
 
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    pub fn clear(&mut self) {
+        let len = (self.width as usize) * (self.height as usize) * 4;
+        unsafe {
+            std::ptr::write_bytes(self.bits as *mut u8, 0, len);
+        }
+    }
+
+    pub fn draw_icon(&mut self, icon: ffi::Handle) -> bool {
+        const DI_NORMAL: u32 = 0x0003;
+        unsafe {
+            let ok = ffi::DrawIconEx(
+                self.dc.as_raw(),
+                0,
+                0,
+                icon,
+                self.width,
+                self.height,
+                0,
+                ptr::null_mut(),
+                DI_NORMAL,
+            ) != 0;
+            ffi::GdiFlush() != 0 && ok
+        }
+    }
+
     pub fn print_window(&mut self, window: Hwnd, flags: u32) -> bool {
         // SAFETY: the DC owns a selected DIB throughout both calls. Flush
         // batched GDI writes before the encoder reads its memory directly.

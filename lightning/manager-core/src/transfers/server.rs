@@ -133,7 +133,7 @@ pub struct Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
-        self.drag.set_armed(false);
+        self.drag.set_gesture(false, true);
         self.clipboard.set_enabled(false);
         self.qmp.reset();
         // Return the port before another manager can start the same VM.
@@ -144,7 +144,8 @@ impl Drop for Bridge {
 }
 
 impl Bridge {
-    /// Preparing installation media for a stopped VM must not start a server.
+    /// Reuse the VM's saved endpoint even when another manager owns the
+    /// listener. For first-time setup reserve a port without starting a server.
     pub(crate) fn setup_configuration(root: &Path) -> Result<String> {
         fs::create_dir_all(root)?;
         let credentials = match Credentials::load(root)? {
@@ -182,7 +183,7 @@ impl Bridge {
         let seen = Arc::new(AtomicU64::new(0));
         let count = Arc::new(AtomicUsize::new(0));
         let streams = HostStreamStore::default();
-        let applications = Arc::new(Mutex::new(crate::apps::State::open(inbox.root())?));
+        let applications = Arc::new(Mutex::new(crate::apps::State::default()));
         let drag = Arc::new(crate::drag::State::default());
         let clipboard = Arc::new(ClipboardBroker::new(host_clipboard));
         let qmp = Arc::new(QmpPool::default());
@@ -223,6 +224,18 @@ impl Bridge {
 
     pub fn queue(&self, path: &Path) -> Result<()> {
         self.inbox.queue_file(path).map(|_| ())
+    }
+
+    pub fn queue_window_drop(&self, id: u64, paths: &[PathBuf], x: u64, y: u64) -> Result<()> {
+        anyhow::ensure!(x <= wire::COORDINATE_MAX && y <= wire::COORDINATE_MAX
+            && !paths.is_empty() && paths.len() <= wire::MAX_QUEUE_FILES as usize, "Invalid window drop");
+        let (token, _) = self.streams.register(paths)?;
+        let mut apps = self.applications.lock().map_err(|_| anyhow::anyhow!("Sharing state unavailable"))?;
+        let result = apps.queue_drop(crate::apps::wire::WindowDrop {
+            id, x: x as u32, y: y as u32, token: token.clone(),
+        });
+        if result.is_err() { self.streams.remove(&token); }
+        result
     }
 
     pub fn queue_drop(&self, paths: &[PathBuf], x: u64, y: u64) -> Result<()> {
@@ -398,6 +411,12 @@ fn serve(mut stream: TcpStream, ctx: &ServerContext) -> Result<()> {
             wire::CLIPBOARD_SYNC | wire::CLIPBOARD_SYNC_WITH_CLEAR => ctx
                 .clipboard
                 .serve_text_sync(&mut stream, operation[0] == wire::CLIPBOARD_SYNC_WITH_CLEAR)?,
+            op @ (crate::apps::wire::STREAM
+                | crate::apps::wire::WINDOW_STREAM
+                | crate::apps::wire::APP_STREAM
+                | crate::apps::wire::APP_STREAM_V2) => {
+                crate::apps::serve_connection(&mut stream, &ctx.applications, op)?
+            }
             crate::apps::wire::OPERATION => crate::apps::serve(&mut stream, &ctx.applications)?,
             wire::DRAG_POLL => {
                 drag_broker::serve_poll(&mut stream, &ctx.streams, &ctx.drag, ctx.qmp.as_ref())?

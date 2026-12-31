@@ -77,42 +77,13 @@ static HRESULT APIENTRY close_adapter(D3D12DDI_HADAPTER adapter)
     return ql_dx12_adapter_close((uintptr_t)adapter.pDrvPrivate);
 }
 
-/* Thin compile-time WDK version list; all negotiation, sizing, and validation
- * are owned by Rust (ql_dx12_native_supported_versions / native_objects). */
+/* Thin compile-time WDK version list matching the implemented DDI tables in
+ * native_dispatch_abi.c (R0 0003 core/command-list/queue tables). All
+ * negotiation, sizing, and validation are owned by Rust. */
 const UINT64 *ql_dx12_wdk_supported_versions(UINT32 *count)
 {
     static const UINT64 versions[] = {
         D3D12DDI_SUPPORTED_0003,
-#ifdef D3D12DDI_SUPPORTED_0010
-        D3D12DDI_SUPPORTED_0010,
-#endif
-#ifdef D3D12DDI_SUPPORTED_0020
-        D3D12DDI_SUPPORTED_0020,
-#endif
-#ifdef D3D12DDI_SUPPORTED_0030
-        D3D12DDI_SUPPORTED_0030,
-#endif
-#ifdef D3D12DDI_SUPPORTED_0050
-        D3D12DDI_SUPPORTED_0050,
-#endif
-#ifdef D3D12DDI_SUPPORTED_0073
-        D3D12DDI_SUPPORTED_0073,
-#endif
-#ifdef D3D12DDI_SUPPORTED_0080
-        D3D12DDI_SUPPORTED_0080,
-#endif
-#ifdef D3D12DDI_SUPPORTED_0086
-        D3D12DDI_SUPPORTED_0086,
-#endif
-#ifdef D3D12DDI_SUPPORTED_0089
-        D3D12DDI_SUPPORTED_0089,
-#endif
-#ifdef D3D12DDI_SUPPORTED_0095
-        D3D12DDI_SUPPORTED_0095,
-#endif
-#ifdef D3D12DDI_SUPPORTED_0101
-        D3D12DDI_SUPPORTED_0101,
-#endif
     };
     if (count) {
         *count = (UINT32)(sizeof(versions) / sizeof(versions[0]));

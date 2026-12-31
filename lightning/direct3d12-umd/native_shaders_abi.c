@@ -317,10 +317,19 @@ static BOOL snapshot_signature(const D3D12DDIARG_SIGNATURE_ENTRY *source, UINT c
         // values,including when optional native min-precision support is absent.
         const UINT precision=(UINT)entry.MinPrecision;
         UINT kind=(UINT)entry.RegisterComponentType;
-        /* R0 may omit component type on the runtime's internal shaders.
-         * SV_Position always has floating-point components. */
-        if (kind == D3D10_SB_REGISTER_COMPONENT_UNKNOWN && entry.SystemValue == D3D10_SB_NAME_POSITION)
-            kind = QL_SHADER_NATIVE_COMPONENT_FLOAT;
+        /* R0 may omit component type on signature entries (SV_Position, SV_VertexID, SV_Target, etc.). */
+        if (kind == D3D10_SB_REGISTER_COMPONENT_UNKNOWN) {
+            if (entry.SystemValue == D3D10_SB_NAME_VERTEX_ID ||
+                entry.SystemValue == D3D10_SB_NAME_INSTANCE_ID ||
+                entry.SystemValue == D3D10_SB_NAME_PRIMITIVE_ID ||
+                entry.SystemValue == D3D10_SB_NAME_RENDER_TARGET_ARRAY_INDEX ||
+                entry.SystemValue == D3D10_SB_NAME_VIEWPORT_ARRAY_INDEX ||
+                entry.SystemValue == D3D10_SB_NAME_IS_FRONT_FACE ||
+                entry.SystemValue == D3D10_SB_NAME_SAMPLE_INDEX)
+                kind = QL_SHADER_NATIVE_COMPONENT_UINT;
+            else
+                kind = QL_SHADER_NATIVE_COMPONENT_FLOAT;
+        }
         if(precision!=0 && !((precision==1 || precision==2)?kind==QL_SHADER_NATIVE_COMPONENT_FLOAT:
             precision==4?kind==QL_SHADER_NATIVE_COMPONENT_SINT:precision==5 && kind==QL_SHADER_NATIVE_COMPONENT_UINT))return FALSE;
         output[index].system_value = (UINT)entry.SystemValue;

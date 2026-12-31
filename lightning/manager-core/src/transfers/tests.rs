@@ -144,7 +144,7 @@ fn drag_protocol_requires_gesture_and_publishes_complete_batches() {
     let mut rejected = connect(&bridge, wire::DRAG_EXPORT);
     wire::u64_write(&mut rejected, 1).unwrap();
     assert!(wire::check_status(&mut rejected).is_err());
-    assert!(bridge.drag.outgoing.lock().unwrap().is_none());
+    assert!(bridge.drag.outgoing.lock().unwrap().offer.is_none());
     bridge.drag.armed.store(true, Ordering::Release);
     let mut export = connect(&bridge, wire::DRAG_EXPORT);
     wire::u64_write(&mut export, 2).unwrap();
@@ -154,7 +154,7 @@ fn drag_protocol_requires_gesture_and_publishes_complete_batches() {
         export.write_all(b"abc").unwrap();
     }
     wire::check_status(&mut export).unwrap();
-    let (_, files) = bridge.drag.outgoing.lock().unwrap().take().unwrap();
+    let (_, files) = bridge.drag.outgoing.lock().unwrap().offer.take().unwrap();
     assert_eq!(files.len(), 2);
     for path in files {
         assert_eq!(fs::read(path).unwrap(), b"abc");
@@ -305,7 +305,7 @@ fn bidirectional_folder_drag_and_drop_preserves_nested_trees_and_empty_dirs() {
     let mut export = connect(&bridge, wire::DRAG_EXPORT_TREE);
     wire::write_collected_tree(&mut export, &entries, wire::MAX_FILE_BYTES).unwrap();
     wire::check_status(&mut export).unwrap();
-    let (_, outgoing) = bridge.drag.outgoing.lock().unwrap().take().unwrap();
+    let (_, outgoing) = bridge.drag.outgoing.lock().unwrap().offer.take().unwrap();
     assert_eq!(outgoing.len(), 1);
     assert!(outgoing[0].join("Empty").is_dir());
     assert_eq!(fs::read(outgoing[0].join("Sub/hello.txt")).unwrap(), b"from guest folder");

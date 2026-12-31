@@ -242,8 +242,9 @@ DestroyRenderTargetView(D3D10DDI_HDEVICE hDevice,                       // IN
          break;
       }
    }
-   pipe_resource_reference(&pRTView->surface.texture, NULL);
-   pipe_resource_reference(&pRTView->buffer, NULL);
+   struct pipe_context *pipe = CastPipeContext(hDevice);
+   ReleasePipeResource(pipe, &pRTView->surface.texture);
+   ReleasePipeResource(pipe, &pRTView->buffer);
    pRTView->owner = NULL;
 }
 
@@ -490,7 +491,7 @@ DestroyDepthStencilView(D3D10DDI_HDEVICE hDevice,                       // IN
          break;
       }
    }
-   pipe_resource_reference(&pDSView->surface.texture, NULL);
+   ReleasePipeResource(CastPipeContext(hDevice), &pDSView->surface.texture);
 }
 
 
@@ -937,24 +938,29 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
       pDevice->buffer_render_targets[i] = view && view->buffer ? view : NULL;
       pDevice->has_buffer_targets |= pDevice->buffer_render_targets[i] != NULL;
       struct pipe_surface *psurf = CastPipeRenderTargetView(phRenderTargetView[i]);
-      pipe_resource_reference(&pDevice->fb.cbufs[i].texture,
-                              psurf && psurf->texture ? psurf->texture : NULL);
-      if (psurf && psurf->texture) {
+      struct pipe_resource *next = psurf && psurf->texture ? psurf->texture : NULL;
+      if (next) {
+         struct pipe_resource *old = pDevice->fb.cbufs[i].texture;
          pDevice->fb.nr_cbufs = i + 1;
          pDevice->fb.cbufs[i] = *psurf;
+         pDevice->fb.cbufs[i].texture = old;
       }
+      AssignPipeResource(pDevice->pipe, &pDevice->fb.cbufs[i].texture, next);
    }
 
    for (unsigned i = RTargets; i < PIPE_MAX_COLOR_BUFS; ++i) {
       pDevice->buffer_render_targets[i] = NULL;
-      pipe_resource_reference(&pDevice->fb.cbufs[i].texture, NULL);
+      ReleasePipeResource(pDevice->pipe, &pDevice->fb.cbufs[i].texture);
    }
 
    struct pipe_surface *zsbuf = CastPipeDepthStencilView(hDepthStencilView);
-   pipe_resource_reference(&pDevice->fb.zsbuf.texture, zsbuf && zsbuf->texture ? zsbuf->texture : NULL);
-   if(zsbuf && zsbuf->texture) {
+   struct pipe_resource *next_zs = zsbuf && zsbuf->texture ? zsbuf->texture : NULL;
+   if (next_zs) {
+      struct pipe_resource *old_zs = pDevice->fb.zsbuf.texture;
       pDevice->fb.zsbuf = *zsbuf;
+      pDevice->fb.zsbuf.texture = old_zs;
    }
+   AssignPipeResource(pDevice->pipe, &pDevice->fb.zsbuf.texture, next_zs);
 
    /* Qemu Lightning: a D3D11 read-only depth view masks the bound
     * state's writes; D3D10 views have no flags. */

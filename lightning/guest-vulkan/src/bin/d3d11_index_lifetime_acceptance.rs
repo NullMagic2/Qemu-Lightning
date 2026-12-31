@@ -105,6 +105,14 @@ struct D3D11_VIEWPORT {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct D3D11_SUBRESOURCE_DATA {
+    pSysMem: *const c_void,
+    SysMemPitch: u32,
+    SysMemSlicePitch: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct D3D11_MAPPED_SUBRESOURCE {
     pData: *mut c_void,
     RowPitch: u32,
@@ -401,31 +409,59 @@ fn run_d3d11_stress(stream: bool) -> (HRESULT, u32, u32) {
                         completed += 1;
                     }
                 } else {
-                    for _ in (0..DRAWS_PER_BATCH).step_by(2) {
-                        status = create_buf(device, &bdesc, null(), &mut buffer);
-                        if status < 0 {
-                            step = line!();
-                            break 'batches;
-                        }
-                        ia_set_ib(context, buffer, DXGI_FORMAT_R16_UINT, 0);
-                        for _ in 0..2 {
-                            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                            status = map(context, buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mut mapped);
+                    if batch & 1 == 1 {
+                        // Exercise unmapped CreateBuffer + DrawIndexed + IASetIndexBuffer(NULL) +
+                        // Release bursts without intervening Map/Flush synchronization so
+                        // u_threaded_context still has queued draws when DestroyResource runs.
+                        let default_bdesc = D3D11_BUFFER_DESC {
+                            Usage: D3D11_USAGE_DEFAULT,
+                            CPUAccessFlags: 0,
+                            ..bdesc
+                        };
+                        let init = D3D11_SUBRESOURCE_DATA {
+                            pSysMem: INDICES.as_ptr().cast(),
+                            SysMemPitch: 0,
+                            SysMemSlicePitch: 0,
+                        };
+                        for _ in 0..DRAWS_PER_BATCH {
+                            status = create_buf(device, &default_bdesc, core::ptr::from_ref(&init).cast(), &mut buffer);
                             if status < 0 {
                                 step = line!();
                                 break 'batches;
                             }
-                            core::ptr::copy_nonoverlapping(
-                                INDICES.as_ptr().cast::<u8>(),
-                                mapped.pData.cast::<u8>(),
-                                core::mem::size_of_val(&INDICES),
-                            );
-                            unmap(context, buffer, 0);
+                            ia_set_ib(context, buffer, DXGI_FORMAT_R16_UINT, 0);
                             draw_indexed(context, 3, 0, 0);
                             completed += 1;
+                            ia_set_ib(context, null_mut(), DXGI_FORMAT_R16_UINT, 0);
+                            com_release(&mut buffer);
                         }
-                        ia_set_ib(context, null_mut(), DXGI_FORMAT_R16_UINT, 0);
-                        com_release(&mut buffer);
+                    } else {
+                        for _ in (0..DRAWS_PER_BATCH).step_by(2) {
+                            status = create_buf(device, &bdesc, null(), &mut buffer);
+                            if status < 0 {
+                                step = line!();
+                                break 'batches;
+                            }
+                            ia_set_ib(context, buffer, DXGI_FORMAT_R16_UINT, 0);
+                            for _ in 0..2 {
+                                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                                status = map(context, buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mut mapped);
+                                if status < 0 {
+                                    step = line!();
+                                    break 'batches;
+                                }
+                                core::ptr::copy_nonoverlapping(
+                                    INDICES.as_ptr().cast::<u8>(),
+                                    mapped.pData.cast::<u8>(),
+                                    core::mem::size_of_val(&INDICES),
+                                );
+                                unmap(context, buffer, 0);
+                                draw_indexed(context, 3, 0, 0);
+                                completed += 1;
+                            }
+                            ia_set_ib(context, null_mut(), DXGI_FORMAT_R16_UINT, 0);
+                            com_release(&mut buffer);
+                        }
                     }
                 }
                 let submission = start.elapsed();

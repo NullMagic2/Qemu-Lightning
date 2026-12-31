@@ -135,6 +135,49 @@ fn controls<T: WidgetObject + Clone>(root: &OwnedWidget) -> Vec<T> {
 }
 
 #[test]
+fn native_manager_controls_survive_rebuild() -> UiResult {
+    use crate::state::Tab;
+    use hextk::{Paned, SearchEntry, SlidingController};
+
+    let check_titlebar = |window: &Window| -> UiResult {
+        let titlebar = window.titlebar().expect("custom titlebar");
+        assert!(titlebar.widget_state().get_style_context()?.has_class("ql-head"));
+        assert!(titlebar.widget_state().is_child_visible());
+        assert!(controls::<hextk::HeaderBar>(&titlebar).is_empty());
+        assert_eq!(controls::<hextk::Button>(&titlebar).len(), 4);
+        Ok(())
+    };
+    let (app, _dir) = fixture()?;
+    app.rebuild()?;
+    app.window().widget().show_all()?;
+    app.window().widget().size_allocate(hextk::GdkRectangle {
+        x: 0, y: 0, width: 1280, height: 720,
+    })?;
+    check_titlebar(app.window())?;
+    let root = app.window().child().unwrap();
+    let split = controls::<Paned>(&root).pop().unwrap();
+    split.set_position(240);
+    let search = controls::<SearchEntry>(&root).pop().unwrap();
+    search.entry().set_text("test")?;
+    assert_eq!(app.read(|s| s.query.clone()), "test");
+    search.clear()?;
+    assert!(app.read(|s| s.query.is_empty()));
+    let tabs = controls::<SlidingController>(&root).pop().unwrap();
+    tabs.select(&tabs.shell().items()[Tab::Usb.index()])?;
+    assert_eq!(app.read(|s| s.tab), Tab::Usb);
+    app.rebuild()?;
+    check_titlebar(app.window())?;
+    let root = app.window().child().unwrap();
+    assert_eq!(controls::<Paned>(&root)[0].position(), 240);
+    let tabs = &controls::<SlidingController>(&root)[0];
+    assert_eq!(
+        tabs.selected().unwrap().id(),
+        tabs.shell().items()[Tab::Usb.index()].id()
+    );
+    Ok(())
+}
+
+#[test]
 fn settings_modal_cancel_warning_then_confirm_preserves_draft() -> UiResult {
     let (app, _dir) = fixture()?;
     let machine = Machine::new("Original".into());
@@ -239,5 +282,41 @@ fn inline_audio_controls_and_expansion_survive_refresh() -> UiResult {
     assert!(controls::<Scale>(&live).iter().all(|x| !x.widget().is_sensitive()));
     assert!(controls::<Switch>(&live).iter().all(|x| !x.widget().is_sensitive()));
     assert!(controls::<ComboBoxText>(&live).iter().all(|x| !x.widget().is_sensitive()));
+    Ok(())
+}
+
+#[test]
+fn usb_share_is_selectable_before_the_host_mounts_the_ssd() -> UiResult {
+    use crate::{model::UsbDevice, state::UsbList};
+    let (app, _dir) = fixture()?;
+    let mut machine = Machine::new("Windows 11".into());
+    let drive = UsbDevice {
+        name: "Samsung SSD 850 EVO 1TB".into(),
+        vendor: 0x174c, product: 0x55aa, bus: 2, address: 3,
+        is_storage: true, device_kind: "ssd".into(),
+        ..Default::default()
+    };
+    for captured in [false, true] {
+        if captured {
+            machine.usb_devices.push(drive.clone());
+        }
+        app.update_quiet(|state| {
+            state.usb = Some(UsbList {
+                sharing: crate::model::ShareChoices {
+                    available: vec![crate::model::ShareProtocol::VirtioFs], pending_start: false,
+                },
+                machine: machine.clone(), devices: vec![drive.clone()], reserved: vec![],
+            });
+        });
+        let page = widgets::column(0);
+        crate::pages::usb::fill(&app, &page)?;
+        let controls = controls::<hextk::SlidingController>(&OwnedWidget::new(page));
+        assert_eq!(controls.len(), 1);
+        let strip = &controls[0];
+        assert!(strip.shell().items()[1].is_selectable());
+        assert!(strip.shell().items()[1].get_submenu().is_some());
+        assert!(!strip.wheel_selection_enabled());
+        assert!(app.read(|s| s.usb_pending.is_empty()));
+    }
     Ok(())
 }

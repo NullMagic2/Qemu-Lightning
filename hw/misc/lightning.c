@@ -434,11 +434,18 @@ static void lightning_reset_hold(Object *obj, ResetType type)
     if (s->post_capture) {
         qemu_bh_cancel(s->post_capture);
     }
+    lightning_gpu_revoke(s, 0, 0);
     ql_device_reset(&s->policy);
     if (s->ramfb) {
         ramfb_reset(s->ramfb);
     }
     lightning_display_disable(s);
+    if (s->display_blank) {
+        qemu_bh_cancel(s->display_blank);
+    }
+    if (s->console) {
+        lightning_display_blank(s);
+    }
 #if defined(CONFIG_OPENGL)
     lightning_gdi_runtime_interrupt_reset(s->gdi_runtime);
 #endif

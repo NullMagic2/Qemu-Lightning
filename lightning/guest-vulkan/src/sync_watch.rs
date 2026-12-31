@@ -26,12 +26,16 @@ pub struct Watch {
     pub any: bool,
     pub points: Vec<WatchPoint>,
 }
-/// One pending renderer fence, as the service sees it: the counters it
-/// advances and the values it advances them to.
-pub struct FencePoints<'a> {
+/// The service and watch table share the same pending records. A watch
+/// remembers only the matching ring and fence, never the borrowed slice.
+pub struct PendingPoint {
+    pub value: u64,
+    pub counter: Arc<AtomicU64>,
+}
+pub struct PendingFence {
     pub ring: u32,
     pub fence: u64,
-    pub points: Vec<(&'a Arc<AtomicU64>, u64)>,
+    pub points: Vec<PendingPoint>,
 }
 #[derive(Default)]
 pub struct Watches {
@@ -60,13 +64,13 @@ fn satisfied(watch: &Watch, completed: &impl Fn(u32, u32) -> u64) -> bool {
 
 /// Bind each unbound point to the first pending fence (in submission order)
 /// that takes its counter to at least its value.
-fn bind(watch: &mut Watch, pending: &[FencePoints<'_>]) {
+fn bind(watch: &mut Watch, pending: &[PendingFence]) {
     for point in watch.points.iter_mut().filter(|point| point.bound.is_none()) {
         point.bound = pending.iter().find_map(|fence| {
             fence
                 .points
                 .iter()
-                .any(|(counter, value)| Arc::ptr_eq(counter, &point.counter) && *value >= point.value)
+                .any(|signal| Arc::ptr_eq(&signal.counter, &point.counter) && signal.value >= point.value)
                 .then_some((fence.ring, fence.fence))
         });
     }
@@ -84,7 +88,7 @@ impl Watches {
     pub fn add(
         &mut self,
         mut watch: Watch,
-        pending: &[FencePoints<'_>],
+        pending: &[PendingFence],
         completed: &impl Fn(u32, u32) -> u64,
         capacity: usize,
     ) -> Result<bool, String> {
@@ -104,10 +108,11 @@ impl Watches {
         self.list.push(watch);
         Ok(false)
     }
-    /// After a submission to context: bind points that were waiting for it.
-    pub fn bind_context(&mut self, context: u64, pending: &[FencePoints<'_>]) {
+    /// Registration checked all older fences. Only the new one can bind
+    /// another point, and an earlier match must never be replaced.
+    pub fn bind_context(&mut self, context: u64, submitted: &PendingFence) {
         for watch in self.list.iter_mut().filter(|watch| watch.context == context) {
-            bind(watch, pending);
+            bind(watch, std::slice::from_ref(submitted));
         }
     }
     pub fn drop_context(&mut self, context: u64) {
@@ -134,6 +139,13 @@ mod tests {
 
     fn counter(value: u64) -> Arc<AtomicU64> {
         Arc::new(AtomicU64::new(value))
+    }
+    fn signal(ring: u32, fence: u64, a: &Arc<AtomicU64>, value: u64) -> PendingFence {
+        PendingFence {
+            ring,
+            fence,
+            points: vec![PendingPoint { counter: a.clone(), value }],
+        }
     }
     fn watch(token: u32, any: bool, points: &[(&Arc<AtomicU64>, u64)]) -> Watch {
         Watch {
@@ -174,7 +186,7 @@ mod tests {
         let (a, b) = (counter(0), counter(0));
         let mut completed = BTreeMap::new();
         let mut table = Watches::default();
-        let pending = [FencePoints { ring: 1, fence: 10, points: vec![(&a, 4)] }];
+        let pending = [signal(1, 10, &a, 4)];
         let lookup = |c: &BTreeMap<(u32, u32), u64>| {
             let c = c.clone();
             move |native: u32, ring: u32| c.get(&(native, ring)).copied().unwrap_or(0)
@@ -199,15 +211,11 @@ mod tests {
         let mut table = Watches::default();
         assert_eq!(table.add(watch(5, false, &[(&a, 2)]), &[], &none, 8), Ok(false));
         // A fence that only reaches 1 does not bind it.
-        let low = [FencePoints { ring: 0, fence: 3, points: vec![(&a, 1)] }];
-        table.bind_context(7, &low);
+        table.bind_context(7, &signal(0, 3, &a, 1));
         let retired = |_: u32, ring: u32| if ring == 0 { 3 } else { 0 };
         assert!(table.take_ready(&retired).is_empty());
-        let both = [
-            FencePoints { ring: 0, fence: 3, points: vec![(&a, 1)] },
-            FencePoints { ring: 2, fence: 4, points: vec![(&a, 2)] },
-        ];
-        table.bind_context(7, &both);
+        table.bind_context(7, &signal(2, 4, &a, 2));
+        table.bind_context(7, &signal(0, 3, &a, 3));
         assert!(table.take_ready(&retired).is_empty());
         let later = |_: u32, ring: u32| if ring == 2 { 4 } else { 3 };
         assert_eq!(table.take_ready(&later), vec![(7, 5)]);
@@ -216,6 +224,22 @@ mod tests {
         table.drop_context(8);
         assert_eq!(table.len(), 1);
         table.drop_context(7);
+        assert!(table.is_empty());
+    }
+
+    #[test]
+    fn late_signals_preserve_earlier_matches_across_rings_and_contexts() {
+        let (a, b) = (counter(0), counter(0));
+        let mut table = Watches::default();
+        let waiting = watch(8, false, &[(&a, 2), (&b, 3)]);
+        let older = [signal(0, 4, &a, 2), signal(1, 7, &a, 3)];
+        assert_eq!(table.add(waiting, &older, &|_, _| 0, 8), Ok(false));
+        table.bind_context(9, &signal(1, 8, &b, 3));
+        assert!(table.take_ready(&|_, _| u64::MAX).is_empty());
+        table.bind_context(7, &signal(2, 10, &b, 3));
+        table.bind_context(7, &signal(1, 11, &a, 4));
+        assert!(table.take_ready(&|_, ring| if ring == 0 { 4 } else { 0 }).is_empty());
+        assert_eq!(table.take_ready(&|_, ring| [4, 0, 10][ring as usize]), vec![(7, 8)]);
         assert!(table.is_empty());
     }
 }

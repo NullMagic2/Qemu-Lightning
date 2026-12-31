@@ -309,8 +309,10 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
                                        translate_resource_flags(pCreateResource->BindFlags));
 #if SUPPORT_D3D11_1
    /* Storage-capable single-sample targets can use ordered native image ROPs.
-    * Keep ordinary render targets valid when that optional usage is unsupported. */
-   if ((templat.bind & PIPE_BIND_RENDER_TARGET) && templat.nr_samples <= 1 &&
+    * Keep shared resources on WddmSharedBind's exact flags so exporter and
+    * importer construct identical opaque Vulkan images (matching RADV DCC/tiling). */
+   if (!(templat.bind & PIPE_BIND_SHARED) &&
+       (templat.bind & PIPE_BIND_RENDER_TARGET) && templat.nr_samples <= 1 &&
        screen->is_format_supported(screen, util_format_linear(templat.format), templat.target,
                                    templat.nr_samples, templat.nr_storage_samples,
                                    templat.bind | PIPE_BIND_SHADER_IMAGE))
@@ -351,18 +353,29 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
    }
 
    pResource->NumSubResources = pCreateResource->MipLevels * pCreateResource->ArraySize;
-   /* A single small per-object constant block fits in the existing transfer
-    * allocation. Larger/ranged streaming buffers keep their direct maps. */
+   /* Pure constant buffers (up to 1 MiB for DYNAMIC Map/Discard/NoOverwrite
+    * ring buffers with D3D11.1 SetConstantBuffers1, and up to 64 KiB for
+    * DEFAULT UpdateSubresourceUP) stream directly from CPU RAM instead of
+    * reallocating or staging host Vulkan/Venus blobs on every update. */
+   const unsigned max_stream_bytes =
+      pCreateResource->Usage == D3D10_DDI_USAGE_DYNAMIC ? 1048576u : 65536u;
    const bool stream = pResource->buffer && pResource->NumSubResources == 1 &&
-                       pCreateResource->Usage == D3D10_DDI_USAGE_DYNAMIC &&
+                       (pCreateResource->Usage == D3D10_DDI_USAGE_DYNAMIC ||
+                        pCreateResource->Usage == D3D10_DDI_USAGE_DEFAULT) &&
                        pCreateResource->BindFlags == D3D10_DDI_BIND_CONSTANT_BUFFER &&
-                       !pCreateResource->MiscFlags && templat.width0 && templat.width0 <= 4096;
+                       !pCreateResource->MiscFlags && templat.width0 &&
+                       templat.width0 <= max_stream_bytes;
    const size_t extra = stream ? templat.width0 + 15 : 0;
    pResource->transfers = (struct pipe_transfer **)calloc(pResource->NumSubResources,
                                                           sizeof *pResource->transfers + extra);
    if (stream && pResource->transfers) {
       uintptr_t start = reinterpret_cast<uintptr_t>(pResource->transfers + 1);
       pResource->constant_data = reinterpret_cast<uint8_t *>((start + 15) & ~uintptr_t(15));
+      if (pCreateResource->pInitialDataUP && pCreateResource->pInitialDataUP[0].pSysMem) {
+         memcpy(pResource->constant_data, pCreateResource->pInitialDataUP[0].pSysMem,
+                templat.width0);
+      }
+      pResource->constants_current = true;
    }
 
    if (!pResource->transfers) {
@@ -386,7 +399,7 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
    /* Qemu Lightning: upload through subdata so drivers with GPU-only
     * memory (Zink) can stage it; a direct unsynchronized map assumed
     * CPU-visible storage. */
-   if (pCreateResource->pInitialDataUP) {
+   if (pCreateResource->pInitialDataUP && !pResource->constants_current) {
       for (UINT SubResource = 0; SubResource < pResource->NumSubResources; ++SubResource) {
          const D3D10_DDIARG_SUBRESOURCE_UP* pInitialDataUP =
                &pCreateResource->pInitialDataUP[SubResource];
@@ -497,12 +510,24 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
          pResource->transfers[SubResource] = NULL;
       }
    }
-   if (pResource->constant_data)
-      RefreshConstantRanges(CastDevice(hDevice), pResource, true);
+   Device *pDevice = CastDevice(hDevice);
+   if (pResource->buffer && pDevice->cso) {
+      for (unsigned i = 0; i < pDevice->vertex_buffer_count; ++i) {
+         if (pDevice->vertex_buffers[i].buffer.resource == pResource->resource) {
+            ReleasePipeResource(pipe, &pDevice->vertex_buffers[i].buffer.resource);
+            pDevice->vertex_buffers[i].buffer_offset = 0;
+            pDevice->vbuffers_changed = true;
+         }
+      }
+      FlushVertexBuffers(pDevice);
+   }
+   RefreshConstantRanges(pDevice, pResource, true);
    free(pResource->transfers);
 
-   WddmDeallocate(CastDevice(hDevice), pResource);
-   pipe_resource_reference(&pResource->resource, NULL);
+   if (pDevice->index_buffer == pResource->resource)
+      ReleasePipeResource(pipe, &pDevice->index_buffer);
+   WddmDeallocate(pDevice, pResource);
+   ReleasePipeResource(pipe, &pResource->resource);
 }
 
 
@@ -1044,6 +1069,19 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
 
    struct pipe_context *pipe = pDevice->pipe;
    Resource *pDstResource = CastResource(hDstResource);
+   if (pDstResource->constant_data && DstSubResource == 0) {
+      const unsigned width = pDstResource->resource->width0;
+      const unsigned left = pDstBox ? pDstBox->left : 0;
+      const unsigned right = pDstBox ? pDstBox->right : width;
+      if (left <= right && right <= width &&
+          ((left == 0 && right == width) || pDstResource->constants_current)) {
+         if (left < right)
+            memcpy(pDstResource->constant_data + left, pSysMemUP, right - left);
+         pDstResource->constants_current = true;
+         RefreshConstantRanges(pDevice, pDstResource);
+         return;
+      }
+   }
    MaterializeConstants(pDevice, pDstResource);
    struct pipe_resource *dst_resource = pDstResource->resource;
 

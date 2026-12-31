@@ -150,6 +150,15 @@ pub fn listen(widget: &WidgetState, events: &[GdkEventMask]) -> UiResult {
     Ok(())
 }
 
+pub fn search(placeholder: &str) -> UiResult<hextk::SearchEntry> {
+    let start = std::time::Instant::now();
+    let search = hextk::SearchEntry::new(move || start.elapsed().as_nanos() as u64)?;
+    search.entry().set_placeholder_text(Some(placeholder))?;
+    name(&search, placeholder)?;
+    style(&search, "ql-search")?;
+    Ok(search)
+}
+
 /// A leading-aligned label on one line, cut with an ellipsis when it does not fit.
 pub fn label(text: &str, classes: &str) -> UiResult<Label> {
     let label = Label::new(text);

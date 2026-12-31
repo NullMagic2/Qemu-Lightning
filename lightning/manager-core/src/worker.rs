@@ -232,6 +232,9 @@ impl Tunnel {
 
 pub fn agent(directory: PathBuf, binaries: PathBuf) -> Result<()> {
     let mut backend = Backend::new(&directory, binaries)?;
+    if std::env::var_os("QL_AGENT_ACCELERATED").is_some_and(|v| v == "1") {
+        backend.runtime.prefer_accelerated_display(true);
+    }
 
     for line in std::io::stdin().lock().lines() {
         let response: Response = (|| backend.handle(serde_json::from_str(&line?)?))()

@@ -37,15 +37,17 @@ struct Reply {
 pub struct WireService {
     service: HostService,
     aperture: Aperture,
+    decoded: Vec<SyncPoint>,
 }
-fn points(bytes: &[u8]) -> Result<Vec<SyncPoint>, String> {
+fn points<'a>(bytes: &[u8], decoded: &'a mut Vec<SyncPoint>) -> Result<&'a [SyncPoint], String> {
     if !bytes.len().is_multiple_of(SYNC_POINT_BYTES) {
         return Err("Incomplete sync record".into());
     }
-    bytes
-        .chunks_exact(SYNC_POINT_BYTES)
-        .map(|value| SyncPoint::from_le_bytes(value).ok_or("Invalid sync record".into()))
-        .collect()
+    decoded.clear();
+    for chunk in bytes.chunks_exact(SYNC_POINT_BYTES) {
+        decoded.push(SyncPoint::from_le_bytes(chunk).ok_or("Invalid sync record")?);
+    }
+    Ok(decoded)
 }
 /// One SYNC_EVENT frame: header only, the watch's context and token.
 pub fn event_frame(context: u64, token: u32) -> [u8; HEADER_BYTES] {
@@ -112,6 +114,7 @@ impl WireService {
     pub fn open(generation: u64, options: HostOptions) -> Result<Self, String> {
         Ok(Self {
             service: HostService::open(generation, options)?,
+            decoded: Vec::new(),
             aperture: Aperture::with_bytes(options.aperture_bytes)?,
         })
     }
@@ -206,7 +209,7 @@ impl WireService {
                     context,
                     request.value as u32,
                     &payload[point_bytes..],
-                    &points(&payload[..point_bytes])?,
+                    points(&payload[..point_bytes], &mut self.decoded)?,
                 )?;
             }
             CREATE_SYNC => {
@@ -231,7 +234,7 @@ impl WireService {
                 }
                 let ready = self.service.syncs_ready(
                     context,
-                    &points(payload)?,
+                    points(payload, &mut self.decoded)?,
                     request.flags & WAIT_ANY != 0,
                 )?;
                 reply.header.status = if ready {
@@ -247,7 +250,7 @@ impl WireService {
                 }
                 let satisfied = self.service.watch(
                     context,
-                    &points(payload)?,
+                    points(payload, &mut self.decoded)?,
                     request.flags & WAIT_ANY != 0,
                     request.value as u32,
                 )?;
@@ -326,11 +329,12 @@ impl WireService {
             if !request.valid_request(request.payload_bytes as usize) {
                 return Err("Invalid wire framing".into());
             }
-            payload.resize(request.payload_bytes as usize, 0);
-            stream
-                .read_exact(&mut payload)
-                .map_err(|error| error.to_string())?;
-            let reply = self.dispatch(request, &payload);
+            let len = request.payload_bytes as usize;
+            if payload.len() < len {
+                payload.resize(len, 0);
+            }
+            stream.read_exact(&mut payload[..len]).map_err(|error| error.to_string())?;
+            let reply = self.dispatch(request, &payload[..len]);
             // Values this reply depends on reach QEMU first (same stream).
             publish(events, writer).map_err(|error| error.to_string())?;
             let bytes = reply.header.to_le_bytes();
@@ -382,5 +386,20 @@ mod tests {
         // Never mistaken for a request or for a watch event.
         assert!(!frame.valid_request(0));
         assert_ne!(frame.operation, SYNC_EVENT);
+    }
+
+    #[test]
+    fn shorter_requests_reuse_storage_without_replaying_old_signals() {
+        let mut scratch = Vec::new();
+        let mut bytes = [0u8; SYNC_POINT_BYTES * 2];
+        bytes[0] = 7;
+        bytes[SYNC_POINT_BYTES] = 9;
+        assert_eq!(points(&bytes, &mut scratch).unwrap()[1].sync, 9);
+        let original = scratch.as_ptr();
+        let last = points(&bytes[SYNC_POINT_BYTES..], &mut scratch).unwrap();
+        assert_eq!(last, &[SyncPoint { sync: 9, value: 0 }]);
+        assert_eq!(last.as_ptr(), original);
+        assert!(points(&bytes[1..], &mut scratch).is_err());
+        assert!(points(&[], &mut scratch).unwrap().is_empty());
     }
 }

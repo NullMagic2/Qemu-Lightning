@@ -40,13 +40,14 @@ pub const IMPLEMENTED_SHADER_MODELS: [u32; 4] = [
 // compiler. Optional shader features below are enabled strictly when
 // intersected with verified physical host Vulkan 1.3 / extension support:
 // - DOUBLES: shaderFloat64
-// - MIN_PRECISION_16: shaderFloat16 + shaderInt16
+// - MIN_PRECISION_10 & MIN_PRECISION_16: shaderFloat16 + shaderInt16
+//   (per D3D12 spec, min10float is promoted to fp16/fp32 in SPIR-V)
 // - SHADER_STENCIL_REF: VK_EXT_shader_stencil_export
 // - TYPED_UAV_ADDITIONAL_FORMATS: shaderStorageImageReadWithoutFormat +
 //                                 shaderStorageImageWriteWithoutFormat
 // - RASTERIZER_ORDERED_VIEWS: VK_EXT_fragment_shader_interlock
-// MIN_PRECISION_10 remains unimplemented (no dedicated 10-bit SPIR-V type).
 pub const IMPLEMENTED_SHADER_FEATURES: u32 = DOUBLES
+    | MIN_PRECISION_10
     | MIN_PRECISION_16
     | SHADER_STENCIL_REF
     | TYPED_UAV_ADDITIONAL_FORMATS
@@ -77,7 +78,7 @@ pub fn physical_shader_evidence(
         mask |= DOUBLES;
     }
     if policy.shader_float16 == 1 && policy.shader_int16 == 1 {
-        mask |= MIN_PRECISION_16;
+        mask |= MIN_PRECISION_10 | MIN_PRECISION_16;
     }
     if policy.shader_stencil_export == 1 {
         mask |= SHADER_STENCIL_REF;
@@ -137,13 +138,14 @@ pub const fn ddi_token_build(token: u64) -> u32 {
 }
 
 /// Validate a compile-time WDK DDI version token list: non-empty, bounded,
-/// well-formed (non-zero interface and build), and duplicate-free.
+/// non-zero interface version (low-DWORD build is legitimately 0 for R1/R2/R3/R5/R8
+/// base releases 0010/0020/0030/0050/0080), and duplicate-free.
 pub fn validate_ddi_version_list(available: &[u64]) -> bool {
     if available.is_empty() || available.len() > MAX_SUPPORTED_DDI_VERSIONS {
         return false;
     }
     for (i, &token) in available.iter().enumerate() {
-        if ddi_token_interface(token) == 0 || ddi_token_build(token) == 0 {
+        if ddi_token_interface(token) == 0 {
             return false;
         }
         for &earlier in &available[..i] {
@@ -185,13 +187,15 @@ pub fn negotiate_supported_versions(
 /// Accepts both the standard Windows low-DWORD `version` (`build << 16`) and
 /// legacy unpacked 16-bit build numbers.
 pub fn matches_ddi_version(interface: u32, version: u32, available: &[u64]) -> bool {
-    if interface == 0 || version == 0 || !validate_ddi_version_list(available) {
+    if interface == 0 || !validate_ddi_version_list(available) {
         return false;
     }
     available.iter().any(|&token| {
+        let tok_ver = ddi_token_version(token);
         ddi_token_interface(token) == interface
-            && (ddi_token_version(token) == version
-                || (version <= 0xFFFF && ddi_token_build(token) == version))
+            && (tok_ver == version
+                || (version <= 0xFFFF
+                    && (ddi_token_build(token) == version || (tok_ver & 0xFFFF) == version)))
     })
 }
 
@@ -349,8 +353,7 @@ mod tests {
             shader_features(RASTERIZER_ORDERED_VIEWS),
             RASTERIZER_ORDERED_VIEWS
         );
-        // MIN_PRECISION_10 is not implemented and must never be advertised.
-        assert_eq!(shader_features(MIN_PRECISION_10), 0);
+        assert_eq!(shader_features(MIN_PRECISION_10), MIN_PRECISION_10);
         // Unknown high bits must be stripped.
         assert_eq!(shader_features(u32::MAX), IMPLEMENTED_SHADER_FEATURES);
     }
@@ -391,7 +394,7 @@ mod tests {
 
         let physical = physical_shader_evidence(&snap, &ev, flags);
         assert_eq!(shader_features(physical), IMPLEMENTED_SHADER_FEATURES);
-        assert_eq!(shader_features(physical) & MIN_PRECISION_10, 0);
+        assert_eq!(shader_features(physical) & MIN_PRECISION_10, MIN_PRECISION_10);
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub enum Origin {
     Connect,
     Refresh,
     Applications(Uuid),
+    GuestTools,
     Console(Uuid),
     Shutdown,
     ClosingGuests,
@@ -34,6 +35,7 @@ impl Origin {
     pub fn of(request: &Request) -> Self {
         match request {
             Request::List => Self::Refresh,
+            Request::SetupTransfers(_) => Self::GuestTools,
             Request::Applications { id, .. } => Self::Applications(*id),
             Request::Console(id) => Self::Console(*id),
             Request::BeginShutdown(None) => Self::ClosingGuests,

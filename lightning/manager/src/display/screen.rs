@@ -28,7 +28,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
+
+const SCROLL_PAUSE: Duration = Duration::from_millis(160);
 
 /// Mouse button numbers as the desktop reports them.
 const PRIMARY: u32 = 1;
@@ -53,21 +56,26 @@ struct Inner {
     strips: RefCell<BTreeMap<u32, Tile>>,
     /// The guest's own buffer, shown instead of strips.
     live: RefCell<Option<DmabufFrame>>,
-    /// The buffer that the window's GPU accepted last.
-    imported: Cell<Option<u64>>,
+    /// Buffer IDs that the window's GPU already validated (covers double/triple-buffered swapchains).
+    imported: RefCell<Vec<u64>>,
     placed: Cell<Area>,
     target: Cell<Target>,
     radius: Cell<u32>,
     fullscreen: Cell<bool>,
     engine: RefCell<Weak<Engine>>,
     unseen: Cell<bool>,
-    /// A dialog hides the whole display.
+    /// A dialog or another tab hides the display widget.
     covered: Cell<bool>,
+    /// A shared guest window holds focus, so suppress main-window redraws while keeping input live.
+    draw_paused: Cell<bool>,
+    /// Whether the background display thread itself is paused.
+    engine_covered: Cell<bool>,
     // Preserve keysyms for key-up on VNC servers without scan codes.
     held: RefCell<BTreeMap<u32, u32>>,
     buttons: Cell<u32>,
     released: Cell<bool>,
     wheel: Cell<(f64, f64)>,
+    wheel_at: Cell<Option<Instant>>,
     pointer: Cell<Option<GdkEventPoint>>,
     hovered: Cell<bool>,
     cursor: RefCell<Option<Option<Cursor>>>,
@@ -83,7 +91,7 @@ impl Screen {
             area: DmabufSurface::new(),
             strips: RefCell::default(),
             live: RefCell::default(),
-            imported: Cell::new(None),
+            imported: RefCell::default(),
             placed: Cell::default(),
             target: Cell::default(),
             radius: Cell::new(RADIUS),
@@ -91,10 +99,13 @@ impl Screen {
             engine: RefCell::default(),
             unseen: Cell::new(false),
             covered: Cell::new(false),
+            draw_paused: Cell::new(false),
+            engine_covered: Cell::new(false),
             held: RefCell::default(),
             buttons: Cell::new(0),
             released: Cell::new(true),
             wheel: Cell::default(),
+            wheel_at: Cell::new(None),
             pointer: Cell::new(None),
             hovered: Cell::new(false),
             cursor: RefCell::default(),
@@ -276,6 +287,10 @@ impl Screen {
     pub fn set_fullscreen(&self, fullscreen: bool) {
         if self.0.fullscreen.replace(fullscreen) != fullscreen {
             self.resized();
+            if let Some(app) = self.0.app.borrow().clone() {
+                let screen = self.clone();
+                app.context().post(move || screen.resized());
+            }
         }
     }
 
@@ -285,25 +300,59 @@ impl Screen {
         }
     }
 
-    /// The display's panel is opaque under all of this area.
-    pub fn shape(&self) -> Option<Shape> {
+    /// The display's panel is opaque under all of this area, in `target`'s coordinates.
+    pub fn shape_in(&self, target: &hextk::widget::WidgetState) -> Option<Shape> {
         let widget = self.0.area.widget();
+        if !widget.get_mapped() {
+            return None;
+        }
         let area = widget.allocation();
         let (width, height) = (area.width.max(0) as u32, area.height.max(0) as u32);
-        let area = PixelRect::new(area.x.into(), area.y.into(), width, height).ok()?;
-        widget.get_mapped().then_some(Shape {
+        let (x, y) = widget
+            .translate_coordinates(target, 0, 0)
+            .ok()
+            .flatten()
+            .unwrap_or((area.x, area.y));
+        let area = PixelRect::new(x.into(), y.into(), width, height).ok()?;
+        Some(Shape {
             area,
             radius: self.0.radius.get(),
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn covered(&self) -> bool {
+        self.0.covered.get()
+    }
+
+    #[cfg(test)]
+    pub(super) fn draw_paused(&self) -> bool {
+        self.0.draw_paused.get()
+    }
+
+    #[cfg(test)]
+    pub(super) fn engine_paused(&self) -> bool {
+        self.0.engine_covered.get()
+    }
+
+    /// Suppress main-window redraws while a shared guest window holds focus, and
+    /// immediately paint the latest frame when the main window regains focus.
+    pub fn set_draw_paused(&self, paused: bool) -> UiResult {
+        if self.0.draw_paused.replace(paused) != paused && !paused && !self.0.covered.get() {
+            self.0.area.widget().queue_draw()?;
+        }
+        Ok(())
+    }
+
     /// Pause display updates while a dialog hides the display so the guest runs at full speed
     /// without waking the window, and redraw its latest picture when the dialog closes.
-    pub fn set_covered(&self, covered: bool) -> UiResult {
-        if self.0.covered.replace(covered) != covered {
+    pub fn set_covered(&self, covered: bool, pause_engine: bool) -> UiResult {
+        if self.0.engine_covered.replace(pause_engine) != pause_engine {
             if let Some(engine) = self.0.engine.borrow().upgrade() {
-                engine.set_covered(covered);
+                engine.set_covered(pause_engine);
             }
+        }
+        if self.0.covered.replace(covered) != covered {
             if covered {
                 self.disarm();
             } else {
@@ -331,7 +380,7 @@ impl Screen {
     fn redraw(&self, part: Option<Area>) -> UiResult {
         let widget = self.0.area.widget();
 
-        if self.0.covered.get() {
+        if self.0.covered.get() || self.0.draw_paused.get() {
             return Ok(());
         }
         match part.map(|part| self.0.logical(part)) {
@@ -351,7 +400,7 @@ impl Screen {
         }
         self.disarm();
         *self.0.engine.borrow_mut() = next;
-        if self.0.covered.get() {
+        if self.0.engine_covered.get() {
             engine.set_covered(true);
         }
         self.resized();
@@ -360,7 +409,7 @@ impl Screen {
     pub fn clear(&self) {
         self.0.strips.borrow_mut().clear();
         self.0.live.take();
-        self.0.imported.set(None);
+        self.0.imported.borrow_mut().clear();
         self.disarm();
         self.0.placed.set(Area::default());
         self.0.hovered.set(false);
@@ -400,7 +449,6 @@ impl Screen {
         self.0.area.set_linear_filter(direct.linear_filter);
         let before = self.0.live.replace(Some(direct.frame));
         self.0.strips.borrow_mut().clear();
-        self.0.unseen.set(true);
 
         if before.is_none() || placed.is_some() {
             return self.redraw(None);
@@ -409,19 +457,27 @@ impl Screen {
         self.redraw(Some(damage))
     }
 
-    /// Try a new buffer once, and notice when drawing the previous frame failed.
+    /// Validate each new swapchain buffer once, and notice when drawing the previous frame failed.
     fn accepts(&self, frame: &DmabufFrame) -> bool {
+        const REMEMBERED: usize = 8;
         let failed = |frame: &DmabufFrame| frame.last_import_error().is_some();
 
         if self.0.live.borrow().as_ref().is_some_and(failed) {
             return false;
         }
-        if self.0.imported.get() == Some(frame.buffer_id()) {
+        let id = frame.buffer_id();
+        if self.0.imported.borrow().contains(&id) {
             return true;
         }
         let app = self.0.app.borrow().clone();
         let accepted = app.is_some_and(|app| app.window().try_import_dmabuf(frame).is_ok());
-        self.0.imported.set(accepted.then(|| frame.buffer_id()));
+        if accepted {
+            let mut imported = self.0.imported.borrow_mut();
+            if imported.len() >= REMEMBERED {
+                imported.remove(0);
+            }
+            imported.push(id);
+        }
         accepted
     }
 
@@ -571,7 +627,7 @@ impl Screen {
 
     /// Position inside the guest picture. Outside it, the nearest edge.
     pub fn guest_position(&self, point: GdkEventPoint) -> Option<(u32, u32)> {
-        let placed = self.0.logical(self.0.placed.get());
+        let placed = self.0.fitted_place();
 
         if placed.width <= 1 || placed.height <= 1 {
             return None;
@@ -643,6 +699,11 @@ impl Screen {
                 self.point(pointer.position);
             }
             GdkEventPayload::Button { pointer, button } => {
+                // The toolkit also reports a multi-click event after the
+                // physical press. Only a real release ends a held drag.
+                if !matches!(kind, GdkEventType::ButtonPress | GdkEventType::ButtonRelease) {
+                    return true;
+                }
                 let down = kind == GdkEventType::ButtonPress;
                 let Some((_, name)) = BUTTONS.iter().find(|(number, _)| number == button) else {
                     return false;
@@ -650,6 +711,10 @@ impl Screen {
 
                 let mask = 1 << *button;
                 if down {
+                    if let Some(app) = self.0.app.borrow().clone() {
+                        app.seamless().clear_host_focus();
+                        app.display().set_window_focused(true);
+                    }
                     self.0.released.set(false);
                     self.focus();
                     if !self.0.hovered.replace(true) {
@@ -693,7 +758,12 @@ impl Screen {
                 report(self.install_cursor());
                 return false;
             }
-            GdkEventPayload::Crossing { .. } if kind == GdkEventType::LeaveNotify => {
+            GdkEventPayload::Crossing { pointer, .. } if kind == GdkEventType::LeaveNotify => {
+                // A fast crossing can skip the final in-bounds motion. Let
+                // Windows see the desktop edge before the physical release.
+                if self.dragging().is_some() {
+                    self.point(pointer.position);
+                }
                 self.0.hovered.set(false);
                 report(self.install_cursor());
                 return false;
@@ -712,7 +782,19 @@ impl Screen {
             GdkScrollDirection::Right => (1.0, 0.0),
             GdkScrollDirection::Smooth => (delta.x, delta.y),
         };
-        let (mut across, mut along) = self.0.wheel.get();
+        let now = Instant::now();
+        let expired = self
+            .0
+            .wheel_at
+            .replace(Some(now))
+            .is_some_and(|last| now.duration_since(last) > SCROLL_PAUSE);
+        let (mut across, mut along) = if expired { (0.0, 0.0) } else { self.0.wheel.get() };
+        if across * x < 0.0 {
+            across = 0.0;
+        }
+        if along * y < 0.0 {
+            along = 0.0;
+        }
         across += x;
         along += y;
 
@@ -778,6 +860,18 @@ fn frame_bounds(slot: GdkRectangle, placed: Area, scale: Scale) -> GdkRectangle 
         return slot;
     }
     let fit = tiles::logical(placed, scale);
+    if (fit.width > slot.width + 1 || fit.height > slot.height + 1) && fit.width > 0 && fit.height > 0 {
+        let ratio = (f64::from(slot.width) / f64::from(fit.width))
+            .min(f64::from(slot.height) / f64::from(fit.height));
+        let width = ((f64::from(fit.width) * ratio).round() as i32).clamp(1, slot.width);
+        let height = ((f64::from(fit.height) * ratio).round() as i32).clamp(1, slot.height);
+        return GdkRectangle {
+            x: slot.x + (slot.width - width) / 2,
+            y: slot.y + (slot.height - height) / 2,
+            width,
+            height,
+        };
+    }
     let width = fit.width.min(slot.width);
     let height = fit.height.min(slot.height);
     GdkRectangle {
@@ -846,6 +940,22 @@ impl Inner {
         Ok(())
     }
 
+    fn fitted_place(&self) -> GdkRectangle {
+        let mut place = self.logical(self.placed.get());
+        let origin = self.area.widget().allocation();
+        if origin.width > 1 && origin.height > 1 {
+            let width = place.width.min(origin.width);
+            let height = place.height.min(origin.height);
+            place = GdkRectangle {
+                x: place.x.clamp(0, origin.width - width),
+                y: place.y.clamp(0, origin.height - height),
+                width,
+                height,
+            };
+        }
+        place
+    }
+
     /// Let the GPU scale the guest's buffer straight into the window.
     fn draw_live(
         &self,
@@ -853,7 +963,7 @@ impl Inner {
         frame: &DmabufFrame,
         origin: GdkRectangle,
     ) -> UiResult {
-        let place = self.logical(self.placed.get());
+        let place = self.fitted_place();
         let area = PixelRect::new(
             (origin.x + place.x).into(),
             (origin.y + place.y).into(),
@@ -1115,5 +1225,56 @@ mod release_tests {
             key(&s, 29, keys::value::CONTROL_LEFT, CONTROL, false);
             assert!(!s.0.released.get());
         }
+    }
+
+    #[test]
+    fn oversized_placed_fits_inside_slot_and_surface_bounds() -> UiResult {
+        let s = Screen::new()?;
+        let slot = GdkRectangle {
+            x: 292,
+            y: 156,
+            width: 1604,
+            height: 810,
+        };
+        // Stale 3840x2160 fullscreen placement at 2x scale (1920x1080 logical) right after
+        // leaving fullscreen must fit aspect-preserved inside the 1604x810 slot and never
+        // draw or map pointer input outside `area`.
+        let stale_fullscreen = Area {
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+        };
+        let frame = frame_bounds(slot, stale_fullscreen, (2, 1));
+        assert_eq!(
+            frame,
+            GdkRectangle {
+                x: 292 + 82,
+                y: 156,
+                width: 1440,
+                height: 810,
+            }
+        );
+
+        s.0.placed.set(stale_fullscreen);
+        s.0.area.widget().show()?;
+        s.0.area.widget().size_allocate(frame)?;
+        assert_eq!(
+            s.0.fitted_place(),
+            GdkRectangle {
+                x: 0,
+                y: 0,
+                width: frame.width,
+                height: frame.height,
+            }
+        );
+        assert_eq!(
+            s.guest_position(GdkEventPoint {
+                x: f64::from(frame.width - 1),
+                y: f64::from(frame.height - 1),
+            }),
+            Some((COORDINATES, COORDINATES))
+        );
+        Ok(())
     }
 }

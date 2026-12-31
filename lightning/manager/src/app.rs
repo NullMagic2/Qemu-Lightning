@@ -36,7 +36,7 @@ use uuid::Uuid;
 
 const POLL_MS: u64 = 40;
 const REFRESH: Duration = Duration::from_secs(4);
-const APPLICATIONS: Duration = Duration::from_millis(100);
+const APPLICATIONS_IDLE: Duration = Duration::from_millis(250);
 /// Backend notices that explain a next step instead of only confirming one.
 const GUEST_NOTICES: [&str; 4] = [
     "Guest tools CD attached",
@@ -90,7 +90,7 @@ impl App {
         Self(Rc::new(Inner {
             context: parts.runtime.context(),
             main_loop: parts.runtime.main_loop(),
-            seamless: Seamless::new(&parts.runtime),
+            seamless: Seamless::new(&parts.runtime, Some(&parts.styles.window)),
             sky: Sky::new(&parts.styles, parts.corners),
             window: parts.styles.window,
             overlay: parts.overlay,
@@ -116,6 +116,7 @@ impl App {
 
     /// Build the window's content, connect to the local workspace and start polling it.
     pub fn start(&self, machine: Option<Uuid>) -> UiResult {
+        self.0.seamless.attach(self);
         self.rebuild()?;
         self.command(Command::Connect(None));
 
@@ -191,6 +192,11 @@ impl App {
     pub fn update(&self, change: impl FnOnce(&mut State)) {
         change(&mut self.0.state.borrow_mut());
         self.render_later();
+    }
+
+    /// Record a pending state change whose widget already updated itself in place.
+    pub fn update_quiet(&self, change: impl FnOnce(&mut State)) {
+        change(&mut self.0.state.borrow_mut());
     }
 
     pub fn render_later(&self) {
@@ -437,6 +443,24 @@ impl App {
         true
     }
 
+    /// Flush queued seamless window input or fetch the next frame immediately when idle.
+    pub(crate) fn flush_applications(&self) {
+        if self.0.closing.get() {
+            return;
+        }
+        let ready = {
+            let session = self.0.session.borrow();
+            session.connected && session.idle()
+        };
+        if !ready {
+            return;
+        }
+        if let Some(request) = self.0.seamless.next_request() {
+            self.0.applications.set(Instant::now());
+            self.request(request);
+        }
+    }
+
     /// Repeated questions wait until nothing the user asked for is pending.
     fn poll_backend(&self) {
         let ready = {
@@ -455,7 +479,7 @@ impl App {
         if self.0.refreshed.get().elapsed() >= refresh {
             self.0.refreshed.set(Instant::now());
             self.request(Request::List);
-        } else if self.0.applications.get().elapsed() >= APPLICATIONS {
+        } else if self.0.seamless.has_pending_input() || (self.0.applications.get().elapsed() >= APPLICATIONS_IDLE && !self.0.seamless.listening()) {
             self.0.applications.set(Instant::now());
 
             if let Some(request) = self.0.seamless.next_request() {
@@ -491,19 +515,27 @@ impl App {
                     None => self.text("Guest drivers and prerequisites", &message, None),
                 }
             }
-            Reply::Applications { id, data } => {
+            Reply::Applications { id, data, live } => {
                 if self.0.seamless.update(id, data) {
                     self.render_later();
                 }
+                let app = self.clone();
+                self.0.seamless.listen(id, live, move || app.render_later());
             }
             Reply::UsbDevices {
+                sharing,
                 machine,
                 devices,
                 reserved,
                 ..
             } => self.update(|state| {
                 if state.selected == Some(machine.id) {
+                    if !state.usb_pending.is_empty() {
+                        state.usb_pending.clear();
+                        state.usb_art_revision = state.usb_art_revision.wrapping_add(1);
+                    }
                     state.usb = Some(UsbList {
+                        sharing,
                         machine,
                         devices,
                         reserved,
@@ -586,11 +618,23 @@ impl App {
             self.0.close_requested.set(Some(Instant::now()));
         }
         // Lists on the open page may have changed with this operation.
+        // Keep the current USB list visible while refreshing in place so the
+        // page does not flash to a blank "Loading devices…" screen.
+        let refresh_usb = self.read(|state| {
+            (state.tab == Tab::Usb && state.usb.is_some())
+                .then_some(state.selected)
+                .flatten()
+        });
         self.update(|state| {
             state.snapshots = None;
-            state.usb = None;
-            state.usb_pending.clear();
+            if refresh_usb.is_none() {
+                state.usb = None;
+                state.usb_pending.clear();
+            }
         });
+        if let Some(id) = refresh_usb {
+            self.request(Request::UsbDevices(id));
+        }
         self.request(Request::List);
     }
 
@@ -604,6 +648,9 @@ impl App {
                 }
                 self.request(Request::List);
             }
+            // Keep setup failures in the same manager overlay as the
+            // installation instructions, including on reconnected displays.
+            Origin::GuestTools => self.notice("Guest tools", tr(message)),
             Origin::Applications(id) => {
                 if self.0.seamless.failed(id, message) {
                     self.render_later();
@@ -631,6 +678,7 @@ impl App {
                 self.update(|state| {
                     if !state.usb_pending.is_empty() {
                         state.usb_pending.clear();
+                        state.usb_art_revision = state.usb_art_revision.wrapping_add(1);
                         state.usb = None;
                     }
                 });
@@ -663,7 +711,7 @@ impl App {
         }
         if matches!(
             self.0.session.borrow().pending(),
-            Some(Origin::User | Origin::Shutdown | Origin::ClosingGuests | Origin::PowerOffAll)
+            Some(Origin::User | Origin::GuestTools | Origin::Shutdown | Origin::ClosingGuests | Origin::PowerOffAll)
         ) {
             self.error("Wait for the current operation to finish before closing.");
             return;

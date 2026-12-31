@@ -1,7 +1,7 @@
 //! Module: lightning.manager.pages.usb
 //! Purpose: Manage host USB storage modes and direct device passthrough for the selected VM.
 //! Architecture: Two grouped translucent panels (Storage drives + Other USB devices) built
-//! from native HexTk widgets (`Image`, `StackSwitcher`, `Stack`, `Switch`, `Popover` menu).
+//! from native HexTk widgets (`Image`, `SlidingController`, `Switch`, `Menu`).
 //! Controls are initialized before signals are connected so refreshes and rebuilds never
 //! trigger spurious capture, release, or storage-mode changes.
 use super::note;
@@ -9,19 +9,17 @@ use crate::{
     app::App,
     i18n::tr,
     icons::{self, Glyph, Ink},
-    menu::{self, Item, Mark},
-    model::{usb_id, Request, UsbDevice, UsbStorageMode},
+    model::{usb_id, Request, ShareOptions, ShareProtocol, UsbDevice, UsbStorageMode},
     state::UsbList,
     usb, usb_icons,
-    widgets::{self, report, Panel, UiResult},
+    widgets::{self, Panel, UiResult},
 };
 use hextk::{
-    stack::{Stack, StackChangeKind},
-    stack_switcher::StackSwitcher,
     switch::{Switch, SwitchChangeKind},
     widget_box::WidgetBox,
     widget_layout::{WidgetAlignment, WidgetLayoutAxis},
     widget_object::OwnedWidget,
+    CheckMenuItem, Menu, MenuEnvironment, MenuItem, RadioMenuItem, SeparatorMenuItem, SlidingController,
 };
 use std::collections::HashSet;
 
@@ -120,7 +118,6 @@ pub fn fill(app: &App, page: &WidgetBox) -> UiResult {
             rows.push(storage_row(app, &list, &pending, device, live)?);
         }
         group_panel(page, rows)?;
-        storage_info_line(page, mode_labels(app, &list.machine).1)?;
     }
 
     if !partitioned.other.is_empty() || partitioned.paired_reserved_input {
@@ -188,23 +185,6 @@ fn group_panel(page: &WidgetBox, mut rows: Vec<Panel>) -> UiResult {
     widgets::add(page, group)
 }
 
-fn storage_info_line(page: &WidgetBox, guest: &str) -> UiResult {
-    let line = widgets::row(8);
-    let icon = icons::glyph(Glyph::Info, 16, Ink::Dim)?;
-    widgets::center(&icon)?;
-    widgets::add(&line, icon)?;
-    let text = widgets::paragraph(
-        &tr("Selecting “{guest}” safely unmounts the drive from the host first.")
-            .replace("{guest}", guest),
-        "ql-usb-info",
-        96,
-    )?;
-    widgets::center(&text)?;
-    widgets::grow(&line, text)?;
-    widgets::margins(&line, [2, 0, 0, 10])?;
-    widgets::add(page, line)
-}
-
 fn leading_device_icon(app: &App, device: &UsbDevice) -> UiResult<OwnedWidget> {
     let resolved = usb::resolve_icon(device);
     let button = picker::button(app, device, resolved.path, resolved.fallback_key, ICON_SIZE)?;
@@ -237,70 +217,22 @@ fn storage_row(
         subtitle_parts.push(tr("Updating…").to_owned());
     } else if !live {
         subtitle_parts.push(tr("Disconnected (saved)").to_owned());
+    } else if mode == UsbStorageMode::SharedSmb && list.sharing.pending_start {
+        subtitle_parts.push(tr("On next start").to_owned());
     } else if !has_host_mount && mode == UsbStorageMode::HostOnly {
         subtitle_parts.push(tr("Not mounted").to_owned());
     }
     let detail = subtitle_parts.join(" · ");
 
-    let (switcher, _stack, shared_id) = build_storage_switcher(
+    let switcher = build_storage_switcher(
         app,
-        &list.machine,
+        list,
         &device,
         mode,
         live,
-        has_host_mount,
         is_pending,
     )?;
-    let control_row = widgets::panel(switcher.clone(), "ql-tabs")?;
-    widgets::center(&control_row)?;
-    if mode == UsbStorageMode::SharedSmb {
-        if let Some(shared) = switcher.button(shared_id) {
-            let content = widgets::row(8);
-            widgets::align(
-                &content,
-                WidgetLayoutAxis::Horizontal,
-                WidgetAlignment::Center,
-            )?;
-            let title = tr("Shared (Private SMB)");
-            let label = widgets::label(title, "usb-shared")?;
-            widgets::name(&shared, title)?;
-            widgets::center(&label)?;
-            widgets::add(&content, label)?;
-            let arrow = icons::glyph(Glyph::Down, 16, Ink::Accent)?;
-            widgets::center(&arrow)?;
-            widgets::add(&content, arrow)?;
-            shared
-                .button()
-                .set_child(Some(&OwnedWidget::new(content)))?;
-            shared
-                .widget()
-                .set_tooltip_text(Some(tr("Sharing details")))?;
-            let anchor = shared.button().downgrade();
-            let owner = app.clone();
-            let path = list
-                .machine
-                .shared_folder
-                .as_ref()
-                .or_else(|| device.mount_points.first())
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| tr("Private share").to_owned());
-            shared.connect_clicked(move |_| {
-                let folder = path.clone();
-                let app = owner.clone();
-                let item = Item::new(
-                    Mark::Icon(Glyph::Folder),
-                    tr("Shared folder (9p)"),
-                    move || {
-                        app.notice(tr("Shared folder (9p)"), &folder);
-                    },
-                )
-                .checked(true);
-                if let Some(anchor) = anchor.upgrade() {
-                    report(menu::open(&anchor.widget(), owner.context(), vec![item]));
-                }
-            })?;
-        }
-    }
+    widgets::center(&switcher)?;
 
     let title = if device.name.is_empty() {
         tr("Storage drives")
@@ -313,7 +245,7 @@ fn storage_row(
         Some(leading_device_icon(app, &device)?),
         title,
         &detail,
-        (!stacked).then(|| OwnedWidget::new(control_row.clone())),
+        (!stacked).then(|| OwnedWidget::new(switcher.clone())),
         if stacked { "usb-summary" } else { "ql-usb-row" },
         "ql-usb-name",
     )?;
@@ -323,29 +255,12 @@ fn storage_row(
     let lines = widgets::column(6);
     widgets::add(&lines, row)?;
     widgets::align(
-        &control_row,
+        &switcher,
         WidgetLayoutAxis::Horizontal,
         WidgetAlignment::Start,
     )?;
-    widgets::add(&lines, control_row)?;
+    widgets::add(&lines, switcher)?;
     widgets::panel(lines, "ql-usb-row")
-}
-
-fn mode_page_name(mode: UsbStorageMode) -> &'static str {
-    match mode {
-        UsbStorageMode::HostOnly => "host",
-        UsbStorageMode::SharedSmb => "shared",
-        UsbStorageMode::GuestOnly => "guest",
-    }
-}
-
-fn mode_from_page_name(name: &str) -> Option<UsbStorageMode> {
-    match name {
-        "host" => Some(UsbStorageMode::HostOnly),
-        "shared" => Some(UsbStorageMode::SharedSmb),
-        "guest" => Some(UsbStorageMode::GuestOnly),
-        _ => None,
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -382,11 +297,7 @@ fn mode_labels(app: &App, machine: &crate::model::Machine) -> (&'static str, &'s
                         .is_some_and(|id| id.trim_matches('"') == "ubuntu")
                 })
         });
-    let name = machine.name.to_lowercase();
-    let windows = ["windows", "win10", "win11"]
-        .iter()
-        .any(|part| name.contains(part))
-        || machine.firmware == crate::model::Firmware::WindowsSecure;
+    let windows = machine.windows_guest();
     (
         if ubuntu {
             tr("Ubuntu only")
@@ -401,112 +312,208 @@ fn mode_labels(app: &App, machine: &crate::model::Machine) -> (&'static str, &'s
     )
 }
 
+fn protocol_name(protocol: ShareProtocol) -> &'static str {
+    match protocol {
+        ShareProtocol::Automatic => tr("Automatic"),
+        ShareProtocol::PrivateSmb => tr("Private SMB"),
+        ShareProtocol::VirtioFs => "VirtioFS",
+        ShareProtocol::NineP => "9p",
+        ShareProtocol::WebDav => "WebDAV",
+    }
+}
+
+fn sharing_label(protocol: ShareProtocol) -> String {
+    tr("Shared ({protocol})").replace("{protocol}", protocol_name(protocol))
+}
+
+fn sharing_menu(
+    env: &MenuEnvironment,
+    available: &[ShareProtocol],
+    options: ShareOptions,
+    sharing: bool,
+    guest_agent: bool,
+    apply: impl Fn(ShareOptions) + 'static,
+) -> UiResult<Menu> {
+    use std::{cell::Cell, rc::Rc};
+    let menu = Menu::new(env)?;
+    let apply = Rc::new(apply);
+    let draft = Rc::new(Cell::new(options));
+    let mut group = Vec::new();
+    let protocols = std::iter::once(ShareProtocol::Automatic).chain(available.iter().copied());
+    for protocol in protocols.clone() {
+        let radio = RadioMenuItem::new_with_label(group.first(), protocol_name(protocol))?;
+        menu.shell().append(radio.item())?;
+        if protocol == options.protocol {
+            radio.check().set_active(true)?;
+        }
+        group.push(radio);
+    }
+    // HexTk activates both members on a radio change. Only dispatch the
+    // selected item, including an explicit click on the initial Automatic.
+    for (radio, protocol) in group.iter().zip(protocols) {
+        let selected = Rc::new(Cell::new(radio.check().get_active()));
+        let flag = selected.clone();
+        radio
+            .check()
+            .connect_toggled(move |item| flag.set(item.get_active()));
+        let (draft, apply) = (draft.clone(), apply.clone());
+        radio.item().connect_activate(move |_| {
+            if selected.get() {
+                let choice = ShareOptions {
+                    protocol,
+                    ..draft.get()
+                };
+                draft.set(choice);
+                apply(choice);
+            }
+        });
+    }
+    menu.shell()
+        .append(&SeparatorMenuItem::new()?.menu_item())?;
+    for (label, initial, read_only) in [
+        (tr("Read only"), options.read_only, true),
+        (tr("Auto-mount"), options.auto_mount, false),
+    ] {
+        if !read_only && !guest_agent {
+            continue;
+        }
+        let check = CheckMenuItem::new_with_label(label)?;
+        check.set_active(initial)?;
+        let (draft, apply) = (draft.clone(), apply.clone());
+        check.connect_toggled(move |item| {
+            let mut choice = draft.get();
+            if read_only {
+                choice.read_only = item.get_active();
+            } else {
+                choice.auto_mount = item.get_active();
+            }
+            draft.set(choice);
+            // Adjusting defaults must not transfer ownership of a drive.
+            if sharing {
+                apply(choice);
+            }
+        });
+        menu.shell().append(check.item())?;
+    }
+    menu.widget().show_all()?;
+    // Measure after all radios, checks and the separator are visible. Allow
+    // one logical pixel per edge for fractional-scale popup rounding.
+    let width = menu.measure(WidgetLayoutAxis::Horizontal, -1)?.natural;
+    let height = menu.measure(WidgetLayoutAxis::Vertical, width)?.natural;
+    menu.widget().set_size_request(width, height + 2);
+    Ok(menu)
+}
+
 fn build_storage_switcher(
     app: &App,
-    machine: &crate::model::Machine,
+    list: &UsbList,
     device: &UsbDevice,
     current: UsbStorageMode,
     live: bool,
-    has_host_mount: bool,
     pending: bool,
-) -> UiResult<(StackSwitcher, Stack, hextk::stack::StackChildId)> {
-    let stack = Stack::new();
+) -> UiResult<SlidingController> {
+    let machine = &list.machine;
     let machine_id = machine.id;
-    let (host, guest) = mode_labels(app, machine);
-
-    let add_page = |name: &str, title: String| -> UiResult<hextk::stack::StackChildId> {
-        let placeholder = widgets::row(0);
-        placeholder.widget().show()?;
-        Ok(stack.add_titled(OwnedWidget::new(placeholder), name.to_owned(), title)?)
-    };
-
-    let host_id = add_page("host", host.to_owned())?;
-    let shared_id = add_page("shared", tr("Shared").to_owned())?;
-    let guest_id = add_page("guest", guest.to_owned())?;
-
-    // Initialize selection BEFORE attaching any callback so rebuilds never fire requests.
-    stack.set_visible_child_name(mode_page_name(current))?;
-
-    let switcher = StackSwitcher::new()?;
-    switcher.set_stack(Some(&stack))?;
-    widgets::style(&switcher, "ql-sections ql-usb-mode")?;
-    switcher.refresh()?;
-    let compact = layout(app) == Layout::Compact;
-    let shared_width = match crate::i18n::current() {
-        crate::i18n::Language::En => 216,
-        crate::i18n::Language::El => 272,
-        _ => 254,
-    };
-    let shared_width = if compact {
-        widgets::style(&switcher, "usb-compact")?;
-        shared_width - 42
-    } else {
-        shared_width
-    };
-    for (id, width) in [
-        (host_id, if compact { 56 } else { 123 }),
-        (shared_id, shared_width),
-        (guest_id, if compact { 56 } else { 131 }),
-    ] {
-        if let Some(button) = switcher.button(id) {
-            button.widget().set_size_request(width, -1);
-        }
-    }
-    widgets::name(&switcher, &device.name)?;
-
-    if pending {
-        switcher.widget().set_sensitive(false)?;
-    } else {
-        if !live && current != UsbStorageMode::GuestOnly {
-            if let Some(btn) = switcher.button(guest_id) {
-                btn.widget().set_sensitive(false)?;
-            }
-        }
-        if !has_host_mount && current != UsbStorageMode::SharedSmb {
-            if let Some(btn) = switcher.button(shared_id) {
-                btn.widget().set_sensitive(false)?;
-                btn.widget()
-                    .set_tooltip_text(Some(tr("Mount the drive on the host to enable sharing.")))?;
-            }
-        }
-    }
-
-    let app_clone = app.clone();
+    let (host_label, guest_label) = mode_labels(app, machine);
+    let sharing = current == UsbStorageMode::SharedSmb;
+    let options = machine.usb_picker_options(device, sharing, &list.sharing.available);
+    // Automatic is a user preference. Resolve its transport only in the backend.
+    let shared_label = sharing_label(options.protocol);
+    let env = MenuEnvironment::default();
+    env.set_window_environment(&app.window().environment());
+    let (strip, items) = storage_selector(&env, host_label, &shared_label, guest_label, current)?;
+    widgets::name(&strip, &device.name)?;
+    strip.widget().set_size_request(-1, 41);
+    let [_, shared, guest] = &items;
+    let owner = app.clone();
     let target = device.clone();
-    connect_storage_stack(&stack, current, move |next_mode| {
-        let key = usb_id(&target);
-        app_clone.update(|state| {
-            state.usb_pending.insert(key.clone());
+    let control = strip.shell().downgrade();
+    let request = move |mode, share| {
+        let Some(control) = control.upgrade() else {
+            return;
+        };
+        let _ = control.widget().set_sensitive(false);
+        owner.update_quiet(|state| {
+            state.usb_pending.insert(usb_id(&target));
         });
-        app_clone.request(Request::SetUsbStorageMode {
+        owner.request(Request::SetUsbStorageMode {
             id: machine_id,
             device: target.clone(),
-            mode: next_mode,
+            mode,
+            share,
         });
+    };
+    if live && !list.sharing.available.is_empty() {
+        let send = request.clone();
+        let menu = sharing_menu(
+            &env,
+            &list.sharing.available,
+            options,
+            sharing,
+            machine.guest_agent,
+            move |choice| send(UsbStorageMode::SharedSmb, Some(choice)),
+        )?;
+        shared.set_submenu(Some(&menu))?;
+    } else if !sharing {
+        strip.shell().remove(shared)?;
+    } else {
+        shared.widget().set_sensitive(false)?;
+    }
+    if pending {
+        strip.widget().set_sensitive(false)?;
+    }
+    if !live && current != UsbStorageMode::GuestOnly {
+        guest.widget().set_sensitive(false)?;
+    }
+    connect_storage_selector(&strip, &items, current, move |mode| {
+        if mode != UsbStorageMode::SharedSmb {
+            request(mode, None);
+        }
     });
-
-    Ok((switcher, stack, shared_id))
+    Ok(strip)
 }
 
-fn connect_storage_stack(
-    stack: &Stack,
+const MODES: [UsbStorageMode; 3] = [
+    UsbStorageMode::HostOnly,
+    UsbStorageMode::SharedSmb,
+    UsbStorageMode::GuestOnly,
+];
+
+// A drive changes ownership only on explicit activation. Scrolling over
+// the control must never hand a mounted device to the guest.
+fn storage_selector(
+    env: &MenuEnvironment,
+    host: &str,
+    shared: &str,
+    guest: &str,
+    current: UsbStorageMode,
+) -> UiResult<(SlidingController, [MenuItem; 3])> {
+    let strip = SlidingController::new(env);
+    strip.set_wheel_selection_enabled(false);
+    let host_item = strip.append(host)?;
+    let shared_item = strip.append(shared)?;
+    let guest_item = strip.append(guest)?;
+    widgets::name(&host_item, host)?;
+    widgets::name(&shared_item, shared)?;
+    widgets::name(&guest_item, guest)?;
+    let items = [host_item, shared_item, guest_item];
+    let index = MODES.iter().position(|mode| *mode == current).unwrap_or(0);
+    strip.select(&items[index])?;
+    Ok((strip, items))
+}
+
+fn connect_storage_selector(
+    strip: &SlidingController,
+    items: &[MenuItem; 3],
     current: UsbStorageMode,
     on_select: impl Fn(UsbStorageMode) + 'static,
 ) {
-    let weak = stack.downgrade();
-    stack.connect_changed(move |kind| {
-        if *kind != StackChangeKind::Selection {
-            return;
-        }
-        let Some(stack) = weak.upgrade() else {
-            return;
-        };
-        let Some(name) = stack.visible_child_name() else {
-            return;
-        };
-        if let Some(next) = mode_from_page_name(&name) {
-            if next != current {
-                on_select(next);
+    let ids = [items[0].id(), items[1].id(), items[2].id()];
+    strip.connect_changed(move |item| {
+        if let Some(index) = ids.iter().position(|id| *id == item.id()) {
+            let mode = MODES[index];
+            if mode != current {
+                on_select(mode);
             }
         }
     });
@@ -642,6 +649,86 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     #[test]
+    fn sharing_preference_follows_the_drive_without_enabling_it() {
+        use ShareProtocol::{Automatic, NineP, VirtioFs};
+        let mut machine = crate::model::Machine::new("Windows".into());
+        let mut drive = UsbDevice { serial: Some("abc".into()), ..Default::default() };
+        let choice = ShareOptions { protocol: VirtioFs, read_only: true, auto_mount: false };
+        machine.remember_usb_options(&drive, choice);
+        drive.address = 42;
+        assert_eq!(machine.usb_picker_options(&drive, false, &[VirtioFs]), choice);
+        assert_eq!(machine.usb_picker_options(&drive, false, &[NineP]),
+            ShareOptions { protocol: Automatic, ..choice });
+        assert!(machine.shared_folder.is_none() && machine.usb_share.is_none());
+        drive.serial = Some("different".into());
+        assert_eq!(machine.usb_picker_options(&drive, false, &[VirtioFs]), ShareOptions::default());
+        assert_eq!(machine.usb_picker_options(&drive, true, &[VirtioFs]).protocol, Automatic);
+        assert_eq!(machine.share_options().protocol, NineP);
+    }
+
+    #[test]
+    fn inactive_sharing_label_includes_the_preference() -> UiResult {
+        for protocol in [ShareProtocol::Automatic, ShareProtocol::VirtioFs, ShareProtocol::PrivateSmb] {
+            let label = sharing_label(protocol);
+            assert!(label.contains(protocol_name(protocol)));
+            let (_strip, items) = storage_selector(&MenuEnvironment::default(), "Host", &label, "Guest", UsbStorageMode::HostOnly)?;
+            assert_eq!(items[1].get_label()?.as_deref(), Some(label.as_str()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_usb_menu_only_lists_available_protocols_and_dispatches_once() -> UiResult {
+        use ShareProtocol::*;
+        let env = MenuEnvironment::default();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let log = changes.clone();
+        let initial = ShareOptions { protocol: NineP, ..Default::default() };
+        let menu = sharing_menu(&env, &[VirtioFs, NineP], initial, true, true,
+            move |choice| log.borrow_mut().push(choice))?;
+        let width = menu.widget().get_preferred_width()?.natural;
+        let height = menu.widget().get_preferred_height_for_width(width)?.natural;
+        menu.allocate(hextk::GdkRectangle { x: 0, y: 0, width, height }, -1)?;
+        assert!(menu.scroll_arrows()?.iter().all(Option::is_none));
+        let shell = menu.shell();
+        let items = shell.items();
+        let labels = items.iter().filter_map(|i| i.get_label().unwrap()).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+        assert_eq!(labels, [tr("Automatic"), "VirtioFS", "9p", tr("Read only"), tr("Auto-mount")]);
+        assert!(changes.borrow().is_empty());
+        shell.activate_item(&items[1], true)?;
+        assert_eq!(&*changes.borrow(), &[ShareOptions { protocol: VirtioFs, ..initial }]);
+        shell.activate_item(&items[4], true)?;
+        shell.activate_item(&items[5], true)?;
+        assert_eq!(changes.borrow().len(), 3);
+        assert_eq!(changes.borrow()[2], ShareOptions { protocol: VirtioFs, read_only: true, auto_mount: false });
+        menu.widget().destroy();
+        Ok(())
+    }
+
+    #[test]
+    fn usb_menu_open_and_draft_do_not_capture_a_drive() -> UiResult {
+        let env = MenuEnvironment::default();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let log = changes.clone();
+        let (strip, items) = storage_selector(&env, "Host", "Shared", "Guest", UsbStorageMode::HostOnly)?;
+        let menu = sharing_menu(&env, &[ShareProtocol::VirtioFs], Default::default(), false, false,
+            move |choice| log.borrow_mut().push(choice))?;
+        items[1].set_submenu(Some(&menu))?;
+        strip.widget().show_all()?;
+        strip.shell().activate_item(&items[1], false)?;
+        assert_eq!(strip.selected().unwrap().id(),items[0].id());
+        let shell = menu.shell();
+        let choices = shell.items();
+        assert_eq!(choices.len(), 4);
+        shell.activate_item(&choices[3], true)?;
+        assert!(changes.borrow().is_empty());
+        shell.activate_item(&choices[0], true)?;
+        assert_eq!(&*changes.borrow(), &[ShareOptions { read_only: true, ..Default::default() }]);
+        strip.widget().destroy();
+        Ok(())
+    }
+
+    #[test]
     fn rebuilding_a_usb_row_does_not_capture_or_release() {
         let changes = Rc::new(RefCell::new(Vec::new()));
         for clicked in [false, true] {
@@ -659,34 +746,28 @@ mod tests {
     }
 
     #[test]
-    fn rebuilding_storage_stack_does_not_emit_spurious_mode_change() {
-        let changes = Rc::new(RefCell::new(Vec::new()));
-        for changed in [false, true] {
-            let stack = Stack::new();
-            for (name, title) in [
-                ("host", "Host only"),
-                ("shared", "Shared"),
-                ("guest", "Guest only"),
-            ] {
-                let p = widgets::row(0);
-                p.widget().show().unwrap();
-                stack
-                    .add_titled(OwnedWidget::new(p), name.into(), title.into())
-                    .unwrap();
-            }
-            stack.set_visible_child_name("shared").unwrap();
-
+    fn storage_selector_only_requests_newly_activated_mode_and_disables_wheel() -> UiResult {
+        for current in MODES {
+            let changes = Rc::new(RefCell::new(Vec::new()));
+            let env = MenuEnvironment::default();
+            let (strip, items) =
+                storage_selector(&env, "Ubuntu only", "Shared (Private SMB)", "Windows only", current)?;
+            assert!(!strip.wheel_selection_enabled());
             let log = changes.clone();
-            connect_storage_stack(&stack, UsbStorageMode::SharedSmb, move |m| {
-                log.borrow_mut().push(m);
-            });
-            if changed {
-                stack.set_visible_child_name("guest").unwrap();
-            }
-            stack.widget().destroy();
-            assert_eq!(changes.borrow().len(), usize::from(changed));
+            connect_storage_selector(&strip, &items, current, move |mode| log.borrow_mut().push(mode));
+            let selected = items
+                .iter()
+                .position(|it| Some(it.id()) == strip.selected().map(|s| s.id()))
+                .unwrap();
+            assert_eq!(MODES[selected], current);
+            strip.select(&items[selected])?;
+            assert!(changes.borrow().is_empty());
+            let next = (selected + 1) % items.len();
+            strip.select(&items[next])?;
+            strip.widget().destroy();
+            assert_eq!(&*changes.borrow(), &[MODES[next]]);
         }
-        assert_eq!(&*changes.borrow(), &[UsbStorageMode::GuestOnly]);
+        Ok(())
     }
 
     #[test]
@@ -744,6 +825,7 @@ mod tests {
         };
 
         let list = UsbList {
+            sharing: Default::default(),
             machine,
             devices: vec![
                 drive.clone(),

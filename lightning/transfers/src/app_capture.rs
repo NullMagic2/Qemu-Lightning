@@ -37,20 +37,6 @@ pub fn visible_bounds(
     Some(outer)
 }
 
-/// Standard Windows DPI scale percentages supported by DisplayConfig.
-#[cfg(test)]
-pub const WINDOWS_DPI_STEPS: &[u32] = &[100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
-
-/// Nearest standard Windows DPI step index for a host scale percentage (e.g. 150 -> index 2).
-#[cfg(test)]
-pub fn nearest_dpi_step(percent: u32) -> usize {
-    WINDOWS_DPI_STEPS
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, &step)| step.abs_diff(percent))
-        .map_or(0, |(idx, _)| idx)
-}
-
 /// Scale logical host dimensions to guest physical pixels using the guest window's DPI,
 /// clamped to protocol frame bounds while preserving aspect ratio.
 pub fn guest_pixel_size(logical_w: u32, logical_h: u32, guest_dpi: u32) -> (i32, i32) {
@@ -63,8 +49,40 @@ pub fn guest_pixel_size(logical_w: u32, logical_h: u32, guest_dpi: u32) -> (i32,
     (w, h)
 }
 
+/// PrintWindow can paint pixels behind the taskbar that SendInput cannot reach.
+/// Fit the visible frame uniformly to preserve exact aspect ratio and slide it only as far as necessary.
+pub fn fit_work_area(
+    origin: (i32, i32),
+    size: (i32, i32),
+    work: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    let (left, top, right, bottom) = work;
+    let max_w = (right - left).max(1);
+    let max_h = (bottom - top).max(1);
+    let req_w = size.0.max(1);
+    let req_h = size.1.max(1);
+    let scale = 1.0f64
+        .min(max_w as f64 / req_w as f64)
+        .min(max_h as f64 / req_h as f64);
+    let w = ((req_w as f64 * scale).round() as i32).clamp(1, max_w);
+    let h = ((req_h as f64 * scale).round() as i32).clamp(1, max_h);
+    (origin.0.clamp(left, right - w), origin.1.clamp(top, bottom - h), w, h)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resize_keeps_the_bottom_row_above_the_taskbar() {
+        let work = (0, 0, 1280, 672);
+        assert_eq!(fit_work_area((75, 50), (960, 1008), work), (75, 0, 640, 672));
+        assert_eq!(fit_work_area((840, 300), (640, 450), work), (640, 222, 640, 450));
+        assert_eq!(fit_work_area((40, 70), (640, 450), work), (40, 70, 640, 450));
+        assert_eq!(fit_work_area((-50, -80), (800, 400), (-1280, 40, 0, 720)), (-800, 40, 800, 400));
+        // Diagonal resize at 175% DPI (168) on 1920x1080 (work height 996) keeps 1:1 proportions.
+        let (_, _, w, h) = fit_work_area((80, 60), guest_pixel_size(1024, 739, 168), (0, 0, 1920, 996));
+        assert_eq!((w, h), (1380, 996));
+    }
+
     use super::*;
 
     #[test]
@@ -109,11 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn dpi_step_and_guest_pixel_size_match_host_logical_scale() {
-        assert_eq!(nearest_dpi_step(100), 0);
-        assert_eq!(nearest_dpi_step(125), 1);
-        assert_eq!(nearest_dpi_step(150), 2);
-        assert_eq!(nearest_dpi_step(200), 4);
+    fn guest_pixel_size_matches_host_logical_scale() {
         assert_eq!(guest_pixel_size(1000, 600, 96), (1000, 600));
         assert_eq!(guest_pixel_size(1000, 600, 144), (1500, 900));
         assert_eq!(guest_pixel_size(1000, 600, 192), (2000, 1200));
@@ -121,6 +135,54 @@ mod tests {
 }
 
 use lightning_protocol::apps_wire::{self, Frame};
+
+/// Keep one comparison frame per shared window and recycle the old RGB storage.
+#[derive(Default)]
+pub struct FrameCache {
+    frames: Vec<Frame>,
+    spare: Vec<u8>,
+}
+
+impl FrameCache {
+    pub fn buffer(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.spare)
+    }
+
+    pub fn update(&mut self, frame: Frame, force: bool) -> Option<&Frame> {
+        let old = self.frames.iter().position(|f| f.id == frame.id)
+            .or_else(|| (self.frames.len() == apps_wire::MAX_SHARED).then_some(0));
+        if let Some(index) = old {
+            let old = self.frames.remove(index);
+            let unchanged = !force && (old.id, old.width, old.height, old.dpi)
+                == (frame.id, frame.width, frame.height, frame.dpi) && old.rgb == frame.rgb;
+            self.spare = old.rgb;
+            self.frames.push(frame);
+            if unchanged { return None; }
+        } else {
+            self.frames.push(frame);
+        }
+        self.frames.last()
+    }
+}
+
+#[test]
+fn unchanged_frames_skip_the_pipe_and_resharing_forces_a_frame() {
+    let mut cache = FrameCache::default();
+    let mut f = Frame { id: 1, width: 1, height: 1, dpi: 96, rgb: vec![0; 3] };
+    assert!(cache.update(f.clone(), false).is_some());
+    assert!(cache.update(f.clone(), false).is_none());
+    assert_eq!(cache.buffer().len(), 3);
+    assert!(cache.update(f.clone(), true).is_some());
+    f.dpi = 144;
+    assert!(cache.update(f.clone(), false).is_some());
+    f.rgb[0] = 1;
+    assert!(cache.update(f.clone(), false).is_some());
+    for i in 2..20 {
+        f.id = i;
+        assert!(cache.update(f.clone(), false).is_some());
+    }
+    assert_eq!(cache.frames.len(), apps_wire::MAX_SHARED);
+}
 
 /// Keep independent document windows and modal dialogs shareable. PopupHost
 /// labels a WinUI surface, not a new document.
@@ -140,41 +202,61 @@ pub fn popup(class: &str, title: &str, style: u32) -> bool {
         || (style & (WS_POPUP | WS_CAPTION) == WS_POPUP && title.is_empty() && class != "#32770")
 }
 
-/// A menu can extend off any edge of its owner's client area. Use the real
-/// screen offset rather than stretching the menu to fit its parent's frame.
-pub fn overlay(frame: &mut Frame, bgra: &[u8], width: usize, x: i32, y: i32) {
-    if width == 0 || !bgra.iter().any(|&c| c != 0) {
-        return;
+/// Fit an overhanging menu inside the shared image without changing any
+/// guest window geometry. Input uses exactly the inverse paint transform.
+#[derive(Clone, Copy)]
+pub struct Menu {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    source: (i32, i32),
+}
+
+impl Menu {
+    pub fn new(client: (i32, i32), origin: (i32, i32), source: (i32, i32)) -> Self {
+        let (x, y, w, h) = fit_work_area(origin, source, (0, 0, client.0, client.1));
+        Self { x, y, w: w.max(1), h: h.max(1), source }
     }
-    // PrintWindow may return opaque GDI pixels with an unused alpha byte.
-    let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
-    for (row, bytes) in bgra.chunks_exact(width * 4).enumerate() {
-        let dy = y + row as i32;
-        if !(0..frame.height as i32).contains(&dy) {
-            continue;
-        }
-        // A WinUI popup may have a much larger, unpainted backing surface.
-        // GDI sometimes leaves alpha at zero even for text. Strip only the
-        // empty row margins in that case so black glyphs inside survive.
-        let (start, end) = if has_alpha {
-            (0, width)
-        } else {
-            let painted = |p: &[u8]| p != [0; 4];
-            let mut row = bytes.chunks_exact(4);
-            let Some(left) = row.position(painted) else {
-                continue;
-            };
-            let right = bytes.chunks_exact(4).rposition(painted).unwrap();
-            (left, right + 1)
-        };
-        for (index, p) in bytes[start * 4..end * 4].chunks_exact(4).enumerate() {
-            let col = start + index;
-            let dx = x + col as i32;
-            if !(0..frame.width as i32).contains(&dx) || (has_alpha && p[3] == 0) {
-                continue;
+
+    pub fn hit(self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let (dx, dy) = (x - self.x, y - self.y);
+        if !(0..self.w).contains(&dx) || !(0..self.h).contains(&dy) { return None; }
+        Some((dx * self.source.0 / self.w, dy * self.source.1 / self.h))
+    }
+
+    pub fn paint(self, frame: &mut Frame, bgra: &[u8], stride: usize, crop: (usize, usize)) {
+        let (sw, sh) = (self.source.0 as usize, self.source.1 as usize);
+        if stride == 0 || crop.0 + sw > stride || crop.1 + sh > bgra.len() / 4 / stride { return; }
+        let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
+        for row in 0..self.h {
+            let start = ((crop.1 + row as usize * sh / self.h as usize) * stride + crop.0) * 4;
+            let pixels = &bgra[start..start + sw * 4];
+            // PrintWindow can flatten the unused XAML backing rectangle to
+            // opaque black. Trim only outside the painted span, keeping text.
+            let painted = |p: &[u8]| p[..3] != [0; 3] || (1..255).contains(&p[3]);
+            let Some(left) = pixels.chunks_exact(4).position(painted) else { continue };
+            let right = pixels.chunks_exact(4).rposition(painted).unwrap() + 1;
+            let base = ((self.y + row) as usize * frame.width as usize + self.x as usize) * 3;
+            for col in 0..self.w as usize {
+                let sx = col * sw / self.w as usize;
+                if !(left..right).contains(&sx) { continue; }
+                let p = &pixels[sx * 4..][..4];
+                if has_alpha && p[3] == 0 { continue; }
+                let i = base + col * 3;
+                let dst = &mut frame.rgb[i..i+3];
+                let rgb = [p[2], p[1], p[0]];
+                if !has_alpha || p[3] == 255 {
+                    dst.copy_from_slice(&rgb);
+                } else {
+                    // DWM shadows are premultiplied. Blend with the shared
+                    // document, never with pixels from the guest desktop.
+                    let inverse = 255 - u16::from(p[3]);
+                    for (channel, src) in dst.iter_mut().zip(rgb) {
+                        *channel = src.saturating_add(((u16::from(*channel) * inverse + 127) / 255) as u8);
+                    }
+                }
             }
-            let i = (dy as usize * frame.width as usize + dx as usize) * 3;
-            frame.rgb[i..i + 3].copy_from_slice(&[p[2], p[1], p[0]]);
         }
     }
 }
@@ -191,26 +273,26 @@ mod popup_tests {
     }
 
     #[test]
-    fn menu_clips_to_its_owner_and_preserves_transparent_pixels() {
-        let mut frame = Frame {
-            id: 1,
-            width: 3,
-            height: 2,
-            rgb: vec![42; 18],
-        };
-        overlay(
-            &mut frame,
-            &[0, 0, 0, 0, 1, 2, 3, 255, 0, 0, 0, 0],
-            3,
-            -1,
-            1,
-        );
-        assert_eq!(&frame.rgb[9..12], &[3, 2, 1]);
-        assert_eq!(&frame.rgb[12..], &[42; 6]);
-        assert_eq!(&frame.rgb[..9], &[42; 9]);
-        overlay(&mut frame, &[4, 5, 6, 0, 7, 8, 9, 0], 2, 2, 0);
-        assert_eq!(&frame.rgb[6..9], &[6, 5, 4]);
-        overlay(&mut frame, &[0, 0, 0, 0, 5, 5, 5, 0, 0, 0, 0, 0], 3, 0, 1);
-        assert_eq!(&frame.rgb[9..], &[3, 2, 1, 5, 5, 5, 42, 42, 42]);
+    fn xaml_shadow_blends_and_unused_black_padding_does_not_cover_the_owner() {
+        let mut frame = Frame { dpi: 96, id: 1, width: 3, height: 1, rgb: vec![200; 9] };
+        let menu = Menu::new((3,1), (0,0), (3,1));
+        menu.paint(&mut frame, &[0,0,0,255, 0,0,0,64, 30,40,50,255], 3, (0,0));
+        assert_eq!(frame.rgb, [200,200,200,150,150,150,50,40,30]);
+    }
+
+    #[test]
+    fn overhang_is_visible_and_clicks_map_back_to_the_original_menu() {
+        let mut frame = Frame { dpi: 96, id: 1, width: 3, height: 2, rgb: vec![42; 18] };
+        let menu = Menu::new((3, 2), (2, 2), (3, 1));
+        menu.paint(&mut frame, &[1,2,3,255, 0,0,0,0, 4,5,6,255], 3, (0,0));
+        assert_eq!(&frame.rgb[9..], &[3,2,1,42,42,42,6,5,4]);
+        assert_eq!(menu.hit(0,1), Some((0,0)));
+        assert_eq!(menu.hit(2,1), Some((2,0)));
+        assert_eq!(menu.hit(1,0), None);
+        menu.paint(&mut frame, &[5,5,5,0, 0,0,0,0, 9,9,9,0], 3, (0,0));
+        assert_eq!(&frame.rgb[9..], &[5,5,5,0,0,0,9,9,9]);
+        let large = Menu::new((100, 60), (-40, -10), (200,120));
+        assert_eq!(large.hit(99,59), Some((198,118)));
+        assert_eq!(large.hit(100,60), None);
     }
 }

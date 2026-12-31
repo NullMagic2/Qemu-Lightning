@@ -159,7 +159,7 @@ IaSetVertexBuffers(D3D10DDI_HDEVICE hDevice,                                    
          pDevice->velems_changed = true;
       }
       if (vb->buffer.resource != resource || vb->buffer_offset != offset) {
-         pipe_resource_reference(&vb->buffer.resource, resource);
+         AssignPipeResource(pDevice->pipe, &vb->buffer.resource, resource);
          vb->buffer_offset = offset;
          if (resource && slot >= pDevice->vertex_buffer_count)
             pDevice->vertex_buffer_count = slot + 1;
@@ -211,10 +211,10 @@ IaSetIndexBuffer(D3D10DDI_HDEVICE hDevice,   // IN
       /* Direct draws count indices. Indirect draws need the original byte offset. */
       pDevice->first_index = Offset / pDevice->index_size;
       if (pDevice->zero_indices)
-         pipe_resource_reference(&pDevice->zero_indices, NULL);
-      pipe_resource_reference(&pDevice->index_buffer, resource);
+         ReleasePipeResource(pDevice->pipe, &pDevice->zero_indices);
+      AssignPipeResource(pDevice->pipe, &pDevice->index_buffer, resource);
    } else {
-      pipe_resource_reference(&pDevice->index_buffer, NULL);
+      ReleasePipeResource(pDevice->pipe, &pDevice->index_buffer);
    }
 }
 

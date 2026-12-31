@@ -34,6 +34,7 @@ struct present_owner {
     VkSwapchainKHR chain;
     VkSwapchainKHR retired;
     VkExtent2D extent;
+    VkFormat swapchain_format;
     VkPresentModeKHR mode;
     VkFormat checked_source_format;
     VkImage images[IMAGE_CAPACITY];
@@ -66,6 +67,7 @@ struct present_owner {
     PFN_vkResetFences reset_fences;
     PFN_vkWaitForFences wait;
     PFN_vkCmdPipelineBarrier2 barrier;
+    PFN_vkCmdCopyImage copy_image;
     PFN_vkCmdBlitImage blit;
 };
 
@@ -153,6 +155,7 @@ static HRESULT create_owner(VkInstance instance, VkPhysicalDevice physical, VkDe
     BIND(reset_fences, D, vkResetFences);
     BIND(wait, D, vkWaitForFences);
     BIND(barrier, D, vkCmdPipelineBarrier2);
+    BIND(copy_image, D, vkCmdCopyImage);
     BIND(blit, D, vkCmdBlitImage);
 #undef BIND
     PFN_vkCreateWin32SurfaceKHR create_surface = LOAD_I(vkCreateWin32SurfaceKHR, "vkCreateWin32SurfaceKHR");
@@ -344,6 +347,7 @@ static HRESULT ensure_chain(struct present_owner *owner, VkPresentModeKHR mode)
 
     owner->chain = replacement;
     owner->extent = extent;
+    owner->swapchain_format = format;
     owner->mode = mode;
     owner->image_count = count;
     owner->recreate = FALSE;
@@ -398,12 +402,6 @@ static VkResult submit_copy(struct present_owner *owner, VkImage source, uint32_
 {
     const VkImage target = owner->images[owner->index];
     const VkImageSubresourceLayers color = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    const VkImageBlit region = {
-        .srcSubresource = color,
-        .srcOffsets = {{0, 0, 0}, {(int32_t)width, (int32_t)height, 1}},
-        .dstSubresource = color,
-        .dstOffsets = {{0, 0, 0}, {(int32_t)owner->extent.width, (int32_t)owner->extent.height, 1}},
-    };
     const VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -429,8 +427,25 @@ static VkResult submit_copy(struct present_owner *owner, VkImage source, uint32_
 
     ql_dx12_image_access_barrier(access,owner->family,owner->command,owner->barrier,FALSE);
     image_barriers(owner, source, target, TRUE);
-    owner->blit(owner->command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+    if (owner->checked_source_format == owner->swapchain_format &&
+        width == owner->extent.width && height == owner->extent.height) {
+        const VkImageCopy region = {
+            .srcSubresource = color,
+            .dstSubresource = color,
+            .extent = {width, height, 1},
+        };
+        owner->copy_image(owner->command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    } else {
+        const VkImageBlit region = {
+            .srcSubresource = color,
+            .srcOffsets = {{0, 0, 0}, {(int32_t)width, (int32_t)height, 1}},
+            .dstSubresource = color,
+            .dstOffsets = {{0, 0, 0}, {(int32_t)owner->extent.width, (int32_t)owner->extent.height, 1}},
+        };
+        owner->blit(owner->command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+    }
     image_barriers(owner, source, target, FALSE);
     ql_dx12_image_access_barrier(access,owner->family,owner->command,owner->barrier,TRUE);
     result = owner->end(owner->command);

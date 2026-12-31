@@ -10,6 +10,7 @@
 #include "Debug.h"
 #include "Draw.h"
 #include "State.h"
+#include "ConstantUpload.h"
 #include "UnorderedAccess.h"
 
 /* D3D11 limit on each thread group count of a direct dispatch. */
@@ -34,6 +35,7 @@ PrepareCompute(Device *pDevice)
         SetError(device, E_OUTOFMEMORY);
         return NULL;
     }
+    FlushStageConstants(pDevice, MESA_SHADER_COMPUTE);
     return shader;
 }
 

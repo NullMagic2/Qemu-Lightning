@@ -196,8 +196,9 @@ static HRESULT bind_allocation(const QLDX12_WDDM_RESOURCE_CALLBACKS *callbacks,
     owner->kernel_resource = args.hKMResource;
     *output = (uintptr_t)owner;
     /* A successful association is owned even if a required returned handle is
-     * missing. The caller's rollback must destroy that actual runtime resource. */
-    if (!allocation || (associated && !owner->kernel_resource)) return E_FAIL;
+     * missing. Note: Dxgkrnl only populates hKMResource for shared resources;
+     * non-shared committed resources return hAllocation != 0 and hKMResource == 0. */
+    if (!allocation) return E_FAIL;
     return owner->map_gpuva ? map_buffer(owner, writable) : S_OK;
 }
 
@@ -376,9 +377,14 @@ HRESULT ql_dx12_wddm_unbind_image(uintptr_t storage)
         /* Destruction of this exact allocation also retires its VA mapping.
          * This is the cancellation path for an unproven pending/invalid map;
          * do not free or report that mapping as completed beforehand. */
-        args.NumAllocations = 1;
-        args.HandleList = &owner->allocation;
-        if (owner->associated) args.hResource=owner->runtime_resource;
+        if (owner->associated && owner->kernel_resource) {
+            args.hResource = owner->runtime_resource;
+            args.NumAllocations = 0;
+            args.HandleList = NULL;
+        } else {
+            args.NumAllocations = 1;
+            args.HandleList = &owner->allocation;
+        }
         if (owner->deallocate2) {
             D3DDDICB_DEALLOCATE2 destroy = {0};
             destroy.NumAllocations = args.NumAllocations;

@@ -37,6 +37,7 @@ typedef struct LightningViewerState {
     bool dmabuf_sent;
     DisplaySurface *current_surface;
     bool announced_text;
+    bool shm_sent;
     int shm_fd;
     void *shm_map;
     uint32_t shm_width;
@@ -198,6 +199,7 @@ static void viewer_release_shm(LightningViewerState *s)
     }
     s->shm_size = 0;
     s->shm_alloc_size = 0;
+    s->shm_sent = false;
 }
 
 static bool viewer_sync_shm_rect(LightningViewerState *s, DisplaySurface *ds,
@@ -377,10 +379,29 @@ static void viewer_replay_snapshot(LightningViewerState *s)
     if (s->current_dmabuf) {
         s->dmabuf_sent = viewer_send_dmabuf(s, s->current_dmabuf);
     } else if (s->current_surface && viewer_sync_shm_surface(s, s->current_surface)) {
-        viewer_send_shm(s);
+        s->shm_sent = viewer_send_shm(s);
     }
 
-    if (s->cursor_visible && s->cursor_shm_fd >= 0 && s->cursor_w > 0 && s->cursor_h > 0) {
+    if (s->cursor_visible && s->cursor_dmabuf) {
+        int nfds = 0, nstr = 0;
+        const int *fds = qemu_dmabuf_get_fds(s->cursor_dmabuf, &nfds);
+        const uint32_t *strides = qemu_dmabuf_get_strides(s->cursor_dmabuf, &nstr);
+        if (nfds >= 1 && nstr >= 1) {
+            QlViewerCursorImage cur;
+            memset(&cur, 0, sizeof(cur));
+            cur.width = qemu_dmabuf_get_width(s->cursor_dmabuf);
+            cur.height = qemu_dmabuf_get_height(s->cursor_dmabuf);
+            cur.hot_x = s->cursor_hot_x;
+            cur.hot_y = s->cursor_hot_y;
+            cur.stride = strides[0];
+            cur.format = qemu_dmabuf_get_fourcc(s->cursor_dmabuf);
+            cur.is_dmabuf = 1;
+            cur.visible = 1;
+            cur.modifier = qemu_dmabuf_get_modifier(s->cursor_dmabuf);
+            viewer_send_msg(s, QL_VIEWER_MSG_CURSOR_IMAGE, &cur, sizeof(cur),
+                            fds, 1);
+        }
+    } else if (s->cursor_visible && s->cursor_shm_fd >= 0 && s->cursor_w > 0 && s->cursor_h > 0) {
         QlViewerCursorImage cur;
         memset(&cur, 0, sizeof(cur));
         cur.width = s->cursor_w;
@@ -465,6 +486,7 @@ static void viewer_handle_message(LightningViewerState *s, const QlViewerHeader 
         if (hdr->payload_len == sizeof(QlViewerPointerWheel)) {
             QlViewerPointerWheel ev;
             InputButton btn;
+            int steps;
             memcpy(&ev, body, sizeof(ev));
             if (ev.delta == 0) {
                 break;
@@ -474,10 +496,16 @@ static void viewer_handle_message(LightningViewerState *s, const QlViewerHeader 
             } else {
                 btn = ev.delta > 0 ? INPUT_BUTTON_WHEEL_RIGHT : INPUT_BUTTON_WHEEL_LEFT;
             }
-            qemu_input_queue_btn(s->con, btn, true);
-            qemu_input_event_sync();
-            qemu_input_queue_btn(s->con, btn, false);
-            qemu_input_event_sync();
+            steps = ev.delta > 0 ? ev.delta : -ev.delta;
+            if (steps > 64) {
+                steps = 64;
+            }
+            for (int i = 0; i < steps; i++) {
+                qemu_input_queue_btn(s->con, btn, true);
+                qemu_input_event_sync();
+                qemu_input_queue_btn(s->con, btn, false);
+                qemu_input_event_sync();
+            }
         }
         break;
     case QL_VIEWER_MSG_RESIZE_HINT:
@@ -607,6 +635,7 @@ static void viewer_disconnect_client(LightningViewerState *s)
     s->rx_reading_body = false;
     s->drag_armed = false;
     s->dmabuf_sent = false;
+    s->shm_sent = false;
     /* Never leave guest frame pacing stalled while no viewer is attached. */
     if (s->has_pending_serial) {
         uint64_t serial = s->pending_serial;
@@ -670,6 +699,7 @@ static void lv_gfx_update(DisplayChangeListener *dcl, int x, int y, int w, int h
     LightningViewerState *s = container_of(dcl, LightningViewerState, dcl);
     QlViewerFrameUpdate upd;
     int prev_fd;
+    uint32_t prev_w, prev_h, prev_stride;
 
     if (s->current_dmabuf || !s->current_surface || s->client_fd < 0) {
         return;
@@ -678,11 +708,15 @@ static void lv_gfx_update(DisplayChangeListener *dcl, int x, int y, int w, int h
         return;
     }
     prev_fd = s->shm_fd;
+    prev_w = s->shm_width;
+    prev_h = s->shm_height;
+    prev_stride = s->shm_stride;
     if (!viewer_sync_shm_rect(s, s->current_surface, x, y, w, h, false)) {
         return;
     }
-    if (s->shm_fd != prev_fd) {
-        viewer_send_shm(s);
+    if (!s->shm_sent || s->shm_fd != prev_fd || s->shm_width != prev_w ||
+        s->shm_height != prev_h || s->shm_stride != prev_stride) {
+        s->shm_sent = viewer_send_shm(s);
     }
     memset(&upd, 0, sizeof(upd));
     upd.serial = ++s->next_serial;
@@ -701,7 +735,7 @@ static void lv_gfx_switch(DisplayChangeListener *dcl, DisplaySurface *ds)
     if (!s->current_dmabuf && ds) {
         viewer_send_mode(s, false);
         if (viewer_sync_shm_surface(s, ds)) {
-            viewer_send_shm(s);
+            s->shm_sent = viewer_send_shm(s);
         }
     }
 }
@@ -790,6 +824,7 @@ static void lv_gl_scanout_disable(DisplayChangeListener *dcl)
 
     s->current_dmabuf = NULL;
     s->dmabuf_sent = false;
+    s->shm_sent = false;
     viewer_send_msg(s, QL_VIEWER_MSG_SCANOUT_DISABLE, NULL, 0, NULL, 0);
 }
 
@@ -801,6 +836,7 @@ static void lv_gl_scanout_dmabuf(DisplayChangeListener *dcl, QemuDmaBuf *dmabuf)
         return;
     }
     s->current_dmabuf = dmabuf;
+    s->shm_sent = false;
     viewer_send_mode(s, false);
     s->dmabuf_sent = viewer_send_dmabuf(s, dmabuf);
 }
@@ -827,11 +863,13 @@ static void lv_gl_cursor_dmabuf(DisplayChangeListener *dcl, QemuDmaBuf *dmabuf,
         return;
     }
     s->cursor_visible = true;
+    s->cursor_hot_x = have_hot ? hot_x : 0;
+    s->cursor_hot_y = have_hot ? hot_y : 0;
     memset(&cur, 0, sizeof(cur));
     cur.width = qemu_dmabuf_get_width(dmabuf);
     cur.height = qemu_dmabuf_get_height(dmabuf);
-    cur.hot_x = have_hot ? hot_x : 0;
-    cur.hot_y = have_hot ? hot_y : 0;
+    cur.hot_x = s->cursor_hot_x;
+    cur.hot_y = s->cursor_hot_y;
     cur.stride = strides[0];
     cur.format = qemu_dmabuf_get_fourcc(dmabuf);
     cur.is_dmabuf = 1;

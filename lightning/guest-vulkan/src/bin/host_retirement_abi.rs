@@ -28,8 +28,18 @@ fn run_retirement_check() {
  let context=service.create_context().unwrap();
  let (sync,_)=service.create_sync(context,0,true).unwrap();
  let (removed,_)=service.create_sync(context,0,true).unwrap();
+ // Neither command-only batches nor a no-op create an observable signal.
+ for _ in 0..32 {
+     service.submit(context,7,&[0,0,0,0],&[]).unwrap();
+ }
+ service.submit(context,7,&[],&[]).unwrap();
+ assert_eq!(SUBMITS.swap(0,Ordering::SeqCst),32);
+ assert_eq!(FENCE.load(Ordering::SeqCst),0);
+ assert!(service.submit(context,7,&[0,0,0,0],&[SyncPoint{sync:0,value:1}]).is_err());
+ assert_eq!(SUBMITS.load(Ordering::SeqCst),0);
  let points=[SyncPoint{sync,value:17},SyncPoint{sync:removed,value:19}];
  service.submit(context,7,&[0,0,0,0],&points).unwrap();
+ assert_eq!(FENCE.load(Ordering::SeqCst),1);
  assert_eq!(service.read_sync(context,sync).unwrap(),0);
  FAIL_SUBMIT.store(true,Ordering::SeqCst);
  assert!(service.submit(context,7,&[0,0,0,0],&[]).is_err());

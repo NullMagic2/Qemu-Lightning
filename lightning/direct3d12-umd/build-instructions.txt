@@ -192,8 +192,9 @@ Implementation
     PresentNativeImage accepts an initialized native render-target image, its
     owning DDI device, a live same-process HWND and an interval of zero or one.
     The exact selected ICD must support Win32 surface and swapchain extensions.
-    Venus WSI owns the swapchain. The selected Vulkan queue blits the rendered
-    image into an acquired buffer and restores its attachment layout. FIFO at
+    Venus WSI owns the swapchain. The selected Vulkan queue copies matching
+    images directly and blits only for scaling or format conversion. It
+    restores the source attachment layout before presenting. FIFO at
     interval one and immediate mode at interval zero require surface support.
     PresentNativeImageOnQueue binds each HWND to an exact DIRECT queue and
     returns busy while earlier list execution or logical fence work is pending.

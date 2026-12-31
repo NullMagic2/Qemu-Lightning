@@ -214,6 +214,8 @@ pub struct Viewer {
     buffers: Buffers,
     /// The window can draw GPU frames itself.
     direct: bool,
+    /// The window's GPU supports explicit DRM format modifiers (tiled/DCC buffers).
+    modifiers: bool,
     serial: Option<u64>,
     cursor: Option<Cursor>,
     cursor_visible: bool,
@@ -232,6 +234,7 @@ impl Viewer {
             importer: None,
             buffers: Buffers::default(),
             direct: false,
+            modifiers: false,
             serial: None,
             cursor: None,
             cursor_visible: false,
@@ -247,7 +250,7 @@ impl Viewer {
 
     fn accept(&mut self, meta: wire::ScanoutDmabufPayload, fds: Vec<Arc<OwnedFd>>) -> Result<()> {
         let direct = match self.direct {
-            true => self.buffers.frame(&meta, &fds).ok(),
+            true => self.buffers.frame(&meta, &fds, self.modifiers).ok(),
             false => None,
         };
         let copy = match direct {
@@ -268,10 +271,10 @@ impl Viewer {
         match &mut self.frame {
             Frame::Shared(shared) => shared.sync_direct(area),
             Frame::Gpu(frame) => {
-                if frame.direct.is_some() {
-                    direct::wait_until_drawn(&frame.fds);
-                } else if let (Some(copy), Some(importer)) = (&mut frame.copy, &self.importer) {
-                    importer.read(copy, area)?;
+                if frame.direct.is_none() {
+                    if let (Some(copy), Some(importer)) = (&mut frame.copy, &self.importer) {
+                        importer.read(copy, area)?;
+                    }
                 }
             }
             Frame::None => {}
@@ -357,13 +360,22 @@ impl Viewer {
                 changes.push(Change::Frame);
             }
             ServerEvent::CursorImage { meta, fd } => {
-                // GPU cursor buffers are linear, so both kinds can be mapped.
-                if let Some(next) = fd.and_then(|fd| cursor(&meta, fd).ok()) {
-                    let changed = self.cursor.as_ref() != Some(&next) || !self.cursor_visible;
-                    self.cursor = Some(next);
-                    self.cursor_visible = true;
-                    if changed {
-                        changes.push(Change::Cursor(self.cursor.clone()));
+                if meta.visible == 0 {
+                    if self.cursor.is_some() && self.cursor_visible {
+                        self.cursor_visible = false;
+                        changes.push(Change::Cursor(None));
+                    }
+                } else if let Some(fd) = fd {
+                    if let Ok(next) = self.decode_cursor(&meta, fd) {
+                        if next.pixels.iter().any(|p| p[3] != 0) {
+                            let changed =
+                                self.cursor.as_ref() != Some(&next) || !self.cursor_visible;
+                            self.cursor = Some(next);
+                            self.cursor_visible = true;
+                            if changed {
+                                changes.push(Change::Cursor(self.cursor.clone()));
+                            }
+                        }
                     }
                 }
             }
@@ -371,7 +383,13 @@ impl Viewer {
                 let visible = position.visible != 0;
                 if self.cursor_visible != visible {
                     self.cursor_visible = visible;
-                    changes.push(Change::Cursor(self.cursor.clone().filter(|_| visible)));
+                    if visible {
+                        if let Some(shape) = self.cursor.clone() {
+                            changes.push(Change::Cursor(Some(shape)));
+                        }
+                    } else if self.cursor.is_some() {
+                        changes.push(Change::Cursor(None));
+                    }
                 }
             }
             ServerEvent::DragOffer(paths) => {
@@ -381,6 +399,65 @@ impl Viewer {
             }
         }
         Ok(())
+    }
+
+    fn decode_cursor(&mut self, meta: &wire::CursorImagePayload, fd: OwnedFd) -> Result<Cursor> {
+        ensure!(
+            (1..=MAX_CURSOR).contains(&meta.width) && (1..=MAX_CURSOR).contains(&meta.height),
+            "Invalid cursor size"
+        );
+        if meta.is_dmabuf != 0 {
+            let fd = Arc::new(fd);
+            let scanout = wire::ScanoutDmabufPayload {
+                width: meta.width,
+                height: meta.height,
+                backing_width: meta.width,
+                backing_height: meta.height,
+                x: 0,
+                y: 0,
+                fourcc: meta.format,
+                num_planes: 1,
+                modifier: meta.modifier,
+                y0_top: 1,
+                _pad: 0,
+                offsets: [0; wire::VIEWER_MAX_PLANES],
+                strides: [meta.stride, 0, 0, 0],
+            };
+            if let Ok(mut tex) = self
+                .importer()
+                .and_then(|imp| imp.import(&scanout, std::slice::from_ref(&fd)))
+            {
+                let area = whole((meta.width, meta.height));
+                if self
+                    .importer
+                    .as_ref()
+                    .is_some_and(|imp| imp.read(&mut tex, area).is_ok())
+                {
+                    let src = tex.source();
+                    let pixels: Vec<[u8; 4]> = src
+                        .bytes
+                        .chunks_exact(PIXEL_BYTES)
+                        .map(|p| [p[0], p[1], p[2], p[3]])
+                        .collect();
+                    if pixels.len() == (meta.width * meta.height) as usize {
+                        return Ok(Cursor {
+                            width: meta.width,
+                            height: meta.height,
+                            hot: (
+                                meta.hot_x.min(meta.width - 1),
+                                meta.hot_y.min(meta.height - 1),
+                            ),
+                            pixels,
+                        });
+                    }
+                }
+            }
+            if let Ok(fd) = Arc::try_unwrap(fd) {
+                return cursor(meta, fd);
+            }
+            anyhow::bail!("Could not read GPU cursor buffer");
+        }
+        cursor(meta, fd)
     }
 }
 
@@ -475,8 +552,9 @@ impl Guest for Viewer {
         }
     }
 
-    fn set_direct(&mut self, direct: bool) -> Result<()> {
+    fn set_direct(&mut self, direct: bool, modifiers: bool) -> Result<()> {
         self.direct = direct;
+        self.modifiers = modifiers;
 
         match &mut self.frame {
             Frame::Shared(shared) => shared.set_direct(direct),
@@ -531,9 +609,9 @@ impl Guest for Viewer {
                 self.client.send_pointer_btn(button, *down)
             }
             Input::Wheel { horizontal, steps } => {
-                for _ in 0..steps.unsigned_abs() {
+                if *steps != 0 {
                     self.client
-                        .send_pointer_wheel(u32::from(*horizontal), steps.signum())?;
+                        .send_pointer_wheel(u32::from(*horizontal), *steps)?;
                 }
                 Ok(())
             }

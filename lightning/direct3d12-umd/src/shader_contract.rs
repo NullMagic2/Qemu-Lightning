@@ -1524,4 +1524,98 @@ mod dxil_container_tests {
         );
         assert_eq!((stage, count), (STAGE_VERTEX, 2));
     }
+
+    #[test]
+    fn dxil_container_routing_matches_advertised_sm6x_caps_and_semantics_v17() {
+        use crate::native_caps::{
+            IMPLEMENTED_SHADER_MODEL_COUNT, SHADER_MODEL_5_1, SHADER_MODEL_6_0, SHADER_MODEL_6_1,
+            SHADER_MODEL_6_2, supported_shader_models,
+        };
+        use crate::shader_loader::valid_native_abi;
+        use crate::shader_native_contract::{
+            NATIVE_STAGE_MASK, NATIVE_VERSION, NativeAbi, SEMANTICS_VERSION, SIGNATURE_LIMIT,
+            TOKEN_LIMIT,
+        };
+        use crate::shader_native_fingerprint::UPSTREAM_PATCH_SHA256;
+
+        // Native R0 adapter advertises SM 5.1 + SM 6.0..=6.2 via D3D12DDICAPS_TYPE_0011_SHADER_MODELS.
+        let advertised = supported_shader_models(1);
+        assert_eq!(advertised.len() as u32, IMPLEMENTED_SHADER_MODEL_COUNT);
+        assert_eq!(
+            advertised,
+            &[
+                SHADER_MODEL_5_1,
+                SHADER_MODEL_6_0,
+                SHADER_MODEL_6_1,
+                SHADER_MODEL_6_2,
+            ]
+        );
+
+        // Every advertised SM 6.x version routes cleanly across all 6 stages via ql_dx12_shader_code_probe.
+        for (model_enum, expected_minor) in [
+            (SHADER_MODEL_6_0, 0u32),
+            (SHADER_MODEL_6_1, 1u32),
+            (SHADER_MODEL_6_2, 2u32),
+        ] {
+            assert!(advertised.contains(&model_enum));
+            for (kind, expected_stage) in [
+                (0, STAGE_PIXEL),
+                (1, STAGE_VERTEX),
+                (2, STAGE_GEOMETRY),
+                (3, STAGE_HULL),
+                (4, STAGE_DOMAIN),
+                (5, STAGE_COMPUTE),
+            ] {
+                let blob = build_dxil_container(
+                    DXIL_FOURCC,
+                    kind,
+                    SHADER_MODEL_6_MAJOR,
+                    expected_minor,
+                    LLVM_BITCODE_MAGIC,
+                );
+                let words: std::vec::Vec<u32> = blob
+                    .chunks_exact(4)
+                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect();
+                let mut probed_stage = STAGE_INVALID;
+                let mut probed_count = 0;
+                assert_eq!(
+                    unsafe {
+                        ql_dx12_shader_code_probe(
+                            words.as_ptr(),
+                            &mut probed_stage,
+                            &mut probed_count,
+                        )
+                    },
+                    1
+                );
+                assert_eq!(probed_stage, expected_stage);
+                assert_eq!(probed_count as usize, words.len());
+                assert!(supported_shader_model(
+                    SHADER_MODEL_6_MAJOR,
+                    expected_minor,
+                    probed_stage
+                ));
+            }
+        }
+
+        // Shader loader requires SEMANTICS_VERSION 17 (DXIL routing) and rejects stale v16 DLLs.
+        assert_eq!(SEMANTICS_VERSION, 17);
+        let mut nabi = NativeAbi {
+            version: NATIVE_VERSION,
+            bytes: core::mem::size_of::<NativeAbi>() as u32,
+            stage_mask: NATIVE_STAGE_MASK,
+            signature_limit: SIGNATURE_LIMIT,
+            token_limit: TOKEN_LIMIT,
+            input_limit: MAX_INPUT as u32,
+            output_limit: MAX_OUTPUT as u32,
+            semantics_version: SEMANTICS_VERSION,
+            base_commit: COMPILER_COMMIT,
+            integration_patch_sha256: UPSTREAM_PATCH_SHA256,
+            alignment: 0,
+        };
+        assert!(valid_native_abi(&nabi));
+        nabi.semantics_version = 16;
+        assert!(!valid_native_abi(&nabi));
+    }
 }

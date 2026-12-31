@@ -71,7 +71,7 @@ impl Process {
             loop {
                 let frame = wire::number(&mut output).and_then(|present| match present {
                     0 => Ok(None),
-                    1 => wire::read_frame(&mut output).map(Some),
+                    1 => wire::read_rgb(&mut output).map(Some),
                     _ => Err(wire::invalid()),
                 });
                 let failed = frame.is_err();
@@ -148,7 +148,7 @@ impl Capture {
         self.process = None;
         self.retry_after.clear();
     }
-    pub fn frame(&mut self, id: u64, enabled: &AtomicBool) -> io::Result<Option<wire::Frame>> {
+    pub fn frame(&mut self, id: u64, enabled: &AtomicBool, force: bool) -> io::Result<Option<wire::Frame>> {
         if !enabled.load(Ordering::Acquire) {
             self.stop();
             return Ok(None);
@@ -164,6 +164,7 @@ impl Capture {
         let process = self.process.as_mut().unwrap();
         let result = (|| {
             wire::put_identity(&mut process.input, id)?;
+            wire::put(&mut process.input, u32::from(force))?;
             process.input.flush()?;
             let frame = receive(&process.frames, enabled, CAPTURE_TIMEOUT)?;
 
@@ -238,13 +239,13 @@ mod tests {
         let enabled = AtomicBool::new(true);
         const WINDOW_FIXTURE: u64 = 42;
         assert!(
-            matches!(capture.frame(WINDOW_FIXTURE, &enabled), Err(error) if error.kind() == io::ErrorKind::TimedOut)
+            matches!(capture.frame(WINDOW_FIXTURE, &enabled, true), Err(error) if error.kind() == io::ErrorKind::TimedOut)
         );
         assert!(capture.process.is_none());
         super::super::win32::process::wait_process(pid).unwrap();
         capture.stop();
         // No HWND zero is eligible, but a fresh real helper must reply without stalling.
-        assert!(capture.frame(0, &enabled).unwrap().is_none());
+        assert!(capture.frame(0, &enabled, true).unwrap().is_none());
         assert!(capture.process.is_some());
         capture.stop();
     }

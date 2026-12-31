@@ -8,7 +8,7 @@ mod bell;
 pub mod direct;
 pub mod dmabuf;
 pub mod engine;
-mod files;
+pub(crate) mod files;
 pub mod picture;
 mod screen;
 mod footer;
@@ -21,7 +21,6 @@ use crate::{
     corners, drag,
     i18n::tr,
     icons::{self, Glyph, Ink},
-    layers,
     pages::controls,
     sky::Shape,
     state::Power,
@@ -64,6 +63,12 @@ struct Inner {
     key: RefCell<String>,
     expanded: Cell<bool>,
     visible: Cell<bool>,
+    dialog_covered: Cell<bool>,
+    window_focused: Cell<bool>,
+    seamless_active: Cell<bool>,
+    seamless_rendering: Cell<bool>,
+    seamless_floor: Cell<Option<(u32, u32)>>,
+    live_direct: RefCell<Option<(hextk::DmabufFrame, (u32, u32))>>,
     expand_epoch: Cell<u64>,
     expand_hovered: Cell<bool>,
     machine: Cell<Option<Uuid>>,
@@ -101,11 +106,10 @@ impl Display {
         widgets::align(&expand, WidgetLayoutAxis::Horizontal, WidgetAlignment::End)?;
         widgets::align(&expand, WidgetLayoutAxis::Vertical, WidgetAlignment::Start)?;
         widgets::margins(&expand, [0, EXPAND_EDGE, EXPAND_EDGE, 0])?;
-        let layers = layers::stacked(vec![
-            OwnedWidget::new(screen.area()),
-            OwnedWidget::new(notice.clone()),
-            OwnedWidget::new(expand.clone()),
-        ])?;
+        let layers = hextk::Overlay::new();
+        layers.add(&OwnedWidget::new(screen.area()))?;
+        layers.add_overlay(&OwnedWidget::new(notice.clone()))?;
+        layers.add_overlay(&OwnedWidget::new(expand.clone()))?;
         let panel = widgets::panel(layers, "ql-screen")?;
         let slot = screen.slot();
         widgets::grow(&slot, panel.clone())?;
@@ -122,6 +126,12 @@ impl Display {
             key: RefCell::default(),
             expanded: Cell::new(false),
             visible: Cell::new(true),
+            dialog_covered: Cell::new(false),
+            window_focused: Cell::new(true),
+            seamless_active: Cell::new(false),
+            seamless_rendering: Cell::new(false),
+            seamless_floor: Cell::new(None),
+            live_direct: RefCell::default(),
             expand_epoch: Cell::new(0),
             expand_hovered: Cell::new(false),
             machine: Cell::new(None),
@@ -228,6 +238,10 @@ impl Display {
         // Send key/button ups and disarm the old VM before dropping its engine.
         self.0.screen.release_input();
         self.0.engine.take();
+        self.0.live_direct.take();
+        if let (Some(id), Some(app)) = (self.machine(), self.0.app.borrow().clone()) {
+            app.seamless().clear_gpu_scanout(id);
+        }
         self.0.shown.set(false);
         self.0.source_size.set(None);
         self.0.sound.set(false);
@@ -295,18 +309,23 @@ impl Display {
         self.0.detached.set(false);
         self.disconnect();
         self.0.problem.take();
+        let caps = app.window().dmabuf_capabilities();
         let engine = match Engine::start(
             address,
             self.0.screen.target(),
-            app.window().dmabuf_capabilities().zero_copy_supported,
+            caps.zero_copy_supported,
+            caps.modifiers_supported,
         ) {
             Ok(engine) => Rc::new(engine),
             Err(error) => return self.failed(id, &error.to_string()),
         };
-        if app.top_layer(|_| ()).is_none() {
-            report(self.0.screen.set_covered(false));
-        }
+        report(self.set_covered(app.top_layer(|_| ()).is_some()));
         *self.0.engine.borrow_mut() = Some(engine.clone());
+        if self.0.seamless_active.get() {
+            if let Some((fw, fh)) = self.0.seamless_floor.get() {
+                engine.resize_guest(fw, fh);
+            }
+        }
         self.0.screen.follow(&engine);
         let bell = engine.bell.clone();
         let current = Rc::downgrade(&engine);
@@ -323,20 +342,92 @@ impl Display {
         self.render_later();
     }
 
-    /// What the display hides of the window, while it is shown.
-    pub fn shape(&self) -> Option<Shape> {
-        self.0.screen.shape()
+    /// What the display hides of `target`, while it is shown.
+    pub fn shape_in(&self, target: &hextk::widget::WidgetState) -> Option<Shape> {
+        self.0.screen.shape_in(target)
+    }
+
+    fn sync_cover_state(&self) -> UiResult {
+        // When application sharing is active, never render twice: only draw the main-window
+        // Display while the Qemu-Lightning window holds focus, and keep the background engine
+        // running only while either the visible focused Display or a focused/initial shared
+        // window group actually needs frames.
+        let ui_hidden = self.0.dialog_covered.get() || !self.0.visible.get();
+        let draw_paused = self.0.seamless_active.get() && !self.0.window_focused.get();
+        let seamless_rendering =
+            self.0.seamless_active.get() && self.0.seamless_rendering.get();
+        let pause_engine = (ui_hidden || draw_paused) && !seamless_rendering;
+        self.0.screen.set_draw_paused(draw_paused)?;
+        self.0.screen.set_covered(ui_hidden, pause_engine)
     }
 
     /// Say whether a dialog hides the display.
     pub fn set_covered(&self, covered: bool) -> UiResult {
-        self.0.screen.set_covered(covered)
+        self.0.dialog_covered.set(covered);
+        self.sync_cover_state()
+    }
+
+    pub(crate) fn set_window_focused(&self, focused: bool) {
+        if self.0.window_focused.replace(focused) != focused {
+            report(self.sync_cover_state());
+        }
+    }
+
+    pub(crate) fn set_seamless_rendering(&self, rendering: bool) {
+        if self.0.seamless_rendering.replace(rendering) != rendering {
+            report(self.sync_cover_state());
+        }
+    }
+
+    pub(crate) fn set_seamless_active(&self, active: bool) {
+        if !active {
+            self.0.seamless_rendering.set(false);
+            if self.0.seamless_floor.take().is_some() {
+                if let Some(engine) = self.0.engine.borrow().as_ref() {
+                    engine.resize_guest(0, 0);
+                }
+            }
+        }
+        if self.0.seamless_active.replace(active) != active {
+            report(self.sync_cover_state());
+        }
+    }
+
+    pub(crate) fn live_dmabuf(&self, id: Uuid) -> Option<(hextk::DmabufFrame, (u32, u32))> {
+        if self.machine() != Some(id) {
+            return None;
+        }
+        self.0.live_direct.borrow().clone()
+    }
+
+    /// Expand the guest virtual display so floating and maximized shared windows fit 1:1.
+    pub(crate) fn ensure_seamless_display_size(&self, id: Uuid, width: u32, height: u32) {
+        if self.machine() != Some(id) || width < 640 || height < 480 {
+            return;
+        }
+        let (width, height) = (width.clamp(640, 3840), height.clamp(480, 2160));
+        let next = match self.0.seamless_floor.get() {
+            Some((fw, fh)) => (fw.max(width), fh.max(height)),
+            None => (width, height),
+        };
+        let floor_grew = self.0.seamless_floor.replace(Some(next)) != Some(next);
+        let current = self.0.source_size.get().unwrap_or((0, 0));
+        if !floor_grew && current.0 >= next.0 && current.1 >= next.1 {
+            return;
+        }
+        if let Some(engine) = self.0.engine.borrow().as_ref() {
+            engine.resize_guest(next.0, next.1);
+        }
     }
 
     /// Restore the host cursor immediately when leaving the Display tab.
     pub fn set_visible(&self, visible: bool) {
+        if self.0.visible.replace(visible) == visible {
+            return;
+        }
+        report(self.sync_cover_state());
         self.0.screen.set_visible(visible);
-        if self.0.visible.replace(visible) != visible && visible {
+        if visible {
             self.reveal_expand();
         }
     }
@@ -379,7 +470,18 @@ impl Display {
             self.0.source_size.set(outbox.source_size);
         }
         if outbox.blank {
+            self.0.live_direct.take();
+            if let Some(app) = self.0.app.borrow().clone() {
+                app.seamless().clear_gpu_scanout(id);
+            }
             self.0.screen.clear();
+        }
+        let seamless_direct = outbox
+            .direct
+            .as_ref()
+            .map(|d| (d.frame.clone(), d.size, d.damage));
+        if let Some((ref frame, size, _)) = seamless_direct {
+            *self.0.live_direct.borrow_mut() = Some((frame.clone(), size));
         }
         let drawn = !outbox.strips.is_empty() || outbox.direct.is_some();
 
@@ -397,6 +499,12 @@ impl Display {
                 .screen
                 .show(outbox.placed, outbox.strips, outbox.direct),
         );
+        if let (Some((frame, size, damage)), Some(app)) =
+            (seamless_direct, self.0.app.borrow().clone())
+        {
+            app.seamless()
+                .present_gpu_scanout(id, frame, size, Some(damage));
+        }
         if let Some(cursor) = outbox.cursor {
             self.0.screen.set_cursor(cursor);
         }
@@ -427,7 +535,10 @@ impl Display {
 
     fn input(&self, input: Input) {
         if let Input::Armed(held) = input {
-            files::set_armed(self, held);
+            if let Some(state) = self.drag_state() {
+                files::set_armed(self, state, held);
+                return;
+            }
         }
         if let Some(engine) = self.0.engine.borrow().as_ref() {
             engine.input(input);
@@ -521,6 +632,7 @@ impl Display {
             return Ok(());
         }
         let paused = power == Some(Power::Paused) && problem.is_none();
+        widgets::set_class(&self.0.panel.widget(), "live", live && !paused)?;
         widgets::set_class(&self.0.notice.widget(), "paused", paused && live)?;
         widgets::set_shown(&self.0.notice.widget(), !live || paused)?;
         widgets::clear(&self.0.message)?;
@@ -633,7 +745,10 @@ impl Display {
     }
 
     fn drag_state(&self) -> Option<std::sync::Arc<drag::State>> {
-        let id = self.machine()?;
+        self.drag_state_for(self.machine()?)
+    }
+
+    pub(crate) fn drag_state_for(&self, id: Uuid) -> Option<std::sync::Arc<drag::State>> {
         let registry = self.0.drags.lock().ok()?;
         registry.get(&id).and_then(std::sync::Weak::upgrade)
     }
@@ -642,6 +757,57 @@ impl Display {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dismissing_a_dialog_does_not_resume_the_hidden_desktop() -> UiResult {
+        let display = Display::new(drag::Registry::default())?;
+        display.set_visible(false);
+        assert!(display.0.screen.covered());
+        // Seamless shared windows keep the background engine alive without causing
+        // hidden main-window UI redraws while another tab is open.
+        display.set_seamless_active(true);
+        assert!(display.0.screen.covered());
+        display.set_seamless_active(false);
+        display.set_covered(true)?;
+        display.set_covered(false)?;
+        assert!(display.0.screen.covered());
+        display.set_visible(true);
+        assert!(!display.0.screen.covered());
+        Ok(())
+    }
+
+    #[test]
+    fn focus_gated_sharing_never_renders_both_windows_at_once() -> UiResult {
+        let display = Display::new(drag::Registry::default())?;
+        // Without sharing active, unfocusing the manager window does not pause Display drawing.
+        display.set_window_focused(false);
+        assert!(!display.0.screen.draw_paused());
+        assert!(!display.0.screen.engine_paused());
+
+        // With sharing active and a shared window focused: Display pauses drawing while engine pumps.
+        display.set_seamless_active(true);
+        display.set_seamless_rendering(true);
+        assert!(display.0.screen.draw_paused());
+        assert!(!display.0.screen.covered());
+        assert!(!display.0.screen.engine_paused());
+
+        // Neither manager nor shared window focused: both pause and engine idles.
+        display.set_seamless_rendering(false);
+        assert!(display.0.screen.draw_paused());
+        assert!(display.0.screen.engine_paused());
+
+        // Manager window focused on Display tab: Display renders, shared windows stay paused.
+        display.set_window_focused(true);
+        assert!(!display.0.screen.draw_paused());
+        assert!(!display.0.screen.engine_paused());
+
+        // Stopping sharing restores normal Display drawing regardless of focus.
+        display.set_window_focused(false);
+        display.set_seamless_active(false);
+        assert!(!display.0.screen.draw_paused());
+        assert!(!display.0.screen.engine_paused());
+        Ok(())
+    }
 
     #[test]
     fn overlay_only_appears_in_fullscreen() -> UiResult {

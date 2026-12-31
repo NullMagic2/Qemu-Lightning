@@ -8,6 +8,7 @@ window.ql { background-color: transparent; background-image: none; }
 buttonbox.ql-sky { background-color: @ql_sky2; background-image:
   radial-gradient(ellipse at 100% 30%, @ql_warm 0%, alpha(@ql_warm, 0) 50%),
   linear-gradient(180deg, @ql_sky0, @ql_sky1 26%, @ql_sky2 64%, @ql_sky3); }
+image.ql-sky-rounded { border-radius: 20px; }
 window.ql { border-radius: 20px; border: 1px solid alpha(#ffffff, .75); }
 .ql decoration { border-radius: 20px; box-shadow: none; }
 .ql box, .ql stack, .ql viewport, .ql scrolledwindow, .ql overlay { background-color: transparent; background-image: none; border-width: 0; box-shadow: none; }
@@ -36,10 +37,7 @@ window.ql { border-radius: 20px; border: 1px solid alpha(#ffffff, .75); }
 
 /* Library */
 buttonbox.ql-side { border-radius: 0 0 0 20px; padding: 23px 12px 17px 14px; background-image: linear-gradient(@ql_glass7, alpha(@ql_cool, .35) 70%, alpha(@ql_cool, .1)); }
-buttonbox.ql-divider { min-width: 6px; padding: 0; background-image: linear-gradient(90deg, transparent 0, transparent 2px, alpha(#6a4a9c, .22) 2px, alpha(#6a4a9c, .22) 3px, transparent 3px); }
-buttonbox.ql-divider.active { background-image: linear-gradient(90deg, transparent 0, transparent 1px, alpha(@ql_accent, .55) 1px, alpha(@ql_accent, .55) 4px, transparent 4px); }
-.ql buttonbox.ql-search { padding: 0 13px; min-height: 36px; border-radius: 12px; background-color: @ql_glass42; border: 1px solid @ql_glass68; }
-.ql buttonbox.ql-search entry { background-color: transparent; background-image: none; border: 0 solid transparent; box-shadow: none; outline-width: 0; padding: 0; min-height: 34px; color: @ql_ink; font-size: 17px; }
+.ql entry.ql-search { padding: 0 13px; min-height: 36px; border-radius: 12px; background-color: @ql_glass42; border: 1px solid @ql_glass68; color: @ql_ink; font-size: 17px; }
 .ql button.ql-item { padding: 0 15px; min-height: 50px; border: 1px solid transparent; border-radius: 12px; }
 .ql button.ql-item label { font-size: 18px; font-weight: 600; }
 .ql button.ql-item.selected { background-image: linear-gradient(@ql_glass68, @ql_glass53); border-color: @ql_glass80; box-shadow: 0 2px 5px alpha(#443571, .06); }
@@ -67,15 +65,10 @@ buttonbox.ql-divider.active { background-image: linear-gradient(90deg, transpare
 /* Tabs */
 .ql buttonbox.ql-main { padding: 21px 15px 16px 14px; }
 .ql buttonbox.ql-main.expanded { padding: 0; }
-.ql buttonbox.ql-tabs { padding: 3px; border: 1px solid @ql_glass80; border-radius: 23px; background-color: alpha(@ql_track, .8); }
-buttonbox.ql-slider { border-radius: 19px; border: 1px solid shade(@ql_accent, .92); background-image: linear-gradient(180deg, @ql_rose, @ql_accent 50%, @ql_depth); box-shadow: inset 0 1px 2px alpha(#ffffff, .45), 0 1px 3px alpha(#5a1234, .18); }
-.ql button.ql-tab { min-height: 39px; padding: 0 12px; border-radius: 19px; }
-.ql button.ql-tab label { font-size: 17px; font-weight: 500; }
-.ql button.ql-tab.selected label { color: #ffffff; font-weight: 600; text-shadow: 0 1px 1px alpha(#44102d, .3); }
-.ql button.ql-tab.selected:hover { background-color: transparent; }
 
 /* Display */
 .ql buttonbox.ql-screen { border-radius: 12px; border-width: 0; background-color: #211f3b; box-shadow: 0 0 0 1px alpha(#ffffff, .84), 0 3px 9px alpha(#372e6c, .10); }
+.ql buttonbox.ql-screen.live { background-color: transparent; box-shadow: none; }
 .ql buttonbox.ql-screen.expanded { border-width: 0; border-radius: 20px; box-shadow: none; }
 .ql button.ql-quick { min-width: 36px; min-height: 36px; padding: 0; border-radius: 10px; }
 .ql button.ql-expand { min-width: 38px; min-height: 36px; border-radius: 9px; background-color: alpha(#162349, .66); }
@@ -143,7 +136,6 @@ window.ql.filled buttonbox.ql-off.expanded { border-radius: 0; }
 .ql .ql-audio scale:disabled, .ql .ql-audio combobox:disabled { opacity: .5; }
 
 /* Keep the complete tool row usable at the smallest console width. */
-.ql .ql-compact button.ql-tab { padding: 0 5px; }
 .ql .ql-compact button.ql-control, .ql .ql-compact button.ql-power { padding: 0 7px; }
 
 /* USB page */
@@ -153,12 +145,6 @@ window.ql.filled buttonbox.ql-off.expanded { border-radius: 0; }
 .ql buttonbox.ql-usb-group { padding: 0 16px; border-radius: 13px; border: 1px solid @ql_glass80; background-color: @ql_glass68; }
 .ql buttonbox.ql-usb-row { padding: 7px 0; min-height: 54px; border-bottom: 1px solid alpha(@ql_dim, .18); }
 .ql buttonbox.ql-usb-row.last { border-bottom-width: 0; }
-.ql stackswitcher.ql-usb-mode { padding: 0; border-radius: 18px; background-color: transparent; }
-.ql .ql-usb-mode button, .ql .ql-usb-mode radiobutton { border-radius: 18px; padding: 0 8px; min-height: 35px; }
-.ql .ql-usb-mode button label, .ql .ql-usb-mode radiobutton label { font-size: 15px; font-weight: 500; }
-.ql .ql-usb-mode button:checked, .ql .ql-usb-mode radiobutton:checked { background-color: @ql_accent; }
-.ql .ql-usb-mode button:disabled, .ql .ql-usb-mode radiobutton:disabled { opacity: 1; background-color: transparent; }
-.ql .ql-usb-mode button:disabled label, .ql .ql-usb-mode radiobutton:disabled label { color: @ql_dim; background-color: transparent; opacity: 1; }
 .ql button.usb-picture { padding: 0; border: 0; border-radius: 10px; background-image: none; background-color: transparent; }
 .ql button.usb-picture:hover, .ql button.usb-picture:focus { background-color: alpha(@ql_accent, .11); }
 .ql button.usb-tile { min-width: 86px; min-height: 72px; padding: 0; border: 2px solid transparent; border-radius: 13px; background-color: @ql_glass53; }
@@ -168,5 +154,3 @@ window.ql.filled buttonbox.ql-off.expanded { border-radius: 0; }
 .ql button.usb-tile.selected { border-color: @ql_accent; background-color: alpha(@ql_accent, .1); }
 .ql button.usb-picture:focus, .ql button.usb-tile:focus { box-shadow: 0 0 0 2px alpha(@ql_accent, .35); }
 .ql button.usb-reset:disabled { opacity: .5; }
-.ql .ql-usb-mode.usb-compact button, .ql .ql-usb-mode.usb-compact radiobutton { padding: 0 4px; }
-.ql .ql-usb-mode.usb-compact button label, .ql .ql-usb-mode.usb-compact radiobutton label { font-size: 13px; }

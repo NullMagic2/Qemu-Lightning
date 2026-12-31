@@ -12,6 +12,9 @@ use std::{
     process::Command,
 };
 
+mod mount;
+pub(crate) use mount::mount_for_sharing;
+
 pub const UNKNOWN_ICON_PATH: &str = "generic/156-generic-usb-unknown.png";
 
 #[derive(Clone, Debug)]
@@ -367,11 +370,23 @@ pub fn storage_mode_for(machine: &Machine, device: &UsbDevice) -> UsbStorageMode
         return UsbStorageMode::GuestOnly;
     }
     if let Some(shared) = &machine.shared_folder {
-        if device.mount_points.iter().any(|mp| mp == shared) {
+        if machine.shared_usb.as_ref().is_none_or(|saved| same_device(saved, device))
+            && device.mount_points.iter().any(|mp| mp == shared)
+        {
             return UsbStorageMode::SharedSmb;
         }
     }
     UsbStorageMode::HostOnly
+}
+
+pub(crate) fn reconnect_target<'a>(saved: &UsbDevice, hosts: &'a [HostDevice]) -> Option<&'a UsbDevice> {
+    saved.serial.as_ref().filter(|s| !s.is_empty())?;
+    let mut matches = hosts.iter().filter(|h| {
+        h.device.serial == saved.serial && same_device(saved, &h.device)
+    });
+    let live = matches.next()?;
+    (matches.next().is_none() && !live.reserved && live.device.is_storage
+        && live.device.mount_points.is_empty()).then_some(&live.device)
 }
 
 /// Compare two `UsbDevice` descriptors for identity.

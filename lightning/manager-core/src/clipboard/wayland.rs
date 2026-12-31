@@ -267,7 +267,8 @@ struct ClientLoop {
 impl ClientLoop {
     fn run(&mut self) {
         while self.alive.load(Ordering::Acquire) {
-            if self.flush_pending_publish().is_err() {
+            if let Err(error) = self.flush_pending_publish() {
+                eprintln!("Wayland clipboard publish failed: {error}");
                 break;
             }
             let mut pfds = Vec::with_capacity(2 + self.pending_reads.len());
@@ -287,8 +288,11 @@ impl ClientLoop {
                 let _ = self.process_socket();
                 break;
             }
-            if pfds[0].revents & libc::POLLIN != 0 && self.process_socket().is_err() {
-                break;
+            if pfds[0].revents & libc::POLLIN != 0 {
+                if let Err(error) = self.process_socket() {
+                    eprintln!("Wayland clipboard receive failed: {error}");
+                    break;
+                }
             }
             self.poll_pending_reads();
         }
@@ -483,6 +487,9 @@ impl ClientLoop {
         if let Ok(mut guard) = self.shared.lock() {
             guard.snapshot.waiting = false;
             guard.snapshot.from_host = true;
+            if !content.files.is_empty() {
+                eprintln!("Qemu clipboard: received {} host files", content.files.len());
+            }
             guard.snapshot.content = content;
             guard.snapshot.revision += 1;
         }
@@ -498,6 +505,9 @@ impl ClientLoop {
         let Some(content) = content else {
             return Ok(());
         };
+        if !content.files.is_empty() {
+            eprintln!("Qemu clipboard: publishing {} guest files", content.files.len());
+        }
         let mimes = offered_mimes(&content, &self.owner_marker);
         if mimes.is_empty() {
             let mut clear = wl::MsgWriter::new(self.dev_id, wl::DATA_CTRL_DEV_REQ_SET_SELECTION);

@@ -376,14 +376,13 @@ impl HeapShape {
         allocation_alignment(shape.sample_count,if self.alignment==IMAGE_HEAP_ALIGNMENT{IMAGE_HEAP_ALIGNMENT}else{0}).expect("supported heap/resource")
     }
     pub(crate) fn accepts(&self,shape:&ImageShape)->bool{
-        if self.byte_size%self.alignment.max(self.resource_alignment(shape))!=0{return false;}
+        if self.byte_size != u64::MAX && self.byte_size%self.alignment.max(self.resource_alignment(shape))!=0{return false;}
         let class=self.heap_flags&!IMAGE_HEAP_PRIMARY;
         (self.heap_flags&IMAGE_HEAP_PRIMARY==0 || shape.primary_shape()&&shape.linear_layout==1) &&
             (class==0 || class==0x22 || if shape.resource_flags&3!=0{class==IMAGE_HEAP_RT_DS}else{class==2})
     }
     pub(crate) fn supported(&self) -> bool {
-        self.byte_size != 0
-            && self.byte_size <= IMAGE_MAX_ALLOCATION_BYTES
+        (self.byte_size == u64::MAX || (self.byte_size != 0 && self.byte_size <= IMAGE_MAX_ALLOCATION_BYTES))
             && matches!(self.alignment, 0 | IMAGE_HEAP_ALIGNMENT | IMAGE_MSAA_HEAP_ALIGNMENT)
             && matches!(self.memory_pool,IMAGE_MEMORY_L0|IMAGE_MEMORY_L1)
             && (self.heap_flags&IMAGE_HEAP_PRIMARY==0 || self.memory_pool==IMAGE_MEMORY_L1)
@@ -964,9 +963,16 @@ pub(crate) unsafe fn images_create(
     let status = (|| {
         let request = shape.request();
         if !selected_sample_quality(claim.adapter,shape.sample_count,shape.sample_quality){return Err(0x8000_4002u32 as i32);}
+        let mut heap_shape = heap_shape;
+        let mut effective_heap_bytes = heap_shape.byte_size;
         let raw=if open.is_none() {
             let (raw,requirements)=query_backend_in_pool(claim.adapter,&request,shape.mip_levels,heap_shape.resource_alignment(&shape),heap_shape.memory_pool)?;
-            if heap_shape.byte_size<requirements.resource_data_size{return Err(INVALID);}
+            if effective_heap_bytes == u64::MAX {
+                effective_heap_bytes = requirements.resource_data_size;
+                heap_shape.byte_size = effective_heap_bytes;
+                with_registry(|registry| registry[index].heap_bytes = effective_heap_bytes);
+            }
+            if effective_heap_bytes<requirements.resource_data_size{return Err(INVALID);}
             Some(raw)
         }else{None};
         let export = if wddm.is_some() {
@@ -981,7 +987,7 @@ pub(crate) unsafe fn images_create(
                 claim.adapter,
                 &request,
                 shape.mip_levels,
-                heap_shape.byte_size,
+                effective_heap_bytes,
                 heap_shape.memory_pool,
                 &mut image,
                 export,
@@ -1003,7 +1009,7 @@ pub(crate) unsafe fn images_create(
         if image.version != IMAGE_VERSION
             || image.size as usize != core::mem::size_of::<ImageResult>()
             || image.token == 0
-            || image.allocation_size != heap_shape.byte_size
+            || image.allocation_size != effective_heap_bytes
             || !image.alignment.is_power_of_two() || image.alignment>heap_shape.resource_alignment(&shape) ||
                 heap_shape.resource_alignment(&shape)%image.alignment!=0 || raw.is_some_and(|raw|image.alignment!=raw.alignment)
             || image.properties & memory_properties_for_pool(heap_shape.memory_pool) != memory_properties_for_pool(heap_shape.memory_pool)

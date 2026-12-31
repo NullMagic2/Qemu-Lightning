@@ -385,6 +385,7 @@ mod windows_impl {
     const CRYPTCAT_ATTR_FLAGS: u32 = 0x1000_0000 | 0x0000_0001 | 0x0001_0000;
     const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as isize;
     const KEY_READ_WRITE: u32 = 0x0002_0019 | 0x0002_0006;
+    const REG_SZ: u32 = 1;
     const REG_DWORD: u32 = 4;
 
     #[repr(C)]
@@ -448,6 +449,7 @@ mod windows_impl {
             data: *const u8,
             size: u32,
         ) -> i32;
+        fn RegDeleteValueW(key: isize, name: *const u16) -> i32;
         fn RegCloseKey(key: isize) -> i32;
     }
 
@@ -617,40 +619,209 @@ mod windows_impl {
         let dir = program_files.join("Qemu Lightning Graphics");
         fs::create_dir_all(&dir).map_err(|e| format!("Failed creating {}: {e}", dir.display()))?;
         let dst = dir.join(SINGLE_DISPLAY_FILE);
-        fs::copy(&src, &dst).map_err(|e| format!("Failed copying {}: {e}", dst.display()))?;
-        let task_cmd = format!("\"{}\" --apply", dst.display());
-        let status = Command::new(system_tool("schtasks.exe"))
-            .args([
-                "/Create",
-                "/F",
-                "/TN",
-                "QemuLightning.SingleDisplay",
-                "/SC",
-                "ONLOGON",
-                "/DELAY",
-                "0000:05",
-                "/TR",
-                &task_cmd,
-            ])
-            .status()
-            .map_err(|e| format!("Failed to invoke schtasks.exe: {e}"))?;
-        if !status.success() {
-            return Err(format!("schtasks.exe failed with {status}"));
+        let stale = dir.join("QemuLightningSingleDisplay.old");
+        let _ = fs::remove_file(&stale);
+        if dst.is_file() && fs::copy(&src, &dst).is_err() {
+            let _ = fs::rename(&dst, &stale);
         }
+        fs::copy(&src, &dst).map_err(|e| format!("Failed copying {}: {e}", dst.display()))?;
+        let run_cmd = format!("\"{}\" --apply", dst.display());
+        let subkey = wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run");
+        let val_name = wide("QemuLightningSingleDisplay");
+        let val_bytes: Vec<u8> = wide(&run_cmd).into_iter().flat_map(u16::to_le_bytes).collect();
+        let mut hkey = 0isize;
+        // SAFETY: valid NUL-terminated UTF-16 strings and output key handle.
+        let open_rc = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                subkey.as_ptr(),
+                0,
+                KEY_READ_WRITE,
+                &mut hkey,
+            )
+        };
+        if open_rc != 0 {
+            return Err(format!("RegOpenKeyExW(HKLM\\...\\Run) failed with {open_rc}"));
+        }
+        // SAFETY: valid open registry key handle and UTF-16LE REG_SZ buffer.
+        let set_rc = unsafe {
+            RegSetValueExW(
+                hkey,
+                val_name.as_ptr(),
+                0,
+                REG_SZ,
+                val_bytes.as_ptr(),
+                val_bytes.len() as u32,
+            )
+        };
+        unsafe { RegCloseKey(hkey) };
+        if set_rc != 0 {
+            return Err(format!("RegSetValueExW(QemuLightningSingleDisplay) failed with {set_rc}"));
+        }
+        Ok(())
+    }
+
+    fn windows_powershell() -> PathBuf {
+        let root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let candidate = root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.is_file() {
+            candidate
+        } else {
+            PathBuf::from("powershell.exe")
+        }
+    }
+
+    fn sign_package_with_windows_pki(
+        package_root: &Path,
+        payload: &[&str],
+        signed_files: &[&str],
+    ) -> Result<(), String> {
+        let ps = windows_powershell();
+        let pid = std::process::id();
+        let staging = std::env::temp_dir().join(format!("QemuLightningCatalog-{pid}"));
+        let temp_cat = std::env::temp_dir().join(format!("QemuLightningGraphics-{pid}.cat"));
+        let _ = fs::remove_dir_all(&staging);
+        let _ = fs::remove_file(&temp_cat);
+
+        // 1. Ensure/trust machine development certificate and sign PE binaries BEFORE hashing into .cat.
+        let sign_script = "\
+$ErrorActionPreference = 'Stop'; \
+$subj = $env:QLG_CERT_SUBJECT; \
+$cert = Get-ChildItem Cert:\\LocalMachine\\My -ErrorAction SilentlyContinue | \
+    Where-Object { $_.Subject -eq $subj -and $_.NotAfter -gt (Get-Date).AddDays(1) } | \
+    Sort-Object NotAfter -Descending | Select-Object -First 1; \
+if (-not $cert) { \
+    $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subj \
+        -CertStoreLocation 'Cert:\\LocalMachine\\My' -KeyAlgorithm RSA -KeyLength 2048 \
+        -HashAlgorithm SHA256 -KeyExportPolicy NonExportable \
+        -NotBefore (Get-Date).AddDays(-1) -NotAfter (Get-Date).AddDays(365); \
+} \
+$cer = Join-Path $env:TEMP ('qlg-cert-' + $PID + '.cer'); \
+try { \
+    Export-Certificate -Cert $cert -FilePath $cer | Out-Null; \
+    foreach ($st in @('Root', 'TrustedPublisher')) { \
+        $sp = 'Cert:\\LocalMachine\\' + $st; \
+        if (-not (Get-ChildItem $sp -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $cert.Thumbprint })) { \
+            Import-Certificate -FilePath $cer -CertStoreLocation $sp | Out-Null; \
+        } \
+    } \
+} finally { \
+    Remove-Item -LiteralPath $cer -Force -ErrorAction SilentlyContinue; \
+} \
+foreach ($rel in ($env:QLG_SIGNED_LIST -split ';')) { \
+    if ($rel) { \
+        $fp = Join-Path $env:QLG_PKG_ROOT $rel; \
+        $sig = Set-AuthenticodeSignature -FilePath $fp -Certificate $cert -HashAlgorithm SHA256; \
+        if ($sig.Status -ne 'Valid') { throw ('Authenticode failed for ' + $rel + ': ' + $sig.Status); } \
+    } \
+}";
+        let out = Command::new(&ps)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                sign_script,
+            ])
+            .env("QLG_CERT_SUBJECT", CERTIFICATE_SUBJECT)
+            .env("QLG_PKG_ROOT", package_root)
+            .env("QLG_SIGNED_LIST", signed_files.join(";"))
+            .output()
+            .map_err(|e| format!("Failed invoking PowerShell PKI signing: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "PowerShell binary signing failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+
+        // 2. Stage signed payload and build Version 2.0 catalog, then stamp HWID/OS via native WinTrust.
+        fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        for &name in payload {
+            if let Err(e) = fs::copy(package_root.join(name), staging.join(name)) {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(format!("Failed staging {name} for catalog: {e}"));
+            }
+        }
+        let cat_out = Command::new(&ps)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "$ErrorActionPreference='Stop'; New-FileCatalog -Path $env:QLG_STAGING -CatalogFilePath $env:QLG_TEMP_CAT -CatalogVersion 2.0 | Out-Null",
+            ])
+            .env("QLG_STAGING", &staging)
+            .env("QLG_TEMP_CAT", &temp_cat)
+            .output()
+            .map_err(|e| format!("Failed invoking New-FileCatalog: {e}"))?;
+        let _ = fs::remove_dir_all(&staging);
+        if !cat_out.status.success() {
+            let _ = fs::remove_file(&temp_cat);
+            return Err(format!(
+                "New-FileCatalog failed: {}",
+                String::from_utf8_lossy(&cat_out.stderr).trim()
+            ));
+        }
+        if let Err(e) = add_catalog_attributes(&temp_cat, INF2CAT_TARGETS, HARDWARE_ID) {
+            let _ = fs::remove_file(&temp_cat);
+            return Err(e);
+        }
+
+        // 3. Sign the stamped catalog and place it beside QemuLightningGraphics.inf.
+        let sign_cat = "\
+$ErrorActionPreference = 'Stop'; \
+$cert = Get-ChildItem Cert:\\LocalMachine\\My | \
+    Where-Object { $_.Subject -eq $env:QLG_CERT_SUBJECT } | \
+    Sort-Object NotAfter -Descending | Select-Object -First 1; \
+$sig = Set-AuthenticodeSignature -FilePath $env:QLG_TEMP_CAT -Certificate $cert -HashAlgorithm SHA256; \
+if ($sig.Status -ne 'Valid') { throw ('Catalog signing failed: ' + $sig.Status); }";
+        let sign_cat_out = Command::new(&ps)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                sign_cat,
+            ])
+            .env("QLG_CERT_SUBJECT", CERTIFICATE_SUBJECT)
+            .env("QLG_TEMP_CAT", &temp_cat)
+            .output()
+            .map_err(|e| format!("Failed signing catalog: {e}"))?;
+        if !sign_cat_out.status.success() {
+            let _ = fs::remove_file(&temp_cat);
+            return Err(format!(
+                "Catalog Authenticode signing failed: {}",
+                String::from_utf8_lossy(&sign_cat_out.stderr).trim()
+            ));
+        }
+        fs::copy(&temp_cat, package_root.join("QemuLightningGraphics.cat"))
+            .map_err(|e| format!("Failed writing QemuLightningGraphics.cat: {e}"))?;
+        let _ = fs::remove_file(&temp_cat);
         Ok(())
     }
 
     pub fn run(opts: &Options) -> Result<i32, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut extracted_temp: Option<PathBuf> = None;
         let package_root = match &opts.package_root {
             Some(dir) => dir.clone(),
             None => {
-                let default_dir = std::env::var_os("ProgramFiles")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
-                    .join("Qemu Lightning");
-                if extract_self_extracting(&exe, &default_dir).map_err(|e| e.to_string())? {
-                    default_dir
+                let temp_dir = std::env::temp_dir()
+                    .join(format!("QemuLightningSetup-{}", std::process::id()));
+                let _ = fs::remove_dir_all(&temp_dir);
+                if extract_self_extracting(&exe, &temp_dir).map_err(|e| e.to_string())? {
+                    extracted_temp = Some(temp_dir.clone());
+                    temp_dir
                 } else {
                     exe.parent()
                         .map(Path::to_path_buf)
@@ -658,10 +829,18 @@ mod windows_impl {
                 }
             }
         };
-        let _ = fs::remove_file(package_root.join("setup-error.txt"));
+        let log_dir = std::env::var_os("ProgramFiles")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+            .join("Qemu Lightning");
+        let _ = fs::create_dir_all(&log_dir);
+        let _ = fs::remove_file(log_dir.join("setup-error.txt"));
         let res = run_in_root(&package_root, opts);
         if let Err(ref msg) = res {
-            write_utf16_error_log(&package_root, msg);
+            write_utf16_error_log(&log_dir, msg);
+        }
+        if let Some(dir) = extracted_temp {
+            let _ = fs::remove_dir_all(dir);
         }
         res
     }
@@ -686,6 +865,18 @@ mod windows_impl {
             let _ = Command::new(system_tool("schtasks.exe"))
                 .args(["/Delete", "/TN", "QemuLightning.SingleDisplay", "/F"])
                 .status();
+            let run_subkey = wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run");
+            let run_val = wide("QemuLightningSingleDisplay");
+            let mut hkey = 0isize;
+            if unsafe {
+                RegOpenKeyExW(HKEY_LOCAL_MACHINE, run_subkey.as_ptr(), 0, KEY_READ_WRITE, &mut hkey)
+            } == 0
+            {
+                unsafe {
+                    RegDeleteValueW(hkey, run_val.as_ptr());
+                    RegCloseKey(hkey);
+                }
+            }
             let out = Command::new(&pnputil)
                 .args(["/enum-drivers"])
                 .output()
@@ -755,6 +946,16 @@ mod windows_impl {
             find_wdk_tool(package_root, opts.wdk_tools.as_deref(), "Inf2Cat.exe"),
         ) {
             println!("==> Signing payload and generating catalog with WDK tools");
+            for &name in &signed_files {
+                let s = Command::new(&signtool)
+                    .args(["sign", "/fd", "SHA256", "/sm", "/s", "My", "/n", CERTIFICATE_SUBJECT])
+                    .arg(package_root.join(name))
+                    .status()
+                    .map_err(|e| format!("signtool failed: {e}"))?;
+                if !s.success() {
+                    return Err(format!("signtool failed for {name}"));
+                }
+            }
             let staging = std::env::temp_dir().join(format!(
                 "QemuLightningCatalog-{}",
                 std::process::id()
@@ -775,17 +976,6 @@ mod windows_impl {
             }
             let cat = staging.join("QemuLightningGraphics.cat");
             let _ = add_catalog_attributes(&cat, INF2CAT_TARGETS, HARDWARE_ID);
-            for &name in &signed_files {
-                let s = Command::new(&signtool)
-                    .args(["sign", "/fd", "SHA256", "/sm", "/s", "My", "/n", CERTIFICATE_SUBJECT])
-                    .arg(package_root.join(name))
-                    .status()
-                    .map_err(|e| format!("signtool failed: {e}"))?;
-                if !s.success() {
-                    let _ = fs::remove_dir_all(&staging);
-                    return Err(format!("signtool failed for {name}"));
-                }
-            }
             let s = Command::new(&signtool)
                 .args(["sign", "/fd", "SHA256", "/sm", "/s", "My", "/n", CERTIFICATE_SUBJECT])
                 .arg(&cat)
@@ -798,6 +988,9 @@ mod windows_impl {
             fs::copy(&cat, package_root.join("QemuLightningGraphics.cat"))
                 .map_err(|e| e.to_string())?;
             let _ = fs::remove_dir_all(&staging);
+        } else if !package_root.join("QemuLightningGraphics.cat").is_file() {
+            println!("==> Signing payload and generating catalog with Windows PKI");
+            sign_package_with_windows_pki(package_root, &payload, &signed_files)?;
         }
 
         println!("==> Installing through Windows PnP");
@@ -850,7 +1043,7 @@ mod tests {
     fn parses_real_inf_driver_version() {
         let inf = include_str!("../QemuLightningGraphics.inf");
         let version = parse_inf_driver_version(inf).expect("DriverVer present");
-        assert!(version.starts_with("0.1."));
+        assert!(version.starts_with("0.4."));
         assert_eq!(
             parse_inf_driver_version("DriverVer = 10/09/2026, 0.1.0.928 ; comment"),
             Some("0.1.0.928".to_owned())

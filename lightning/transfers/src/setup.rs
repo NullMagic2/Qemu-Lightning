@@ -3,9 +3,9 @@
 //! Created: 2026-10-08
 //! Architecture: Versioned files live under LocalAppData; current-user registration
 //! starts the helper after sign-in. This package contains no Windows GPU driver.
-use super::win32::{process, registry::RegistryKey};
+use super::win32::{process, registry::RegistryKey, shell};
 #[cfg(not(test))]
-use super::win32::{shell, window, Hwnd};
+use super::win32::{window, Hwnd};
 #[cfg(not(test))]
 use std::process::Command;
 use std::{
@@ -20,9 +20,6 @@ use super::packages::{self, owned_directory, FILES, MARKER};
 const GRAPHICS_SETUP: &str = "QemuGraphicsSetup.exe";
 #[cfg(not(test))]
 const GRAPHICS_VERSION_FILE: &str = "graphics.version";
-#[cfg(not(test))]
-const GRAPHICS_UNINSTALL_KEY: &str =
-    "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QemuLightning";
 #[cfg(not(test))]
 const DISPLAY_CLASS_KEY: &str =
     "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
@@ -75,7 +72,7 @@ fn config_valid(config: &str) -> io::Result<()> {
 /// Stop the background helper through its Win32 event target.
 /// Use the current user's owned installation path to identify the process.
 #[cfg(not(test))]
-fn close_running_helper(root: &Path, removing: bool, silent: bool) -> io::Result<bool> {
+fn close_running_helper(root: &Path, removing: bool) -> io::Result<bool> {
     const CLOSE_TIMEOUT_MS: u32 = 15_000;
     let retry = || {
         io::Error::other("Guest tools or setup is already starting. Wait a moment and try again.")
@@ -96,7 +93,7 @@ fn close_running_helper(root: &Path, removing: bool, silent: bool) -> io::Result
             "End the manually started Guest Tools process in Task Manager, then run setup again.",
         ));
     }
-    if !silent && !super::confirm_update(removing) {
+    if !super::confirm_update(removing) {
         return Ok(false);
     }
 
@@ -113,9 +110,9 @@ fn close_running_helper(root: &Path, removing: bool, silent: bool) -> io::Result
 }
 
 /// Stage a complete immutable version before changing either registration key.
-fn install(silent: bool) -> io::Result<Option<String>> {
+fn install() -> io::Result<Option<String>> {
     let source = std::env::current_exe()?.parent().unwrap().to_owned();
-    install_from_opts(&source, silent)
+    install_from(&source)
 }
 
 fn registered_version(root: &Path, startup: &RegistryKey) -> Option<PathBuf> {
@@ -184,12 +181,7 @@ fn offer_cleanup(root: &Path, current: &Path, previous: &Path, source: &Path) {
     }
 }
 
-#[cfg(test)]
 fn install_from(source: &Path) -> io::Result<Option<String>> {
-    install_from_opts(source, false)
-}
-
-fn install_from_opts(source: &Path, silent: bool) -> io::Result<Option<String>> {
     let _setup = process::setup_instance()?;
     for file in &FILES[..2] {
         packages::plain(&source.join(file), false)?;
@@ -227,15 +219,6 @@ fn install_from_opts(source: &Path, silent: bool) -> io::Result<Option<String>> 
     packages::plain(&config, false)?;
     let config_contents = fs::read_to_string(&config)?;
     config_valid(&config_contents)?;
-    if silent {
-        if let (Some(prev_dir), Some(have)) = (&previous, &installed_version) {
-            let same_config = fs::read_to_string(prev_dir.join("transfer.conf"))
-                .is_ok_and(|cur| cur == config_contents);
-            if version_at_least(have, VERSION) && same_config {
-                return Ok(None);
-            }
-        }
-    }
     let old_startup = startup.read_raw(RUN_NAME)?;
     let old_uninstall = UNINSTALL_VALUES
         .iter()
@@ -257,14 +240,15 @@ fn install_from_opts(source: &Path, silent: bool) -> io::Result<Option<String>> 
             };
             let output = version.join(file);
             staged.push(output.clone());
-            fs::copy(input, output)?;
+            fs::copy(input, &output)?;
+            shell::clear_readonly(&output);
         }
         config_valid(&fs::read_to_string(version.join("transfer.conf"))?)?;
         fs::write(version.join("package.owner"), MARKER)?;
         let instance = match process::instance() {
             #[cfg(not(test))]
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if !close_running_helper(&root, false, silent)? {
+                if !close_running_helper(&root, false)? {
                     return Ok(false);
                 }
                 process::instance()?
@@ -325,32 +309,29 @@ fn install_from_opts(source: &Path, silent: bool) -> io::Result<Option<String>> 
     if !result? {
         return Ok(None);
     }
-    if silent {
-        if let Some(old) = &previous {
-            let keep = [version.as_path(), old.as_path(), source];
-            if let Ok(candidates) = packages::candidates(&root, &keep) {
-                for candidate in &candidates {
-                    let _ = packages::remove_package(&root, candidate, &keep);
-                }
-            }
-        }
-        return Ok(None);
-    }
     #[cfg(not(test))]
     if let Some(old) = &previous {
         offer_cleanup(&root, &version, old, source);
     }
+    let mut message = match (previous, installed_version) {
+        (None, _) => format!("Guest Tools {VERSION} installed successfully."),
+        (Some(_), Some(old)) if compare_versions(&old, VERSION) == Some(std::cmp::Ordering::Less) =>
+            format!("Guest Tools updated successfully from {old} to {VERSION}."),
+        _ => format!("Guest Tools updated successfully to version {VERSION}."),
+    };
     #[cfg(not(test))]
-    if let Some(outcome) = launch_graphics_setup(source) {
-        return Ok(outcome);
+    if let Some(note) = launch_graphics_setup(source)? {
+        message.push_str("\n\n");
+        message.push_str(&note);
     }
-    Ok(Some(format!("Guest Tools {VERSION} installed for your Windows account. Transfers run in the background now and after sign-in.")))
+    Ok(Some(message))
 }
 
 fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     super::wire::compare_dotted_versions(left, right)
 }
 
+#[cfg(not(test))]
 fn version_at_least(installed: &str, expected: &str) -> bool {
     match compare_versions(installed, expected) {
         Some(order) => order != std::cmp::Ordering::Less,
@@ -361,26 +342,6 @@ fn version_at_least(installed: &str, expected: &str) -> bool {
 #[cfg(not(test))]
 fn installed_graphics_version() -> Option<String> {
     let mut best: Option<String> = None;
-    let mut consider = |candidate: String| {
-        let candidate = candidate.trim().to_owned();
-        if candidate.is_empty() {
-            return;
-        }
-        let replace = match &best {
-            None => true,
-            Some(current) => {
-                compare_versions(&candidate, current) == Some(std::cmp::Ordering::Greater)
-            }
-        };
-        if replace {
-            best = Some(candidate);
-        }
-    };
-    if let Some(ver) = RegistryKey::open_read_hklm(GRAPHICS_UNINSTALL_KEY)
-        .and_then(|key| key.read_string("DisplayVersion"))
-    {
-        consider(ver);
-    }
     for index in 0..32u32 {
         let subkey = format!("{DISPLAY_CLASS_KEY}\\{index:04}");
         let Some(key) = RegistryKey::open_read_hklm(&subkey) else {
@@ -394,7 +355,14 @@ fn installed_graphics_version() -> Option<String> {
                 .is_some_and(|desc| desc.to_ascii_lowercase().contains("qemu lightning"));
         if is_lightning {
             if let Some(ver) = key.read_string("DriverVersion") {
-                consider(ver);
+                let ver = ver.trim().to_owned();
+                if !ver.is_empty()
+                    && best.as_ref().is_none_or(|cur| {
+                        compare_versions(&ver, cur) == Some(std::cmp::Ordering::Greater)
+                    })
+                {
+                    best = Some(ver);
+                }
             }
         }
     }
@@ -402,10 +370,27 @@ fn installed_graphics_version() -> Option<String> {
 }
 
 #[cfg(not(test))]
-fn launch_graphics_setup(source: &Path) -> Option<Option<String>> {
+fn read_graphics_error_log() -> Option<String> {
+    let path = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+        .join("Qemu Lightning")
+        .join("setup-error.txt");
+    let raw = fs::read(path).ok()?;
+    let body = raw.strip_prefix(&[0xFF, 0xFE]).unwrap_or(&raw);
+    let units: Vec<u16> = body
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let msg = String::from_utf16_lossy(&units).trim().to_owned();
+    (!msg.is_empty()).then_some(msg)
+}
+
+#[cfg(not(test))]
+fn launch_graphics_setup(source: &Path) -> io::Result<Option<String>> {
     let installer = source.join(GRAPHICS_SETUP);
     if !installer.is_file() {
-        return None;
+        return Ok(None);
     }
     let expected = fs::read_to_string(source.join(GRAPHICS_VERSION_FILE))
         .ok()
@@ -414,27 +399,43 @@ fn launch_graphics_setup(source: &Path) -> Option<Option<String>> {
     let installed = installed_graphics_version();
     if let (Some(want), Some(have)) = (&expected, &installed) {
         if version_at_least(have, want) {
-            return Some(Some(format!(
-                "Guest tools installed and running.\n\nQemu-Lightning Graphics Driver {have} is already installed."
+            return Ok(Some(format!(
+                "Qemu-Lightning Graphics Driver {have} is up to date."
             )));
         }
     }
-    if shell::shell_execute(
+    let want_label = expected.as_deref().unwrap_or("latest");
+    let Some(code) = shell::shell_execute_wait(
         Hwnd::NULL,
         "runas",
         &installer.to_string_lossy(),
+        Some("--enable-test-signing"),
         Some(&source.to_string_lossy()),
-        window::SW_SHOWNORMAL,
-    ) {
-        Some(None)
-    } else {
-        Some(Some(
-            "Guest tools installed and running.\n\nGraphics driver setup was canceled. Run QemuGraphicsSetup.exe from the QEMU_TRANSFERS drive later to install or update the graphics driver.".into(),
-        ))
+        window::SW_HIDE,
+    ) else {
+        return Ok(Some(
+            "Graphics driver elevation was canceled. Run QemuGuestSetup.exe again and approve Administrator access to update the display driver.".into(),
+        ));
+    };
+    match code {
+        0 | 259 => Ok(Some(format!(
+            "Qemu-Lightning Graphics Driver {want_label} installed and active."
+        ))),
+        3010 => Ok(Some(format!(
+            "Qemu-Lightning Graphics Driver {want_label} staged. Restart Windows to finish activating the display update."
+        ))),
+        other => {
+            let detail = read_graphics_error_log()
+                .unwrap_or_else(|| format!("installer exited with code {other}"));
+            Err(io::Error::other(format!(
+                "Guest Tools {VERSION} installed and running, but the graphics driver update failed ({detail})."
+            )))
+        }
     }
 }
 
 fn remove_file_if_present(path: &Path) -> io::Result<()> {
+    shell::clear_readonly(path);
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -493,7 +494,7 @@ fn uninstall() -> io::Result<Option<String>> {
     #[cfg(not(test))]
     match process::instance() {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if !close_running_helper(&root, true, false)? {
+            if !close_running_helper(&root, true)? {
                 return Ok(None);
             }
         }
@@ -506,8 +507,7 @@ fn uninstall() -> io::Result<Option<String>> {
 pub fn dispatch(argument: Option<&str>) -> io::Result<Option<String>> {
     match argument {
         Some("--uninstall") => uninstall(),
-        Some("--silent-update") => install(true),
-        None | Some("--install") => install(false),
+        None | Some("--install") => install(),
         _ => Err(io::Error::other("Unknown setup option")),
     }
 }
@@ -517,11 +517,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn graphics_version_comparison_avoids_downgrades() {
-        assert!(version_at_least("0.1.0.930", "0.1.0.928"));
-        assert!(version_at_least("0.1.0.928", "0.1.0.928"));
-        assert!(!version_at_least("0.1.0.924", "0.1.0.928"));
-        assert!(version_at_least("0.2", "0.1.9.999"));
+    fn unsupported_setup_modes_are_rejected_before_installation() {
+        for arg in ["--silent-update", "--install-graphics"] {
+            assert!(dispatch(Some(arg)).is_err());
+        }
     }
 
     #[test]
@@ -543,12 +542,12 @@ mod tests {
         .unwrap();
         let downloads = fixture.join("received-user-file.txt");
         fs::write(&downloads, "preserve me").unwrap();
-        install_from(&source).unwrap();
+        assert!(install_from(&source).unwrap().unwrap().contains("installed successfully"));
         let startup = RegistryKey::open_or_create_hkcu(RUN_KEY).unwrap();
         let first = startup.read_raw(RUN_NAME).unwrap();
         assert!(first.is_some());
         fs::remove_file(source.join("transfer.conf")).unwrap();
-        install_from(&source).unwrap();
+        assert!(install_from(&source).unwrap().unwrap().contains("updated successfully"));
         let updated = startup.read_raw(RUN_NAME).unwrap();
         assert_ne!(first, updated);
         fs::write(source.join("transfer.conf"), "bad configuration").unwrap();

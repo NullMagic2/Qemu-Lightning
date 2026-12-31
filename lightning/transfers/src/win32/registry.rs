@@ -52,6 +52,36 @@ impl RegistryKey {
         }
     }
 
+    pub fn has_subkey_prefix_hklm(path: &str, prefix_ascii_lower: &str) -> bool {
+        let Some(key) = Self::open_read_hklm(path) else {
+            return false;
+        };
+        let mut buf = [0u16; 256];
+        for index in 0..512u32 {
+            let mut len = buf.len() as u32;
+            let code = unsafe {
+                ffi::RegEnumKeyExW(
+                    key.0,
+                    index,
+                    buf.as_mut_ptr(),
+                    &mut len,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            if code != 0 {
+                break;
+            }
+            let name = String::from_utf16_lossy(&buf[..len as usize]);
+            if name.to_ascii_lowercase().starts_with(prefix_ascii_lower) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn open_or_create_hkcu(path: &str) -> io::Result<Self> {
         let mut key = ptr::null_mut();
         let path_w = wide(path);

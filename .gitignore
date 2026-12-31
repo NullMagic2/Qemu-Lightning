@@ -32,5 +32,7 @@ GTAGS
 /target/debug/
 /target/release/
 /target/doc/
+/target/hextk-csd*/
+/target/*-pc-windows-*/
 /target/CACHEDIR.TAG
 /target/.rustc_info.json

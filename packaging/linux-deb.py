@@ -83,13 +83,14 @@ def main():
         deps = subprocess.check_output(["dpkg-shlibdeps", "-O", "-xqemu-lightning",
                                       *["-l"+str(lib) for lib in libraries], *binaries],
                                      cwd=directory, text=True).strip().removeprefix("shlibs:Depends=")
-    deps = ", ".join(sorted(set(deps.split(", ")) | HEXTK_LIBRARIES | {"ovmf", "swtpm", "xdg-utils", "xorriso"}))
+    deps = ", ".join(sorted(set(deps.split(", ")) | HEXTK_LIBRARIES | {"udisks2", "ovmf", "swtpm", "xdg-utils", "xorriso"}))
     files = [f for f in (stage / "usr").rglob("*") if f.is_file() and not f.is_symlink()]
     size = (sum(f.stat().st_size for f in files) + 1023) // 1024
     (control / "control").write_text(
         f"Package: qemu-lightning\nVersion: {args.version}\nArchitecture: amd64\nInstalled-Size: {size}\n"
         "Section: otherosfs\nPriority: optional\nMaintainer: Qemu-Lightning contributors <noreply@localhost>\n"
         f"Depends: {deps}\nRecommends: alsa-utils, libasound2-plugins, pipewire-bin | pulseaudio-utils, mesa-vulkan-drivers, libheif1, libheif-plugin-libde265\n"
+        "Suggests: samba, rclone, virtiofsd, openssl\n"
         "Homepage: https://github.com/NullMagic2/Qemu-Lightning\n"
         "Description: Desktop virtual machine manager with accelerated Windows guest graphics\n"
         " Includes the emulator, HexTk manager, Venus renderer, and Windows guest tools.\n")

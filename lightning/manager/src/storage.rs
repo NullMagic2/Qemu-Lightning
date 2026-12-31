@@ -85,7 +85,12 @@ impl StorageForm {
         draft.apply(machine);
         let folder = self.shared.get_text().unwrap_or_default();
         let folder = folder.trim();
-        machine.shared_folder = (!folder.is_empty()).then(|| PathBuf::from(folder));
+        let folder = (!folder.is_empty()).then(|| PathBuf::from(folder));
+        if machine.shared_folder != folder {
+            machine.shared_usb = None;
+            machine.usb_share = None;
+            machine.shared_folder = folder;
+        }
         if let Some(system) = self
             .system
             .as_ref()

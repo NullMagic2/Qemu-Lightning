@@ -26,7 +26,7 @@ HRESULT WddmAllocate(Device *pDevice, Resource *pResource,
 void WddmDeallocate(Device *pDevice, Resource *pResource);
 HRESULT WddmPresent(Device *pDevice, DXGI_DDI_ARG_PRESENT *pPresentData);
 void WddmDestroyContext(Device *pDevice);
-HRESULT WddmFlush(Device *pDevice);
+HRESULT WddmFlush(Device *pDevice, bool *flushed_out = NULL);
 HRESULT APIENTRY WddmResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *pResolve);
 HRESULT WddmOpen(Device *pDevice, Resource *pResource,
                  const D3D10DDIARG_OPENRESOURCE *pOpenResource,

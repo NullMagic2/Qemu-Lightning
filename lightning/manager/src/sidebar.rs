@@ -5,25 +5,24 @@
 use crate::{
     app::App,
     i18n::tr,
-    icons::{self, Glyph, Ink},
+    icons::Glyph,
     layers,
     state::Power,
     widgets::{self, Panel, UiResult},
 };
 use hextk::{
-    entry::Entry, widget_box::WidgetBox, widget_layout::WidgetLayoutAxis,
-    widget_object::OwnedWidget, Button,
+    widget_box::WidgetBox, widget_layout::WidgetLayoutAxis, widget_object::OwnedWidget, Button,
+    SearchEntry,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
-pub const MIN_WIDTH: i32 = 160;
+const MIN_WIDTH: i32 = 160;
 const WIDTH: i32 = 280;
 const COMPACT_WIDTH: i32 = 205;
 const COMPACT_BELOW: i32 = 850;
-const MIN_MAIN_WIDTH: i32 = 420;
+pub const MIN_MAIN_WIDTH: i32 = 420;
 const ROW_GAP: i16 = 2;
 const ITEM_GAP: i16 = 16;
-const SEARCH_GAP: i16 = 12;
 const FOOTER_GAP: i16 = 8;
 const NAME_LIMIT: usize = 200;
 
@@ -31,7 +30,6 @@ pub struct Sidebar {
     frame: Panel,
     list: WidgetBox,
     key: RefCell<String>,
-    last_width: Cell<i32>,
 }
 
 impl Sidebar {
@@ -46,18 +44,12 @@ impl Sidebar {
         widgets::grow(&column, scroll.clone())?;
         widgets::add(&column, footer(app)?)?;
         let frame = widgets::panel(column, "ql-side")?;
-        let initial = app.sidebar_width().unwrap_or(WIDTH).max(MIN_WIDTH);
-        frame.widget().set_size_request(initial, -1);
-        // The rows expand inside the library; the library itself keeps its chosen width.
-        frame
-            .widget()
-            .set_expand(WidgetLayoutAxis::Horizontal, false)?;
+        frame.widget().set_size_request(MIN_WIDTH, -1);
         layers::show_through(app, &scroll, vec![("ql-side", frame.widget())])?;
         Ok(Self {
             frame,
             list,
             key: RefCell::default(),
-            last_width: Cell::new(initial),
         })
     }
 
@@ -65,22 +57,18 @@ impl Sidebar {
         self.frame.clone()
     }
 
-    pub fn clamp_width(window_width: i32, desired: i32) -> i32 {
-        let max_width = (window_width - MIN_MAIN_WIDTH).max(MIN_WIDTH);
-        desired.clamp(MIN_WIDTH, max_width)
+    pub fn width(app: &App) -> i32 {
+        // Paned clamps to the children's minimums when it has a real allocation.
+        app.sidebar_width().unwrap_or_else(|| {
+            if (2..COMPACT_BELOW).contains(&app.window().widget().allocation().width) {
+                COMPACT_WIDTH
+            } else {
+                WIDTH
+            }
+        })
     }
 
     pub fn render(&self, app: &App) -> UiResult {
-        let window_width = app.window().widget().allocation().width;
-        let width = match app.sidebar_width() {
-            Some(custom) if window_width > 0 => Self::clamp_width(window_width, custom),
-            Some(custom) => custom.max(MIN_WIDTH),
-            None if window_width > 0 && window_width < COMPACT_BELOW => COMPACT_WIDTH,
-            None => WIDTH,
-        };
-        if self.last_width.replace(width) != width {
-            self.frame.widget().set_size_request(width, -1);
-        }
         let rows: Vec<_> = app.read(|state| {
             state
                 .listed()
@@ -144,20 +132,17 @@ fn item(name: &str, power: Power, selected: bool) -> UiResult<Button> {
     Ok(button)
 }
 
-fn search(app: &App) -> UiResult<Panel> {
-    let line = widgets::row(SEARCH_GAP);
-    let glass = icons::glyph(Glyph::Search, icons::SIZE, Ink::Dim)?;
-    widgets::center(&glass)?;
-    widgets::add(&line, glass)?;
-    let entry = Entry::new(&app.read(|state| state.query.clone()))?;
-    entry.set_placeholder_text(Some(tr("Search machines")))?;
-    entry.set_has_frame(false);
-    widgets::name(&entry, tr("Search machines"))?;
+fn search(app: &App) -> UiResult<SearchEntry> {
+    let search = widgets::search(tr("Search machines"))?;
+    let entry = search.entry();
+    entry.set_text(&app.read(|state| state.query.clone()))?;
     let handle = app.clone();
-    let field = entry.clone();
+    let field = entry.downgrade();
     entry.widget().connect_notify(Some("text"), move |_| {
-        let text = field.get_text().unwrap_or_default();
-        handle.update(|state| state.query = text);
+        if let Some(field) = field.upgrade() {
+            let text = field.get_text().unwrap_or_default();
+            handle.update(|state| state.query = text);
+        }
     });
     let handle = app.clone();
     entry.connect_activate(move |_| {
@@ -167,8 +152,7 @@ fn search(app: &App) -> UiResult<Panel> {
             }
         });
     });
-    widgets::grow(&line, entry)?;
-    widgets::panel(line, "ql-search")
+    Ok(search)
 }
 
 fn footer(app: &App) -> UiResult<WidgetBox> {

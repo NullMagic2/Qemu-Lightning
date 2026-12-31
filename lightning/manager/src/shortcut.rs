@@ -23,8 +23,8 @@ pub struct Shortcut {
 
 impl Shortcut {
     pub const DEFAULT: Self = Self {
-        modifiers: 0,
-        keyval: F11,
+        modifiers: CONTROL | ALT,
+        keyval: value::ENTER,
     };
 
     pub const RELEASE: Self = Self {
@@ -306,7 +306,9 @@ mod tests {
 
     #[test]
     fn default_and_custom_shortcuts_roundtrip() {
-        assert_eq!(Shortcut::DEFAULT.label(), "F11");
+        assert_eq!(Shortcut::DEFAULT.label(), "Ctrl+Alt+Enter");
+        assert!(!Shortcut::DEFAULT.matches(0, F11));
+        assert!(Shortcut::DEFAULT.matches(CONTROL | ALT, value::ENTER));
         assert_eq!(Shortcut::parse("Ctrl+Alt+F"), Some(Shortcut::RELEASE));
         assert!(Shortcut::RELEASE.matches(CONTROL | ALT, value::F));
         assert!(Shortcut::RELEASE.matches(CONTROL | ALT | (1 << 1), b'F' as u32));

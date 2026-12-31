@@ -160,10 +160,11 @@ AllocateCounter(Device *device, UnorderedAccessView *view)
             pipe->resource_copy_region(pipe, storage, 0, 0, 0, 0,
                                        device->counter_storage, 0, &box);
         }
-        pipe_resource_reference(&device->counter_storage, storage);
-        pipe_resource_reference(&storage, NULL);
+        struct pipe_resource *old_storage = device->counter_storage;
+        device->counter_storage = storage;
         BindUnorderedAccessViews(device, UAV_BIND_COMPUTE);
         BindUnorderedAccessViews(device, UAV_BIND_OUTPUT_MERGER);
+        ReleasePipeResource(pipe, &old_storage);
     }
     const UINT zero = 0;
 
@@ -326,7 +327,7 @@ DestroyUnorderedAccessView(D3D10DDI_HDEVICE hDevice, D3D11DDI_HUNORDEREDACCESSVI
         if (bound)
             BindUnorderedAccessViews(pDevice, (UavBindPoint)point);
     }
-    pipe_resource_reference(&view->image.resource, NULL);
+    ReleasePipeResource(pDevice->pipe, &view->image.resource);
     if (view->counter_offset) {
         qlg_counter_pool_release(pDevice->counter_pool, view->counter_offset);
         view->counter_offset = 0;
@@ -384,7 +385,7 @@ UnbindUnorderedAccessViews(Device *pDevice)
     memset(pDevice->uavs, 0, sizeof pDevice->uavs);
     for (unsigned point = 0; point < UAV_BIND_POINT_COUNT; point++)
         BindUnorderedAccessViews(pDevice, (UavBindPoint)point);
-    pipe_resource_reference(&pDevice->counter_storage, NULL);
+    ReleasePipeResource(pDevice->pipe, &pDevice->counter_storage);
     qlg_counter_pool_destroy(pDevice->counter_pool);
     pDevice->counter_pool = NULL;
 }

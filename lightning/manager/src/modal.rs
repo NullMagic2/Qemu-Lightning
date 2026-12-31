@@ -12,6 +12,7 @@ use crate::{
     widgets::{self, report, UiResult},
 };
 use hextk::{
+    dialog::{DialogFlags, MessageButtons, MessageDialog, MessageType, ResponseId},
     entry::Entry,
     overlay::OverlayChildId,
     scrolled_window::ScrolledWindow,
@@ -285,7 +286,22 @@ impl App {
     }
 
     pub fn error(&self, message: &str) {
-        self.notice("Needs attention", message);
+        report((|| {
+            let warning = MessageDialog::with_flags(
+                Some(self.window()),
+                DialogFlags { modal: true, destroy_with_parent: true, ..Default::default() },
+                MessageType::Warning,
+                MessageButtons::Close,
+                tr("Needs attention"),
+            )?;
+            warning.set_secondary_text(Some(tr(message)))?;
+            let dialog = warning.dialog();
+            dialog.set_default_response(ResponseId::CLOSE)?;
+            dialog.connect_response(|(dialog, _)| dialog.window().widget().destroy());
+            dialog.window().widget().set_visible(true)?;
+            dialog.window().get_group().add_grab(&OwnedWidget::new(warning))?;
+            Ok(())
+        })());
     }
 
     /// Ask for one line of text. An error from the action stays in the dialog.

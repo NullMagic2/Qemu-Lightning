@@ -27,7 +27,7 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
 
 pub fn run(layout: &Layout, jobs: usize) -> io::Result<()> {
     layout.prepare()?;
-    let mut cargo = Command::new("cargo");
+    let mut cargo = Command::new(layout.source.join("tools/lightning/manager-cargo.sh"));
     cargo
         .env("CARGO_TARGET_DIR", layout.scratch.join("manager"))
         .args(["build", "--locked", "--release", "--manifest-path"])

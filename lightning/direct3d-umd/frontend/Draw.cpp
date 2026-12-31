@@ -33,6 +33,7 @@
 
 #include "Draw.h"
 #include "State.h"
+#include "ConstantUpload.h"
 #include "Shader.h"
 #include "OutputMerger.h"
 #include "IndexedIndirect.h"
@@ -200,23 +201,8 @@ ResolveState(Device *pDevice)
    }
    update_velems(pDevice);
 
-   if (pDevice->vbuffers_changed) {
-      /* Qemu Lightning: set_vertex_buffers takes ownership of one reference
-       * per bound resource, and Zink has no user vertex buffers. Hand over a
-       * new reference per slot and leave unbound slots empty. */
-      unsigned &count = pDevice->vertex_buffer_count;
-      while (count && !pDevice->vertex_buffers[count - 1].buffer.resource)
-         --count;
-      struct pipe_vertex_buffer buffers[PIPE_MAX_ATTRIBS];
-      for (unsigned i = 0; i < count; i++) {
-         const struct pipe_vertex_buffer *bound = &pDevice->vertex_buffers[i];
-         buffers[i] = *bound;
-         buffers[i].buffer.resource = NULL;
-         pipe_resource_reference(&buffers[i].buffer.resource, bound->buffer.resource);
-      }
-      cso_set_vertex_buffers(pDevice->cso, count, count ? buffers : NULL);
-      pDevice->vbuffers_changed = false;
-   }
+   if (pDevice->vbuffers_changed)
+      FlushVertexBuffers(pDevice);
 
    /* Qemu Lightning: the domain shader CSO follows the hull shader. */
    if (pDevice->bound_shaders[MESA_SHADER_TESS_EVAL] || pDevice->bound_domain_variant) {
@@ -239,6 +225,7 @@ ResolveState(Device *pDevice)
       if (pDevice->resource_binding_failed)
          return E_OUTOFMEMORY;
    }
+   FlushGraphicsConstants(pDevice);
    if (pDevice->has_uavs[UAV_BIND_OUTPUT_MERGER]) {
       HRESULT status = OrderUnorderedAccess(pDevice, MESA_SHADER_FRAGMENT);
       if (FAILED(status))
@@ -449,7 +436,7 @@ ZeroIndices(Device *device, unsigned count)
       return NULL;
    const uint32_t zero = 0;
    pipe->clear_buffer(pipe, buffer, 0, bytes, &zero, sizeof zero);
-   pipe_resource_reference(&device->zero_indices, NULL);
+   ReleasePipeResource(pipe, &device->zero_indices);
    device->zero_indices = buffer;
    return buffer;
 }

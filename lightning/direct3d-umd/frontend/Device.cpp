@@ -648,14 +648,17 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
       ReleaseBindlessTextures(pipe, (mesa_shader_stage)stage, &pDevice->bindless_textures[stage]);
    DestroyDeviceState(pDevice);
 
-   util_unreference_framebuffer_state(&pDevice->fb);
+   for (i = 0; i < PIPE_MAX_COLOR_BUFS; ++i)
+      ReleasePipeResource(pipe, &pDevice->fb.cbufs[i].texture);
+   ReleasePipeResource(pipe, &pDevice->fb.zsbuf.texture);
+   pDevice->fb.nr_cbufs = 0;
 
    for (i = 0; i < PIPE_MAX_ATTRIBS; ++i) {
-      pipe_resource_reference(&pDevice->vertex_buffers[i].buffer.resource, NULL);
+      ReleasePipeResource(pipe, &pDevice->vertex_buffers[i].buffer.resource);
    }
 
-   pipe_resource_reference(&pDevice->index_buffer, NULL);
-   pipe_resource_reference(&pDevice->zero_indices, NULL);
+   ReleasePipeResource(pipe, &pDevice->index_buffer);
+   ReleasePipeResource(pipe, &pDevice->zero_indices);
 
    /* Qemu Lightning: unbind only the slots each stage has (see
     * StageSamplerViewCount); compute is a D3D11 stage. */
@@ -737,13 +740,16 @@ Flush(D3D10DDI_HDEVICE hDevice)  // IN
    LOG_ENTRYPOINT();
 
    Device *device = CastDevice(hDevice);
-   /* Shared GPU images are submitted by WddmFlush after the ownership handoff. */
-   if (!device->shared_exports && !device->shared_imports) {
-      device->pipe->flush(device->pipe, NULL, 0);
+   bool flushed_shared = false;
+   if (FAILED(WddmFlush(device, &flushed_shared))) {
+      SetError(hDevice, D3DDDIERR_DEVICEREMOVED);
+      return;
+   }
+   if (!flushed_shared &&
+       (device->pending_query_flush || lightning_context_has_work(device->native_pipe))) {
+      device->pipe->flush(device->pipe, NULL, PIPE_FLUSH_ASYNC);
       device->pending_query_flush = false;
    }
-   if (FAILED(WddmFlush(device)))
-      SetError(hDevice, D3DDDIERR_DEVICEREMOVED);
 }
 
 

@@ -9,30 +9,13 @@ use hextk::{
     image::ImagePixels,
     surface::{CpuSurface, RgbaPixel},
 };
-use std::{
-    ops::Range,
-    sync::{Arc, Once},
-};
+use std::{ops::Range, sync::Arc};
 
 pub const PIXEL_BYTES: usize = 4;
 const STRIP_ROWS: u32 = 64;
 /// Fixed-point fraction bits for scaling weights.
 const WEIGHT_BITS: u32 = 8;
 const WEIGHT_ONE: u32 = 1 << WEIGHT_BITS;
-
-/// Keep strip buffers (`~480 KiB` at 1080p) inside glibc's warm heap arena instead of triggering
-/// `mmap`/`munmap` + thousands of kernel page faults on every frame.
-fn tune_strip_allocator() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        // SAFETY: standard glibc `mallopt` tuning constants (`M_MMAP_THRESHOLD`, `M_TRIM_THRESHOLD`).
-        unsafe {
-            libc::mallopt(libc::M_MMAP_THRESHOLD, 16 * 1024 * 1024);
-            libc::mallopt(libc::M_TRIM_THRESHOLD, 32 * 1024 * 1024);
-        }
-    });
-}
 
 /// Byte order of the first three channels; the fourth byte is ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,23 +241,6 @@ fn strips_with_cache(
     cut(source, placed, target, first..last.div_ceil(rows), cache)
 }
 
-/// Fill the whole target, whatever the source's shape is.
-pub fn stretch(source: &Source, target: Target) -> Vec<Strip> {
-    let area = Area {
-        x: 0,
-        y: 0,
-        width: target.width,
-        height: target.height,
-    };
-    cut(
-        source,
-        area,
-        target,
-        0..area.height.div_ceil(strip_rows(target)),
-        None,
-    )
-}
-
 /// Scale the numbered strips of the placed picture, skipping strips whose source rows are identical.
 fn cut(
     source: &Source,
@@ -283,7 +249,6 @@ fn cut(
     numbers: Range<u32>,
     mut cache: Option<&mut StripCache>,
 ) -> Vec<Strip> {
-    tune_strip_allocator();
     let rows = strip_rows(target);
     let total = placed.height.div_ceil(rows) as usize;
     if let Some(cache) = cache.as_deref_mut() {
@@ -389,9 +354,6 @@ struct Columns {
     left: Vec<u32>,
     right: Vec<u32>,
     weight: Vec<u16>,
-    /// Four copies of each column's horizontal weight (`[w, w, w, w]`) for SIMD horizontal blend.
-    #[cfg(target_arch = "x86_64")]
-    weight_x4: Vec<u16>,
 }
 
 impl Columns {
@@ -400,25 +362,18 @@ impl Columns {
         let mut left = Vec::with_capacity(cap);
         let mut right = Vec::with_capacity(cap);
         let mut weight = Vec::with_capacity(cap);
-        #[cfg(target_arch = "x86_64")]
-        let mut weight_x4 = Vec::with_capacity(cap * 4);
 
         for x in 0..output {
             let (first, second, w) = filtered_sample(x, source, output, nearest);
             left.push(first);
             right.push(second);
-            let w = w as u16;
-            weight.push(w);
-            #[cfg(target_arch = "x86_64")]
-            weight_x4.extend_from_slice(&[w; 4]);
+            weight.push(w as u16);
         }
         Self {
             source_width: source,
             left,
             right,
             weight,
-            #[cfg(target_arch = "x86_64")]
-            weight_x4,
         }
     }
 }
@@ -446,119 +401,40 @@ fn sample(position: u32, source: u32, output: u32) -> (u32, u32, u32) {
     (first, second, (centre % one) as u32)
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn swizzle_row_avx2(src: &[u8], dst: &mut [RgbaPixel], blue_first: bool) {
-    use std::arch::x86_64::*;
-    let len = dst.len();
-    let mask = if blue_first {
-        _mm256_setr_epi8(
-            2, 1, 0, -1, 6, 5, 4, -1, 10, 9, 8, -1, 14, 13, 12, -1,
-            2, 1, 0, -1, 6, 5, 4, -1, 10, 9, 8, -1, 14, 13, 12, -1,
-        )
-    } else {
-        _mm256_setr_epi8(
-            0, 1, 2, -1, 4, 5, 6, -1, 8, 9, 10, -1, 12, 13, 14, -1,
-            0, 1, 2, -1, 4, 5, 6, -1, 8, 9, 10, -1, 12, 13, 14, -1,
-        )
-    };
-    let alpha = _mm256_set1_epi32(0xff00_0000u32 as i32);
-    let src_ptr = src.as_ptr();
-    let dst_ptr = dst.as_mut_ptr().cast::<u8>();
-    let mut i = 0usize;
-    while i + 8 <= len {
-        let off = i * PIXEL_BYTES;
-        let v = _mm256_loadu_si256(src_ptr.add(off).cast());
-        let out = _mm256_or_si256(_mm256_shuffle_epi8(v, mask), alpha);
-        _mm256_storeu_si256(dst_ptr.add(off).cast(), out);
-        i += 8;
-    }
-    swizzle_row_scalar(&src[i * PIXEL_BYTES..], &mut dst[i..], blue_first);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "ssse3")]
-unsafe fn swizzle_row_ssse3(src: &[u8], dst: &mut [RgbaPixel], blue_first: bool) {
-    use std::arch::x86_64::*;
-    let len = dst.len();
-    let mask = if blue_first {
-        _mm_setr_epi8(2, 1, 0, -1, 6, 5, 4, -1, 10, 9, 8, -1, 14, 13, 12, -1)
-    } else {
-        _mm_setr_epi8(0, 1, 2, -1, 4, 5, 6, -1, 8, 9, 10, -1, 12, 13, 14, -1)
-    };
-    let alpha = _mm_set1_epi32(0xff00_0000u32 as i32);
-    let src_ptr = src.as_ptr();
-    let dst_ptr = dst.as_mut_ptr().cast::<u8>();
-    let mut i = 0usize;
-    while i + 4 <= len {
-        let off = i * PIXEL_BYTES;
-        let v = _mm_loadu_si128(src_ptr.add(off).cast());
-        let out = _mm_or_si128(_mm_shuffle_epi8(v, mask), alpha);
-        _mm_storeu_si128(dst_ptr.add(off).cast(), out);
-        i += 4;
-    }
-    swizzle_row_scalar(&src[i * PIXEL_BYTES..], &mut dst[i..], blue_first);
-}
-
-#[inline]
-fn swizzle_row_scalar(src: &[u8], dst: &mut [RgbaPixel], blue_first: bool) {
+#[inline(always)]
+fn pixel_from_raw(px: &[u8], blue_first: bool) -> RgbaPixel {
     if blue_first {
-        for (out, px) in dst.iter_mut().zip(src.chunks_exact(PIXEL_BYTES)) {
-            *out = RgbaPixel::new(px[2], px[1], px[0], u8::MAX);
-        }
+        RgbaPixel::new(px[2], px[1], px[0], u8::MAX)
     } else {
-        for (out, px) in dst.iter_mut().zip(src.chunks_exact(PIXEL_BYTES)) {
-            *out = RgbaPixel::new(px[0], px[1], px[2], u8::MAX);
-        }
+        RgbaPixel::new(px[0], px[1], px[2], u8::MAX)
     }
 }
 
-#[inline(never)]
+/// Build a single unscaled strip directly into `CpuSurface`.
 fn render_unscaled(source: &Source, placed: Area, target: Target, band: Area) -> Option<Strip> {
-    let width = band.width;
-    let height = band.height;
-    let size = PixelDimensions::new(width, height).ok()?;
-    let row_bytes = width as usize * PIXEL_BYTES;
+    let width = band.width as usize;
+    let size = PixelDimensions::new(band.width, band.height).ok()?;
+    let row_bytes = width * PIXEL_BYTES;
     let base_y = band.y - placed.y;
-    if source.width < width || base_y + height > source.height {
+    if source.width < band.width || base_y + band.height > source.height {
         return None;
     }
-    let count = width as usize * height as usize;
-    let mut pixels: Vec<RgbaPixel> = Vec::with_capacity(count);
     let blue_first = source.order == Order::Blue;
+    let mut surface = CpuSurface::new(size, RgbaPixel::TRANSPARENT).ok()?;
 
-    // SAFETY: `RgbaPixel` is `#[repr(C)]` plain bytes (`u8; 4`), and every row below overwrites
-    // all `width * height` elements before `pixels` is read (on early `None`, `pixels` drops empty).
-    #[cfg(target_arch = "x86_64")]
-    let mode = if is_x86_feature_detected!("avx2") {
-        2u8
-    } else if is_x86_feature_detected!("ssse3") {
-        1u8
-    } else {
-        0u8
-    };
-    let spare = &mut pixels.spare_capacity_mut()[..count];
-    // SAFETY: `RgbaPixel` has no invalid bit patterns; we initialize every slot in the loop below.
-    let dst_all =
-        unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr().cast::<RgbaPixel>(), count) };
-
-    for (y, dst_row) in dst_all.chunks_exact_mut(width as usize).enumerate() {
-        let line = source_row(source, base_y + y as u32, row_bytes)?;
-        #[cfg(target_arch = "x86_64")]
-        match mode {
-            // SAFETY: CPU features checked above and `line.len() == dst_row.len() * 4`.
-            2 => unsafe { swizzle_row_avx2(line, dst_row, blue_first) },
-            1 => unsafe { swizzle_row_ssse3(line, dst_row, blue_first) },
-            _ => swizzle_row_scalar(line, dst_row, blue_first),
+    for y in 0..band.height {
+        let line = source_row(source, base_y + y, row_bytes)?;
+        let chunks = line.as_chunks::<PIXEL_BYTES>().0;
+        for (x, px) in chunks.iter().enumerate() {
+            let rgba = if blue_first {
+                RgbaPixel::new(px[2], px[1], px[0], u8::MAX)
+            } else {
+                RgbaPixel::new(px[0], px[1], px[2], u8::MAX)
+            };
+            surface.set_pixel(x as u32, y, rgba).ok()?;
         }
-        #[cfg(not(target_arch = "x86_64"))]
-        swizzle_row_scalar(line, dst_row, blue_first);
     }
-    // SAFETY: all `count` pixels were initialized by the loop above.
-    unsafe { pixels.set_len(count) };
-
-    round(&mut pixels, band, placed, target.radius);
-    let surface = surface_from_pixels(size, &pixels)?;
+    round_surface(&mut surface, band, placed, target.radius);
     Some(Strip {
         area: band,
         pixels: Arc::new(ImagePixels::new(surface, RgbProfile::Srgb)),
@@ -566,7 +442,7 @@ fn render_unscaled(source: &Source, placed: Area, target: Target, band: Area) ->
 }
 
 #[inline(always)]
-fn unpack_rgb(px: [u8; 4], blue_first: bool) -> u64 {
+fn unpack_rgb<const N: usize>(px: [u8; N], blue_first: bool) -> u64 {
     if blue_first {
         u64::from(px[2]) | (u64::from(px[1]) << 16) | (u64::from(px[0]) << 32)
     } else {
@@ -579,42 +455,8 @@ fn pack_rgba(rgb: u64) -> RgbaPixel {
     RgbaPixel::new(rgb as u8, (rgb >> 16) as u8, (rgb >> 32) as u8, u8::MAX)
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn blend_rows_vertical_avx2(upper: &[u8], lower: &[u8], dst: &mut [u8], weight: u16) {
-    use std::arch::x86_64::*;
-    let len = upper.len();
-    let w1 = _mm256_set1_epi16(weight as i16);
-    let w0 = _mm256_set1_epi16((WEIGHT_ONE as u16 - weight) as i16);
-    let zero = _mm256_setzero_si256();
-    let u_ptr = upper.as_ptr();
-    let l_ptr = lower.as_ptr();
-    let d_ptr = dst.as_mut_ptr();
-    let mut i = 0usize;
-    while i + 32 <= len {
-        let u = _mm256_loadu_si256(u_ptr.add(i).cast());
-        let l = _mm256_loadu_si256(l_ptr.add(i).cast());
-        let u_lo = _mm256_unpacklo_epi8(u, zero);
-        let l_lo = _mm256_unpacklo_epi8(l, zero);
-        let u_hi = _mm256_unpackhi_epi8(u, zero);
-        let l_hi = _mm256_unpackhi_epi8(l, zero);
-        let s_lo = _mm256_srli_epi16(
-            _mm256_add_epi16(_mm256_mullo_epi16(u_lo, w0), _mm256_mullo_epi16(l_lo, w1)),
-            8,
-        );
-        let s_hi = _mm256_srli_epi16(
-            _mm256_add_epi16(_mm256_mullo_epi16(u_hi, w0), _mm256_mullo_epi16(l_hi, w1)),
-            8,
-        );
-        let packed = _mm256_packus_epi16(s_lo, s_hi);
-        _mm256_storeu_si256(d_ptr.add(i).cast(), packed);
-        i += 32;
-    }
-    blend_rows_vertical_scalar(&upper[i..], &lower[i..], &mut dst[i..], weight);
-}
-
 #[inline]
-fn blend_rows_vertical_scalar(upper: &[u8], lower: &[u8], dst: &mut [u8], weight: u16) {
+fn blend_rows_vertical(upper: &[u8], lower: &[u8], dst: &mut [u8], weight: u16) {
     let w1 = u32::from(weight);
     let w0 = WEIGHT_ONE - w1;
     for ((&u, &l), d) in upper.iter().zip(lower).zip(dst) {
@@ -622,127 +464,82 @@ fn blend_rows_vertical_scalar(upper: &[u8], lower: &[u8], dst: &mut [u8], weight
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn scale_row_horizontal_avx2(
-    vrow: &[[u8; 4]],
-    columns: &Columns,
-    dst: &mut [RgbaPixel],
-    blue_first: bool,
-) {
-    use std::arch::x86_64::*;
-    let len = dst.len();
-    let v256 = _mm256_set1_epi16(WEIGHT_ONE as i16);
-    let shuf256 = if blue_first {
-        _mm256_setr_epi8(
-            2, 1, 0, -1, 6, 5, 4, -1, 10, 9, 8, -1, 14, 13, 12, -1,
-            2, 1, 0, -1, 6, 5, 4, -1, 10, 9, 8, -1, 14, 13, 12, -1,
-        )
-    } else {
-        _mm256_setr_epi8(
-            0, 1, 2, -1, 4, 5, 6, -1, 8, 9, 10, -1, 12, 13, 14, -1,
-            0, 1, 2, -1, 4, 5, 6, -1, 8, 9, 10, -1, 12, 13, 14, -1,
-        )
-    };
-    let alpha256 = _mm256_set1_epi32(0xff00_0000u32 as i32);
-    let src_ptr = vrow.as_ptr();
-    let left_ptr = columns.left.as_ptr();
-    let w1_ptr = columns.weight_x4.as_ptr();
-    let dst_ptr = dst.as_mut_ptr().cast::<u8>();
-
-    #[inline(always)]
-    unsafe fn blend4(
-        src_ptr: *const [u8; 4],
-        left_ptr: *const u32,
-        w1_ptr: *const u16,
-        v256: __m256i,
-        x: usize,
-    ) -> __m256i {
-        let p0 = std::ptr::read_unaligned(src_ptr.add(*left_ptr.add(x) as usize).cast::<u64>());
-        let p1 = std::ptr::read_unaligned(src_ptr.add(*left_ptr.add(x + 1) as usize).cast::<u64>());
-        let p2 = std::ptr::read_unaligned(src_ptr.add(*left_ptr.add(x + 2) as usize).cast::<u64>());
-        let p3 = std::ptr::read_unaligned(src_ptr.add(*left_ptr.add(x + 3) as usize).cast::<u64>());
-        let lo = _mm_set_epi64x(p1 as i64, p0 as i64);
-        let hi = _mm_set_epi64x(p3 as i64, p2 as i64);
-        let left_u8 = _mm_castps_si128(_mm_shuffle_ps(
-            _mm_castsi128_ps(lo),
-            _mm_castsi128_ps(hi),
-            0x88,
-        ));
-        let right_u8 = _mm_castps_si128(_mm_shuffle_ps(
-            _mm_castsi128_ps(lo),
-            _mm_castsi128_ps(hi),
-            0xDD,
-        ));
-        let left_16 = _mm256_cvtepu8_epi16(left_u8);
-        let right_16 = _mm256_cvtepu8_epi16(right_u8);
-        let w1 = _mm256_loadu_si256(w1_ptr.add(x * 4).cast());
-        let w0 = _mm256_sub_epi16(v256, w1);
-        _mm256_srli_epi16(
-            _mm256_add_epi16(
-                _mm256_mullo_epi16(left_16, w0),
-                _mm256_mullo_epi16(right_16, w1),
-            ),
-            8,
-        )
-    }
-
-    let mut x = 0usize;
-    while x + 8 <= len {
-        let s0 = blend4(src_ptr, left_ptr, w1_ptr, v256, x);
-        let s1 = blend4(src_ptr, left_ptr, w1_ptr, v256, x + 4);
-        // `packus_epi16` interleaves 64-bit lanes [s0.lo, s1.lo | s0.hi, s1.hi]; `0xD8` restores
-        // [s0.lo, s0.hi, s1.lo, s1.hi] (pixels 0..8 in exact order).
-        let packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(s0, s1), 0xD8);
-        let out = _mm256_or_si256(_mm256_shuffle_epi8(packed, shuf256), alpha256);
-        _mm256_storeu_si256(dst_ptr.add(x * PIXEL_BYTES).cast(), out);
-        x += 8;
-    }
-    if x + 4 <= len {
-        let s0 = blend4(src_ptr, left_ptr, w1_ptr, v256, x);
-        let packed = _mm_packus_epi16(_mm256_castsi256_si128(s0), _mm256_extracti128_si256(s0, 1));
-        let out = _mm_or_si128(
-            _mm_shuffle_epi8(packed, _mm256_castsi256_si128(shuf256)),
-            _mm256_castsi256_si128(alpha256),
-        );
-        _mm_storeu_si128(dst_ptr.add(x * PIXEL_BYTES).cast(), out);
-        x += 4;
-    }
-    scale_row_horizontal_scalar(vrow, columns, x, dst, blue_first);
+/// For enlarged UI strokes, narrow the transition without losing the
+/// antialiasing Windows already drew. At 1:1 every sample stays exact.
+fn text_sample(pos: u32, src: u32, dst: u32) -> (u32, u32, u32) {
+    let (a, b, w) = sample(pos, src, dst);
+    let t = w as f32 / WEIGHT_ONE as f32;
+    (a, b, (t * t * (3.0 - 2.0 * t) * WEIGHT_ONE as f32).round() as u32)
 }
 
-#[inline]
-fn scale_row_horizontal_scalar(
-    vrow: &[[u8; 4]],
-    columns: &Columns,
-    start: usize,
-    dst: &mut [RgbaPixel],
-    blue_first: bool,
-) {
-    const LANE_MASK: u64 = 0x0000_00ff_00ff_00ff;
-    for x in start..dst.len() {
-        let left = columns.left[x] as usize;
-        let right = columns.right[x] as usize;
-        let w1 = u64::from(columns.weight[x]);
-        let u_l = vrow[left];
-        dst[x] = if w1 == 0 {
-            if blue_first {
-                RgbaPixel::new(u_l[2], u_l[1], u_l[0], u8::MAX)
-            } else {
-                RgbaPixel::new(u_l[0], u_l[1], u_l[2], u8::MAX)
+/// A reduced pixel covers an interval of source pixels. Differences of
+/// rounded endpoints sum to exactly one, even at fractional DPI.
+fn coverage(pos: u32, src: u32, dst: u32) -> impl Iterator<Item = (usize, u64)> {
+    let start = pos * src;
+    let end = start + src;
+    let mut previous = 0;
+    (start / dst..end.div_ceil(dst)).map(move |i| {
+        let span = ((i + 1) * dst).min(end) - start;
+        let next = (span * WEIGHT_ONE + src / 2) / src;
+        let weight = next - previous;
+        previous = next;
+        (i as usize, u64::from(weight))
+    })
+}
+
+/// One scratch row. Never allocate a second full-size intermediate or
+/// resample the previous host frame while dragging a window edge.
+pub(crate) fn scale_rgb24(rgb: &[u8], width: u32, target: PixelDimensions) -> Vec<RgbaPixel> {
+    let stride = width as usize * 3;
+    let height = (rgb.len() / stride) as u32;
+    let (w, h) = (target.width(), target.height());
+    let mut pixels = Vec::with_capacity(w as usize * h as usize);
+    let mut scratch = vec![0; stride];
+    let row = |y: usize| &rgb[y * stride..][..stride];
+    let mut sums = if h < height { vec![0u16; stride] } else { Vec::new() };
+    let mut taps = Vec::new();
+    let columns: Vec<_> = (0..w).map(|x| {
+        if w >= width { return text_sample(x, width, w); }
+        let start = taps.len();
+        taps.extend(coverage(x, width, w));
+        (start as u32, taps.len() as u32, 0)
+    }).collect();
+    for y in 0..h {
+        let line = if h < height {
+            sums.fill(0);
+            for (i, weight) in coverage(y, height, h) {
+                for (sum, &c) in sums.iter_mut().zip(row(i)) {
+                    *sum += u16::from(c) * weight as u16;
+                }
             }
+            for (dst, sum) in scratch.iter_mut().zip(&sums) {
+                *dst = (sum >> WEIGHT_BITS) as u8;
+            }
+            &scratch[..]
         } else {
-            let u_r = vrow[right];
-            let w0 = u64::from(WEIGHT_ONE) - w1;
-            let mixed = ((unpack_rgb(u_l, blue_first) * w0 + unpack_rgb(u_r, blue_first) * w1)
-                >> WEIGHT_BITS)
-                & LANE_MASK;
-            pack_rgba(mixed)
+            let (top, bottom, weight) = text_sample(y, height, h);
+            if weight == 0 { row(top as usize) } else {
+                blend_rows_vertical(row(top as usize), row(bottom as usize), &mut scratch, weight as u16);
+                &scratch[..]
+            }
         };
+        let src = line.as_chunks::<3>().0;
+        pixels.extend(columns.iter().map(|&(left, right, weight)| {
+            let value = if w < width {
+                taps[left as usize..right as usize].iter()
+                    .map(|&(i, coeff)| unpack_rgb(src[i], false) * coeff).sum()
+            } else {
+                let a = unpack_rgb(src[left as usize], false);
+                let b = unpack_rgb(src[right as usize], false);
+                a * u64::from(WEIGHT_ONE - weight) + b * u64::from(weight)
+            };
+            pack_rgba(value >> WEIGHT_BITS)
+        }));
     }
+    pixels
 }
 
-#[inline(never)]
+/// Build a single scaled strip directly into `CpuSurface`.
 fn render_scaled(
     source: &Source,
     placed: Area,
@@ -751,135 +548,111 @@ fn render_scaled(
     columns: &Columns,
     vrow_bytes: &mut Vec<u8>,
 ) -> Option<Strip> {
-    let width = band.width;
-    let height = band.height;
-    let size = PixelDimensions::new(width, height).ok()?;
+    const LANE_MASK: u64 = 0x0000_00ff_00ff_00ff;
+    let width = band.width as usize;
+    let size = PixelDimensions::new(band.width, band.height).ok()?;
     let row_bytes = source.width as usize * PIXEL_BYTES;
     let blue_first = source.order == Order::Blue;
-    let src_width = source.width as usize;
-    if src_width == 0
+    if source.width == 0
         || columns.source_width != source.width
-        || columns.left.len() != width as usize
+        || columns.left.len() != width
     {
         return None;
     }
-    let count = width as usize * height as usize;
-    let mut pixels: Vec<RgbaPixel> = Vec::with_capacity(count);
-    let spare = &mut pixels.spare_capacity_mut()[..count];
-    // SAFETY: `RgbaPixel` is POD and every slot is written before `set_len(count)`.
-    let dst_all =
-        unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr().cast::<RgbaPixel>(), count) };
-
-    // Reuse one L1-hot vertically-blended source row (+1 duplicated tail pixel so `[left, left+1]`
-    // is always valid) across all strips without reallocating or zero-filling per strip.
-    let needed = (src_width + 1) * PIXEL_BYTES;
-    if vrow_bytes.len() < needed {
-        vrow_bytes.resize(needed, 0);
+    let mut surface = CpuSurface::new(size, RgbaPixel::TRANSPARENT).ok()?;
+    if vrow_bytes.len() < row_bytes {
+        vrow_bytes.resize(row_bytes, 0);
     }
-    let vrow_buf = &mut vrow_bytes[..needed];
-    #[cfg(target_arch = "x86_64")]
-    let use_avx2 = is_x86_feature_detected!("avx2");
+    let vrow_buf = &mut vrow_bytes[..row_bytes];
+    let nearest = target.nearest(source.width, source.height);
+    let left_cols = &columns.left;
+    let right_cols = &columns.right;
+    let weights = &columns.weight;
 
-    for (y, dst_row) in dst_all.chunks_exact_mut(width as usize).enumerate() {
+    for y in 0..band.height {
         let (first, second, weight) =
-            filtered_sample(band.y - placed.y + y as u32, source.height, placed.height,
-                target.nearest(source.width, source.height));
+            filtered_sample(band.y - placed.y + y, source.height, placed.height, nearest);
         let upper = source_row(source, first, row_bytes)?;
-
-        if weight == 0 {
-            vrow_buf[..row_bytes].copy_from_slice(upper);
+        let row_src: &[u8] = if weight == 0 {
+            upper
         } else {
             let lower = source_row(source, second, row_bytes)?;
-            #[cfg(target_arch = "x86_64")]
-            if use_avx2 {
-                // SAFETY: AVX2 checked above; slices have identical `row_bytes` length.
-                unsafe {
-                    blend_rows_vertical_avx2(upper, lower, &mut vrow_buf[..row_bytes], weight as u16)
+            blend_rows_vertical(upper, lower, vrow_buf, weight as u16);
+            vrow_buf
+        };
+        let vrow_px = row_src.as_chunks::<PIXEL_BYTES>().0;
+
+        if nearest {
+            for (x, &l) in left_cols.iter().enumerate() {
+                let p = vrow_px[l as usize];
+                let rgba = if blue_first {
+                    RgbaPixel::new(p[2], p[1], p[0], u8::MAX)
+                } else {
+                    RgbaPixel::new(p[0], p[1], p[2], u8::MAX)
                 };
-            } else {
-                blend_rows_vertical_scalar(
-                    upper,
-                    lower,
-                    &mut vrow_buf[..row_bytes],
-                    weight as u16,
-                );
+                surface.set_pixel(x as u32, y, rgba).ok()?;
             }
-            #[cfg(not(target_arch = "x86_64"))]
-            blend_rows_vertical_scalar(upper, lower, &mut vrow_buf[..row_bytes], weight as u16);
-        }
-        // Duplicate the last pixel so `[left, left + 1]` is valid even when `left == src_width - 1`.
-        let last = row_bytes - PIXEL_BYTES;
-        vrow_buf.copy_within(last..row_bytes, row_bytes);
-        let vrow_px = vrow_buf.as_chunks::<PIXEL_BYTES>().0;
-
-        #[cfg(target_arch = "x86_64")]
-        if use_avx2 {
-            // SAFETY: AVX2 checked above; `columns.left[x] < src_width` and `vrow_px.len() == src_width + 1`.
-            unsafe { scale_row_horizontal_avx2(vrow_px, columns, dst_row, blue_first) };
         } else {
-            scale_row_horizontal_scalar(vrow_px, columns, 0, dst_row, blue_first);
+            for (x, ((&l, &r), &w)) in left_cols.iter().zip(right_cols).zip(weights).enumerate() {
+                let u_l = vrow_px[l as usize];
+                let w1 = u64::from(w);
+                let rgba = if w1 == 0 {
+                    pixel_from_raw(&u_l, blue_first)
+                } else {
+                    let u_r = vrow_px[r as usize];
+                    let w0 = u64::from(WEIGHT_ONE) - w1;
+                    let mixed = ((unpack_rgb(u_l, blue_first) * w0
+                        + unpack_rgb(u_r, blue_first) * w1)
+                        >> WEIGHT_BITS)
+                        & LANE_MASK;
+                    pack_rgba(mixed)
+                };
+                surface.set_pixel(x as u32, y, rgba).ok()?;
+            }
         }
-        #[cfg(not(target_arch = "x86_64"))]
-        scale_row_horizontal_scalar(vrow_px, columns, 0, dst_row, blue_first);
     }
-    // SAFETY: all `count` pixels were initialized by the loop above.
-    unsafe { pixels.set_len(count) };
-
-    round(&mut pixels, band, placed, target.radius);
-    let surface = surface_from_pixels(size, &pixels)?;
+    round_surface(&mut surface, band, placed, target.radius);
     Some(Strip {
         area: band,
         pixels: Arc::new(ImagePixels::new(surface, RgbProfile::Srgb)),
     })
 }
 
-/// Populate a HexTk `CpuSurface` from a row-major `RgbaPixel` buffer.
-fn surface_from_pixels(size: PixelDimensions, pixels: &[RgbaPixel]) -> Option<CpuSurface> {
-    let mut surface = CpuSurface::new(size, RgbaPixel::TRANSPARENT).ok()?;
-    let width = size.width() as usize;
-    for (y, row) in pixels.chunks_exact(width).enumerate() {
-        for (x, &px) in row.iter().enumerate() {
-            surface.set_pixel(x as u32, y as u32, px).ok()?;
-        }
-    }
-    Some(surface)
-}
-
-/// Round the picture itself, including frames inset on either axis.
-fn round(pixels: &mut [RgbaPixel], band: Area, placed: Area, radius: u32) {
+/// Round the picture itself, touching only the corner pixels of the top/bottom strips.
+fn round_surface(surface: &mut CpuSurface, band: Area, placed: Area, radius: u32) {
     if radius == 0 {
         return;
     }
-    let band = Area { x: band.x - placed.x, y: band.y - placed.y, ..band };
-    let target = Target { width: placed.width, height: placed.height, radius, ..Target::default() };
-    // Skip strips that do not intersect either the top or bottom corner rows.
-    let bottom_start = target.height.saturating_sub(target.radius);
-    if band.y >= target.radius && band.y + band.height <= bottom_start {
+    let rel_x = band.x - placed.x;
+    let rel_y = band.y - placed.y;
+    let bottom_start = placed.height.saturating_sub(radius);
+    if rel_y >= radius && rel_y + band.height <= bottom_start {
         return;
     }
-    let radius = f64::from(target.radius);
-    let left_end = target.radius.saturating_sub(band.x).min(band.width);
-    let right_start = target
+    let radius_f = f64::from(radius);
+    let left_end = radius.saturating_sub(rel_x).min(band.width);
+    let right_start = placed
         .width
-        .saturating_sub(target.radius)
-        .saturating_sub(band.x)
+        .saturating_sub(radius)
+        .saturating_sub(rel_x)
         .min(band.width)
         .max(left_end);
-    let width = band.width as usize;
 
     for y in 0..band.height {
-        let from_edge = (band.y + y).min(target.height.saturating_sub(1 + band.y + y));
-        if from_edge >= target.radius {
+        let from_edge = (rel_y + y).min(placed.height.saturating_sub(1 + rel_y + y));
+        if from_edge >= radius {
             continue;
         }
-        let vertical = radius - f64::from(from_edge) - 0.5;
-        let row = &mut pixels[y as usize * width..(y as usize + 1) * width];
+        let vertical = radius_f - f64::from(from_edge) - 0.5;
         let mut fade_x = |x: u32| {
-            let from_side = (band.x + x).min(target.width.saturating_sub(1 + band.x + x));
-            let horizontal = radius - f64::from(from_side) - 0.5;
-            let cover = (radius + 0.5 - horizontal.hypot(vertical)).clamp(0.0, 1.0);
+            let from_side = (rel_x + x).min(placed.width.saturating_sub(1 + rel_x + x));
+            let horizontal = radius_f - f64::from(from_side) - 0.5;
+            let cover = (radius_f + 0.5 - horizontal.hypot(vertical)).clamp(0.0, 1.0);
             if cover < 1.0 {
-                row[x as usize].alpha = (cover * f64::from(u8::MAX)).round() as u8;
+                if let Some(mut px) = surface.pixel(x, y) {
+                    px.alpha = (cover * f64::from(u8::MAX)).round() as u8;
+                    let _ = surface.set_pixel(x, y, px);
+                }
             }
         };
         for x in 0..left_end {

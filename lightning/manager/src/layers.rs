@@ -1,9 +1,7 @@
 //! Module: lightning.manager.layers
-//! Purpose: Put native widgets on top of one another, and keep the window's gradient behind them.
-//! Created: 2026-12-25
-//! Architecture: HexTk gives every overlay child and scrolled page a native window with one flat
-//! colour. Layers therefore share their parent's window. Where a separate window is needed, what
-//! lies behind it is painted again: styled panels under a scrolled page, a picture under a dialog.
+//! Purpose: Keep the window gradient visible through scrolled pages and dialogs.
+//! HexTk gives these widgets native windows. Paint the underlying panels
+//! under a scrolled page and a softened snapshot behind a dialog.
 use crate::{
     app::App,
     widgets::{self, report, Panel, UiResult},
@@ -16,8 +14,6 @@ use hextk::{
     scrolled_window::ScrolledWindow,
     surface::{CpuSurface, RgbaPixel},
     widget::{WidgetDrawContext, WidgetState},
-    widget_box::WidgetBox,
-    widget_object::OwnedWidget,
     GdkRectangle, Image,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -26,23 +22,6 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 const BLUR: usize = 2;
 /// The picture behind dialogs has this many times fewer pixels on each side.
 const SHRINK: u32 = 2;
-
-/// A box whose children all receive its whole area; alignment and margins still apply.
-/// Later children are drawn above earlier ones.
-pub fn stacked(children: Vec<OwnedWidget>) -> UiResult<WidgetBox> {
-    let layers = widgets::column(0);
-    let states: Vec<_> = children.iter().map(OwnedWidget::widget_state).collect();
-
-    for child in children {
-        layers.pack_start(child, true, true, 0)?;
-    }
-    layers.widget().connect_size_allocate(move |area| {
-        for child in states.iter().filter(|child| child.is_visible()) {
-            report(child.size_allocate(*area).map_err(Into::into));
-        }
-    })?;
-    Ok(layers)
-}
 
 /// Repeats a panel of the window behind something else.
 struct Copy {
@@ -93,6 +72,42 @@ pub fn show_through(
             report(copy.paint_under(&draw.widget, &draw.context));
         }
         // The page itself is drawn next, above the copies.
+        false
+    })?;
+    Ok(())
+}
+
+/// Paint the cached window gradient behind a widget inside its own native child window
+/// (such as a Paned child pane), aligned to the toplevel window and skipping behind the
+/// opaque guest display when requested.
+pub fn show_pane(app: &App, widget: &WidgetState, avoid_display: bool) -> UiResult {
+    widget.set_app_paintable(true)?;
+    let app = app.clone();
+    widget.connect_draw(move |draw| {
+        let own_window = draw
+            .context
+            .target_window()
+            .ok()
+            .flatten()
+            .map(|w| w.native_window());
+        let root_window = app
+            .window()
+            .widget()
+            .get_window()
+            .map(|w| w.native_window());
+        if own_window.is_some() && own_window != root_window {
+            let origin = app
+                .window()
+                .widget()
+                .translate_coordinates(&draw.widget, 0, 0)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let shape = avoid_display
+                .then(|| app.display().shape_in(&draw.widget))
+                .flatten();
+            report(app.sky().paint_around(&draw.context, origin, shape));
+        }
         false
     })?;
     Ok(())
@@ -184,7 +199,6 @@ fn capture(app: &App, area: GdkRectangle) -> UiResult<Image> {
     fill_corners(&mut pixels, width);
     soften(&mut pixels, width, height);
     let mut picture = CpuSurface::new(part, RgbaPixel::TRANSPARENT)?;
-
     for (index, pixel) in pixels.into_iter().enumerate() {
         picture.set_pixel((index % width) as u32, (index / width) as u32, pixel)?;
     }

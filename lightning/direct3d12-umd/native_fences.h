@@ -47,6 +47,8 @@ typedef struct QLDX12_NATIVE_FENCE_COMPLETION_FUNCTIONS {
 HRESULT ql_dx12_native_fence_functions(UINT version, UINT bytes, void *output);
 HRESULT ql_dx12_native_fence_prepare(uintptr_t, uint64_t, uintptr_t, uintptr_t, uint64_t, uint64_t *, uint64_t *);
 HRESULT ql_dx12_native_fence_create(uintptr_t, uint64_t, uintptr_t, uint64_t, uint64_t);
+HRESULT ql_dx12_native_fence_create_runtime(uintptr_t, uint64_t, uintptr_t, uint64_t, uint64_t *);
+unsigned char ql_dx12_native_fence_is_runtime_owned(uintptr_t, uint64_t, uintptr_t, uint64_t);
 HRESULT ql_dx12_native_fence_retire(uintptr_t, uint64_t, uintptr_t, uint64_t);
 HRESULT ql_dx12_native_fence_device_status(uintptr_t, uint64_t);
 HRESULT ql_dx12_native_fence_read(uintptr_t, uint64_t, uintptr_t, uint64_t, uint64_t *);

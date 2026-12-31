@@ -825,6 +825,16 @@ static HRESULT recorded_submit(struct queue_owner *owner, VkCommandBuffer record
     return S_OK;
 }
 
+static void record_memory_barrier(PFN_vkCmdPipelineBarrier2 barrier,VkCommandBuffer command,
+    VkPipelineStageFlags2 source,VkAccessFlags2 source_access,VkPipelineStageFlags2 destination,VkAccessFlags2 destination_access)
+{
+    VkMemoryBarrier2 memory={0};VkDependencyInfo dependency={0};
+    memory.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;memory.srcStageMask=source;memory.srcAccessMask=source_access;
+    memory.dstStageMask=destination;memory.dstAccessMask=destination_access;
+    dependency.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO;dependency.memoryBarrierCount=1;dependency.pMemoryBarriers=&memory;
+    barrier(command,&dependency);
+}
+
 static HRESULT queue_transfer_many(uintptr_t handle, uint32_t family, VkCommandPool borrowed,
     UINT count, const VkBuffer *sources, const VkBuffer *destinations,
     const QLDX12_TRANSFER_PLAN *transfers, const QLDX12_QUEUE_PLAN *plan,
@@ -855,6 +865,8 @@ static HRESULT queue_transfer_many(uintptr_t handle, uint32_t family, VkCommandP
     if (FAILED(status)) {
         return status;
     }
+    VkPipelineStageFlags2 consumers = 0;
+    VkAccessFlags2 reads = 0;
     for (UINT operation = 0; operation < count; ++operation) {
         const VkBuffer source = sources[operation], destination = destinations[operation];
         const QLDX12_TRANSFER_PLAN *transfer = &transfers[operation];
@@ -879,17 +891,18 @@ static HRESULT queue_transfer_many(uintptr_t handle, uint32_t family, VkCommandP
         region.dstOffset = transfer->destination_offset;
         region.size = transfer->byte_size;
         owner->copy(recorded, source, destination, 1, &region);
-
         if (transfer->destination_kind == QLDX12_BUFFER_READBACK) {
-            barriers[1].srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-            barriers[1].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            barriers[1].dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-            barriers[1].dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-            dependency.bufferMemoryBarrierCount = 1;
-            dependency.pBufferMemoryBarriers = &barriers[1];
-            owner->barrier(recorded, &dependency);
+            consumers |= VK_PIPELINE_STAGE_2_HOST_BIT;
+            reads |= VK_ACCESS_2_HOST_READ_BIT;
+        } else {
+            consumers |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            reads |= VK_ACCESS_2_MEMORY_READ_BIT;
         }
     }
+    /* Publish the batch once. Subsequent GPU reads need no per-draw
+     * dependency, and mapped readbacks still require host visibility. */
+    record_memory_barrier(owner->barrier, recorded,
+        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, consumers, reads);
     return recorded_submit(owner, recorded, plan, completion, attempted);
 }
 
@@ -2262,15 +2275,6 @@ HRESULT ql_dx12_queue_draw_indexed_native(uintptr_t handle,uint32_t family,VkCom
     if(!owner->set_blend_constants)owner->set_blend_constants=(PFN_vkCmdSetBlendConstants)(uintptr_t)owner->get(owner->device,"vkCmdSetBlendConstants");
     if(!owner->set_blend_constants)return E_NOINTERFACE;
     status=recorded_begin(owner,family,pool,plan,completion,attempted,&command);if(FAILED(status))return status;
-    VkBufferMemoryBarrier2 index_barrier={0};VkDependencyInfo index_dependency={0};
-    index_barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
-    index_barrier.srcStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT;
-    index_barrier.srcAccessMask=VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_WRITE_BIT;
-    index_barrier.dstStageMask=VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;index_barrier.dstAccessMask=VK_ACCESS_2_INDEX_READ_BIT;
-    index_barrier.srcQueueFamilyIndex=index_barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    index_barrier.buffer=buffer;index_barrier.offset=indexed->offset;index_barrier.size=indexed->bytes;
-    index_dependency.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO;index_dependency.bufferMemoryBarrierCount=1;index_dependency.pBufferMemoryBarriers=&index_barrier;
-    owner->rendering_barrier(command,&index_dependency);
     VkImageMemoryBarrier2 barriers[2]={{0}};VkDependencyInfo dependency={0};
     const VkImage images[]={image,depth_image};
     const VkImageLayout original[]={VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
@@ -2298,10 +2302,6 @@ HRESULT ql_dx12_queue_draw_indexed_native(uintptr_t handle,uint32_t family,VkCom
     for(uint32_t i=0;i<count;++i){barriers[i].srcStageMask=stages[i];barriers[i].srcAccessMask=access[i];barriers[i].dstStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         barriers[i].dstAccessMask=VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT;barriers[i].oldLayout=layouts[i];barriers[i].newLayout=original[i];}
     owner->rendering_barrier(command,&dependency);
-    index_barrier.srcStageMask=VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;index_barrier.srcAccessMask=VK_ACCESS_2_INDEX_READ_BIT;
-    index_barrier.dstStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT;
-    index_barrier.dstAccessMask=VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_WRITE_BIT;
-    owner->rendering_barrier(command,&index_dependency);
     return recorded_submit(owner,command,plan,completion,attempted);
 }
 
@@ -2372,27 +2372,8 @@ static void record_graphics_step(struct queue_owner *owner,VkCommandBuffer comma
     const QLDX12_NC_DRAW_ARGUMENTS *arguments=&step->work.arguments;
     stream_output_barriers(owner,command,step,TRUE);
     record_cbv_reads(owner,command,&step->cbvs,TRUE,uniform_set);
-    for(uint32_t v=0;v<step->work.vertex_count;++v) {
-        if(step->vertex_buffers[v]==VK_NULL_HANDLE)continue;
-        VkBufferMemoryBarrier2 barrier={0};VkDependencyInfo dependency={0};barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
-        barrier.srcStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT;barrier.srcAccessMask=VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_WRITE_BIT;
-        barrier.dstStageMask=VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;barrier.dstAccessMask=VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
-        barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.buffer=step->vertex_buffers[v];barrier.offset=step->vertex_offsets[v];barrier.size=step->vertex_sizes[v];
-        dependency.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO;dependency.bufferMemoryBarrierCount=1;dependency.pBufferMemoryBarriers=&barrier;owner->rendering_barrier(command,&dependency);
-    }
     const BOOL indirect=step->work.kind==QLDX12_NC_INDIRECT_DRAW || indirect_index;
     if (indirect && step->work.indirect.count) record_indirect_barrier(owner, command, step->indirect_buffer, &step->work.indirect, TRUE);
-    VkBufferMemoryBarrier2 index_barrier={0};VkDependencyInfo index_dependency={0};
-    if(indexed) {
-    index_barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
-    index_barrier.srcStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT;
-    index_barrier.srcAccessMask=VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_WRITE_BIT;
-    index_barrier.dstStageMask=VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;index_barrier.dstAccessMask=VK_ACCESS_2_INDEX_READ_BIT;
-    index_barrier.srcQueueFamilyIndex=index_barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    index_barrier.buffer=buffer;index_barrier.offset=indexed->offset;index_barrier.size=indexed->bytes;
-    index_dependency.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO;index_dependency.bufferMemoryBarrierCount=1;index_dependency.pBufferMemoryBarriers=&index_barrier;
-    owner->rendering_barrier(command,&index_dependency);
-    }
     VkImageMemoryBarrier2 barriers[9]={{0}};VkDependencyInfo dependency={0};
     VkImage images[9]={image};VkImageSubresourceRange ranges[9]={range.barrier};
     VkImageLayout original[9],layouts[9];VkPipelineStageFlags2 stages[9];VkAccessFlags2 access[9];
@@ -2407,7 +2388,9 @@ static void record_graphics_step(struct queue_owner *owner,VkCommandBuffer comma
     }
     if(depth_view) {
         const uint32_t i=colors_count;images[i]=depth_image;ranges[i]=depth_range.barrier;
-        original[i]=sampled_depth_attachment(step)?VK_IMAGE_LAYOUT_GENERAL:VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;layouts[i]=sampled_depth_attachment(step)?VK_IMAGE_LAYOUT_GENERAL:attachment_layout(depth_range);
+        const BOOL sampled=sampled_depth_attachment(step);
+        original[i]=sampled?VK_IMAGE_LAYOUT_GENERAL:VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        layouts[i]=sampled?VK_IMAGE_LAYOUT_GENERAL:attachment_layout(depth_range);
         stages[i]=VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
         access[i]=VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT|VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         depth.sType=VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;depth.imageView=depth_view;depth.imageLayout=layouts[i];
@@ -2431,7 +2414,15 @@ static void record_graphics_step(struct queue_owner *owner,VkCommandBuffer comma
     if(uniform_set){owner->bind_uniform_sets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,step->root_layout,0,1,&uniform_set,0,NULL);bind_bounds_set(owner,command,VK_PIPELINE_BIND_POINT_GRAPHICS,step->root_layout,uniform_set);}
     if(step->static_sampler_set)owner->bind_uniform_sets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,step->root_layout,2,1,&step->static_sampler_set,0,NULL);
     if(step->work.root_constants.words)push_constants(command,step->root_layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT|VK_SHADER_STAGE_COMPUTE_BIT|VK_SHADER_STAGE_GEOMETRY_BIT|VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT|VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,0,step->work.root_constants.words*4,step->work.root_constants.values);
-    for(uint32_t v=0;v<step->work.vertex_count;++v)bind_vertices(command,step->vertex_slots[v],1,&step->vertex_buffers[v],&step->vertex_offsets[v],&step->vertex_sizes[v],&step->vertex_strides[v]);
+    /* One binding command per contiguous run. Preserve gaps and null descriptors. */
+    for(uint32_t first=0; first<step->work.vertex_count;) {
+        uint32_t end=first+1;
+        while(end<step->work.vertex_count && step->vertex_slots[end]==step->vertex_slots[end-1]+1)
+            ++end;
+        bind_vertices(command,step->vertex_slots[first],end-first,&step->vertex_buffers[first],
+            &step->vertex_offsets[first],&step->vertex_sizes[first],&step->vertex_strides[first]);
+        first=end;
+    }
     UINT so_count=0;for(UINT slot=0;slot<4;++slot)if(step->so_mask&(1u<<slot))so_count=slot+1;
     for(UINT slot=0;slot<4;++slot)if(step->so_mask&(1u<<slot))owner->bind_so(command,slot,1,&step->so_buffers[slot],&step->so_offsets[slot],&step->so_sizes[slot]);
     if(step->so_mask)owner->begin_so(command,0,so_count,step->so_counters,step->so_counter_offsets);
@@ -2460,34 +2451,10 @@ static void record_graphics_step(struct queue_owner *owner,VkCommandBuffer comma
         barrier->dstAccessMask=VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT;barrier->oldLayout=barrier->newLayout;barrier->newLayout=original_layout;
     }
     if(barrier_count)owner->rendering_barrier(command,&dependency);
-    if(indexed) {
-    index_barrier.srcStageMask=VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;index_barrier.srcAccessMask=VK_ACCESS_2_INDEX_READ_BIT;
-    index_barrier.dstStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT;
-    index_barrier.dstAccessMask=VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_WRITE_BIT;
-    owner->rendering_barrier(command,&index_dependency);
-    }
-    for(uint32_t v=0;v<step->work.vertex_count;++v) {
-        if(step->vertex_buffers[v]==VK_NULL_HANDLE)continue;
-        VkBufferMemoryBarrier2 barrier={0};VkDependencyInfo dependency={0};barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
-        barrier.srcStageMask=VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;barrier.srcAccessMask=VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
-        barrier.dstStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT;barrier.dstAccessMask=VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_WRITE_BIT;
-        barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.buffer=step->vertex_buffers[v];barrier.offset=step->vertex_offsets[v];barrier.size=step->vertex_sizes[v];
-        dependency.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO;dependency.bufferMemoryBarrierCount=1;dependency.pBufferMemoryBarriers=&barrier;owner->rendering_barrier(command,&dependency);
-    }
-
 }
 /* Query commands are outside dynamic rendering and may encompass complete
  * render-pass instances (Vulkan queries chapter). The exact node chain retains
  * every pool and writer. Initialization proofs precede any WAIT result copy. */
-static void query_memory_barrier(PFN_vkCmdPipelineBarrier2 barrier,VkCommandBuffer command,
-    VkPipelineStageFlags2 source,VkAccessFlags2 source_access,VkPipelineStageFlags2 destination,VkAccessFlags2 destination_access)
-{
-    VkMemoryBarrier2 memory={0};VkDependencyInfo dependency={0};
-    memory.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;memory.srcStageMask=source;memory.srcAccessMask=source_access;
-    memory.dstStageMask=destination;memory.dstAccessMask=destination_access;
-    dependency.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO;dependency.memoryBarrierCount=1;dependency.pMemoryBarriers=&memory;
-    barrier(command,&dependency);
-}
 HRESULT ql_dx12_queue_graphics_stream(uintptr_t handle,uint32_t family,VkCommandPool pool,uint32_t count,const QLDX12_GRAPHICS_STEP *steps,
     const QLDX12_QUEUE_PLAN *plan,QLDX12_QUEUE_COMPLETION *completion,uint32_t *attempted)
 {
@@ -2692,7 +2659,7 @@ HRESULT ql_dx12_queue_graphics_stream(uintptr_t handle,uint32_t family,VkCommand
         if(step->work.kind==QLDX12_NC_MEMORY_BARRIER){
             const VkPipelineStageFlags2 stages=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT;
             const VkAccessFlags2 access=VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_READ_BIT|VK_ACCESS_2_HOST_WRITE_BIT;
-            query_memory_barrier(vkCmdPipelineBarrier2,command,stages,access,stages,access);continue;
+            record_memory_barrier(vkCmdPipelineBarrier2,command,stages,access,stages,access);continue;
         }
         if(step->work.kind==QLDX12_NC_IMAGE_RESOLVE){record_color_resolve(vkCmdPipelineBarrier2,vkCmdResolveImage,command,step->image,step->depth_image,&step->image_resolve_region);continue;}
         if(step->work.kind==QLDX12_NC_IMAGE_BLIT){ql_dx12_blit_record(&blits,command);query_split_resume(predicates,command,i,vkCmdResetQueryPool,vkCmdBeginQuery);continue;}
@@ -2772,35 +2739,35 @@ HRESULT ql_dx12_queue_graphics_stream(uintptr_t handle,uint32_t family,VkCommand
             barrier.srcStageMask=VK_PIPELINE_STAGE_2_CLEAR_BIT;barrier.srcAccessMask=VK_ACCESS_2_TRANSFER_WRITE_BIT;barrier.dstStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;barrier.dstAccessMask=VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT;barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;barrier.newLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;vkCmdPipelineBarrier2(command,&dependency);continue;
         }
         if(kind==QLDX12_NC_BUFFER_UAV_CLEAR) {
-            query_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT,
+            record_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT,
                 VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_READ_BIT|VK_ACCESS_2_HOST_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_CLEAR_BIT,VK_ACCESS_2_TRANSFER_WRITE_BIT);
             vkCmdFillBuffer(command,step->fill_destination,step->work.fill.offset,step->work.fill.bytes,step->work.fill.value);
-            query_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_CLEAR_BIT,VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            record_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_CLEAR_BIT,VK_ACCESS_2_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT,VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_READ_BIT);
             continue;
         }
         if(kind==QLDX12_NC_QUERY_BEGIN || kind==QLDX12_NC_QUERY_TIMESTAMP) {
             /* Reset/reuse cannot race earlier query reads or writers. This is
              * outside all rendering, including replay of a closed list. */
-            query_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT,
+            record_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT);
             vkCmdResetQueryPool(command,step->query_pool,q->index,1);
             if(kind==QLDX12_NC_QUERY_BEGIN){if(q->heap_kind==3 && q->data_kind>4)vkCmdBeginQueryIndexedEXT(command,step->query_pool,q->index,0,q->data_kind-4);else vkCmdBeginQuery(command,step->query_pool,q->index,q->heap_kind==0?VK_QUERY_CONTROL_PRECISE_BIT:0);}
             else vkCmdWriteTimestamp2(command,VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,step->query_pool,q->index);
         } else if(kind==QLDX12_NC_QUERY_END){if(q->heap_kind==3 && q->data_kind>4)vkCmdEndQueryIndexedEXT(command,step->query_pool,q->index,q->data_kind-4);else vkCmdEndQuery(command,step->query_pool,q->index);}
         else {
-            query_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT,VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_READ_BIT|VK_ACCESS_2_HOST_WRITE_BIT,
+            record_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT,VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_READ_BIT|VK_ACCESS_2_HOST_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_COPY_BIT,VK_ACCESS_2_TRANSFER_WRITE_BIT);
             vkCmdCopyQueryPoolResults(command,step->query_pool,q->index,q->count,step->query_destination,q->offset,q->heap_kind==2?88:q->heap_kind==3?16:8,VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT);
             if(step->query_cache){
-                query_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,VK_ACCESS_2_MEMORY_WRITE_BIT,VK_PIPELINE_STAGE_2_COPY_BIT,VK_ACCESS_2_TRANSFER_READ_BIT|VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                record_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,VK_ACCESS_2_MEMORY_WRITE_BIT,VK_PIPELINE_STAGE_2_COPY_BIT,VK_ACCESS_2_TRANSFER_READ_BIT|VK_ACCESS_2_TRANSFER_WRITE_BIT);
                 for(UINT index=0;index<q->count;++index){BOOL cached=ql_dx12_vk_query_cache_route(step->query_owner,q->index+index);
                     for(UINT j=0;j<i;++j)if(steps[j].query_owner==step->query_owner&&steps[j].work.query.index==q->index+index){if(steps[j].work.kind==QLDX12_NC_QUERY_BEGIN)cached=FALSE;else if(steps[j].work.kind==QLDX12_NC_QUERY_END)cached=TRUE;}
                     if(cached){const UINT stride=ql_dx12_query_stride(q->heap_kind);VkBufferCopy copy={(uint64_t)(q->index+index)*stride,q->offset+(uint64_t)index*stride,stride};owner->copy(command,step->query_cache,step->query_destination,1,&copy);}
                 }
             }
-            query_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_COPY_BIT,VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            record_memory_barrier(vkCmdPipelineBarrier2,command,VK_PIPELINE_STAGE_2_COPY_BIT,VK_ACCESS_2_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_2_HOST_BIT,VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT|VK_ACCESS_2_HOST_READ_BIT);
         }
     }

@@ -78,7 +78,7 @@ fn native_capture_roundtrip_and_worker_restart() {
     let (id, popup) = recv.recv_timeout(CAPTURE_DEADLINE).unwrap();
     let enabled = AtomicBool::new(true);
     let mut capture = capture_worker::Capture::default();
-    let first = capture.frame(id, &enabled).unwrap().unwrap();
+    let first = capture.frame(id, &enabled, true).unwrap().unwrap();
     eprintln!("Captured {} x {} client", first.width, first.height);
     assert!(first.width > 1280 && first.height > 720);
     let rect = w32::client_rect(Hwnd::from_u64(id)).unwrap();
@@ -86,7 +86,7 @@ fn native_capture_roundtrip_and_worker_restart() {
         (first.width, first.height),
         (rect.right as u32, rect.bottom as u32)
     );
-    assert!(capture.frame(popup, &enabled).unwrap().is_none());
+    assert!(capture.frame(popup, &enabled, true).unwrap().is_none());
     let norm = |v: u32, size: u32| (v * 65535).div_ceil(size - 1);
     apps_guest::point_at(id, norm(58, first.width), norm(100, first.height));
     let cursor = w32::cursor_pos().unwrap();
@@ -100,7 +100,7 @@ fn native_capture_roundtrip_and_worker_restart() {
         first.rgb.len(),
         first.width as usize * first.height as usize * 3
     );
-    let next = capture.frame(id, &enabled).unwrap().unwrap();
+    let next = capture.frame(id, &enabled, true).unwrap().unwrap();
     assert_eq!((next.width, next.height), (first.width, first.height));
     let i = (100 * first.width as usize + 58) * 3;
     assert_ne!(
@@ -110,9 +110,9 @@ fn native_capture_roundtrip_and_worker_restart() {
     );
     assert_eq!(&first.rgb[i + 600..i + 603], &next.rgb[i + 600..i + 603]);
     enabled.store(false, std::sync::atomic::Ordering::Release);
-    assert!(capture.frame(id, &enabled).unwrap().is_none());
+    assert!(capture.frame(id, &enabled, true).unwrap().is_none());
     enabled.store(true, std::sync::atomic::Ordering::Release);
-    let recovered = capture.frame(id, &enabled).unwrap().unwrap();
+    let recovered = capture.frame(id, &enabled, true).unwrap().unwrap();
     assert_eq!(
         (recovered.width, recovered.height),
         (first.width, first.height)

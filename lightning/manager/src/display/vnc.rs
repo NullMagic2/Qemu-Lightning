@@ -710,7 +710,7 @@ impl Guest for Vnc {
         self.direct.as_ref().map(|(frame, _)| frame.clone())
     }
 
-    fn set_direct(&mut self, direct: bool) -> Result<()> {
+    fn set_direct(&mut self, direct: bool, _modifiers: bool) -> Result<()> {
         self.direct_enabled = direct;
         if direct {
             if self.direct.is_none() && self.width > 0 && self.height > 0 {

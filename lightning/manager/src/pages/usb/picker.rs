@@ -493,14 +493,9 @@ fn picker_body(target: &Target) -> UiResult<(WidgetBox, Rc<Picker>, Button)> {
     w::add(&browse, import.clone())?;
     w::add(&body, browse)?;
     let controls = w::row(8);
-    let search = Entry::new("")?;
-    search.set_placeholder_text(Some(tr("Search icons")))?;
-    w::name(&search, tr("Search icons"))?;
-    let line = w::row(8);
-    w::add(&line, crate::icons::glyph(Glyph::Search, 18, Ink::Dim)?)?;
-    search.set_has_frame(false);
-    w::grow(&line, search.clone())?;
-    w::grow(&controls, w::panel(line, "ql-search")?)?;
+    let field = w::search(tr("Search icons"))?;
+    let search = field.entry().clone();
+    w::grow(&controls, field)?;
     let previous = w::icon_button(
         Glyph::Previous,
         16,

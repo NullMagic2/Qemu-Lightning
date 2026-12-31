@@ -196,6 +196,65 @@ impl Backend {
         crate::transfer_cd::prepare(&tools, &root, config, force)
     }
 
+    // device_del is asynchronous. Never mount a disk while QEMU still owns it.
+    fn release_usb(&self, machine: &Machine, device: &UsbDevice) -> Result<bool> {
+        let mut qmp = self.runtime.qmp(machine)?;
+        let key = usb_id(device);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut requested = false;
+        loop {
+            let children = qmp.execute("qom-list", json!({"path":"/machine/peripheral"}))?;
+            if !children.as_array().context("Invalid QOM list")?.iter().any(|c| c["name"] == key) {
+                return Ok(requested);
+            }
+            if !requested {
+                qmp.execute("device_del", json!({"id": key}))?;
+                requested = true;
+            }
+            ensure!(Instant::now() < deadline, "The guest has not released the USB drive yet.");
+            thread::sleep(STOP_POLL);
+        }
+    }
+
+    fn share_usb(&mut self, machine: &Machine, device: &UsbDevice, running: bool, options: ShareOptions) -> Result<Reply> {
+        ensure!(self.runtime.share_choices(machine, false).resolve(options).is_some(),
+            "Sharing options changed. Refresh USB devices.");
+        let id = machine.id;
+        let _reservation = if running { None } else { Some(self.reserve_vm(machine)?) };
+        let active = if running { self.runtime.active_share(machine)? } else { None };
+        if active.is_some() {
+            ensure!(machine.shared_usb.as_ref().is_some_and(|d| crate::usb::same_device(d, device))
+                && active == machine.shared_folder, "Shut down the VM before replacing its active share.");
+        }
+        let released = running && self.release_usb(machine, device)?;
+        let mounted = crate::usb::mount_for_sharing(device);
+        if released && mounted.is_err() {
+            // The kernel may have mounted it even if verification failed. Do not
+            // reattach a potentially mounted filesystem for exclusive access.
+            self.store.edit_machine(id, |m| {
+                m.usb_devices.retain(|old| !crate::usb::same_device(old, device));
+                Ok(())
+            })?;
+        }
+        let (live, path) = mounted?;
+        self.store.edit_machine(id, |m| {
+            m.usb_devices.retain(|old| !crate::usb::same_device(old, &live)
+                && usb_id(old) != usb_id(&live));
+            m.shared_folder = Some(path.clone());
+            m.remember_usb_options(&live, options);
+            m.shared_usb = Some(live);
+            m.usb_share = Some(options);
+            Ok(())
+        })?;
+        if active.as_ref() == Some(&path) && machine.guest_agent && options.auto_mount {
+            let updated = self.machine(id)?;
+            if let Ok(Some(share)) = self.runtime.guest_share(&updated) {
+                self.spawn_usb_mount(&updated, share);
+            }
+        }
+        Ok(Reply::Done("USB sharing updated.".into()))
+    }
+
     pub fn handle(&mut self, request: Request) -> Result<Reply> {
         // Runtime controls and display access only need an atomic snapshot.
         // Start can update guest tools and media, so it still needs preflight.
@@ -239,19 +298,20 @@ impl Backend {
                 let machine = self.machine(id)?;
                 self.ensure_user_owns(&machine)?;
                 ensure!(machine.file_transfers, "Attach guest tools, then run QemuGuestSetup.exe in Windows.");
-                let data = self
-                    .bridge(&machine)?
-                    .applications
-                    .lock()
+                let bridge = self.bridge(&machine)?;
+                let live = Arc::downgrade(&bridge.applications);
+                let data = bridge.applications.lock()
                     .map_err(|_| anyhow::anyhow!("Application state unavailable"))?
                     .snapshot(change, inputs)?;
-                Ok(Reply::Applications { id, data })
+                Ok(Reply::Applications { id, data, live })
             }
-            Request::SetUsbStorageMode { id, device, mode } => {
+            Request::SetUsbStorageMode { id, device, mode, share } => {
                 let machine = self.machine(id)?;
                 self.ensure_user_owns(&machine)?;
                 let running = self.runtime.alive(&machine)?;
                 let live_scan = crate::usb::scan().unwrap_or_default();
+                let owns_share = machine.shared_usb.as_ref()
+                    .is_some_and(|saved| crate::usb::same_device(saved, &device));
 
                 match mode {
                     crate::model::UsbStorageMode::HostOnly => {
@@ -262,25 +322,24 @@ impl Backend {
                             .unwrap_or_else(|| device.mount_points.clone());
 
                         if running {
-                            let mut qmp = self.runtime.qmp(&machine)?;
-                            let children = qmp.execute("qom-list", json!({"path":"/machine/peripheral"}))?;
-                            let key = usb_id(&device);
-                            if children
-                                .as_array()
-                                .context("Invalid QOM list")?
-                                .iter()
-                                .any(|child| child["name"] == key)
-                            {
-                                qmp.execute("device_del", json!({"id": key}))?;
-                            }
+                            ensure!(!self.runtime.active_share(&machine)?.is_some_and(|p| owns_share || mounts_to_clear.contains(&p)),
+                                "Shut down the VM before removing its active share.");
+                            self.release_usb(&machine, &device)?;
                         }
                         self.store.edit_machine(id, |m| {
                             m.usb_devices.retain(|old| {
                                 !crate::usb::same_device(old, &device) && usb_id(old) != usb_id(&device)
                             });
                             if let Some(shared) = &m.shared_folder {
-                                if mounts_to_clear.iter().any(|mp| mp == shared) {
+                                if mounts_to_clear.contains(shared)
+                                    || owns_share
+                                {
+                                    if let Some(options) = m.usb_share {
+                                        m.remember_usb_options(&device, options);
+                                    }
                                     m.shared_folder = None;
+                                    m.shared_usb = None;
+                                    m.usb_share = None;
                                 }
                             }
                             m.validate()
@@ -289,56 +348,17 @@ impl Backend {
                     }
                     crate::model::UsbStorageMode::SharedSmb => {
                         let verified = crate::usb::check(&live_scan, &device)?;
-                        let mount_point = verified
-                            .device
-                            .mount_points
-                            .iter()
-                            .find(|mp| !crate::usb::is_protected_mount(mp) && mp.is_dir())
-                            .cloned()
-                            .ok_or_else(|| {
-                                anyhow::anyhow!(
-                                    "Shared (Private SMB) is unavailable because this drive is not mounted on the host. Mount the drive first and retry."
-                                )
-                            })?;
-
-                        if running {
-                            let mut qmp = self.runtime.qmp(&machine)?;
-                            let children = qmp.execute("qom-list", json!({"path":"/machine/peripheral"}))?;
-                            let key = usb_id(&verified.device);
-                            if children
-                                .as_array()
-                                .context("Invalid QOM list")?
-                                .iter()
-                                .any(|child| child["name"] == key)
-                            {
-                                qmp.execute("device_del", json!({"id": key}))?;
-                            }
-                        }
-
-                        self.store.edit_machine(id, |m| {
-                            m.usb_devices.retain(|old| {
-                                !crate::usb::same_device(old, &verified.device)
-                                    && usb_id(old) != usb_id(&verified.device)
-                            });
-                            m.shared_folder = Some(mount_point.clone());
-                            m.validate()
-                        })?;
-                        Ok(Reply::Done(format!(
-                            "Sharing {} via private share.",
-                            mount_point.display()
-                        )))
+                        ensure!(verified.device.is_storage, "Select a USB storage drive.");
+                        self.share_usb(&machine, &verified.device, running, share.unwrap_or_default())
                     }
                     crate::model::UsbStorageMode::GuestOnly => {
                         let verified = crate::usb::check(&live_scan, &device)?;
                         validate_usb_access(&verified.device)?;
                         let mounts_to_clear = verified.device.mount_points.clone();
 
-                        // End any private share first so host & guest never contend on the same drive.
-                        if machine.shared_folder.as_ref().is_some_and(|s| mounts_to_clear.iter().any(|mp| mp == s)) {
-                            self.store.edit_machine(id, |m| {
-                                m.shared_folder = None;
-                                m.validate()
-                            })?;
+                        if running {
+                            ensure!(!self.runtime.active_share(&machine)?.is_some_and(|p| owns_share || mounts_to_clear.contains(&p)),
+                                "Shut down the VM to release its active share before exclusive USB capture.");
                         }
 
                         // Flush writes and safely unmount every affected volume before exclusive capture.
@@ -351,8 +371,15 @@ impl Backend {
                             });
                             m.usb_devices.push(target.clone());
                             if let Some(shared) = &m.shared_folder {
-                                if mounts_to_clear.iter().any(|mp| mp == shared) {
+                                if mounts_to_clear.contains(shared)
+                                    || owns_share
+                                {
+                                    if let Some(options) = m.usb_share {
+                                        m.remember_usb_options(&device, options);
+                                    }
                                     m.shared_folder = None;
+                                    m.shared_usb = None;
+                                    m.usb_share = None;
                                 }
                             }
                             m.validate()
@@ -557,31 +584,38 @@ impl Backend {
                 }))
             }
             Request::SetupTransfers(id) => {
-                let mut machine = self.machine(id)?;
+                let machine = self.machine(id)?;
                 self.ensure_user_owns(&machine)?;
                 let running = self.runtime.alive(&machine)?;
                 let _reservation = if running { None } else { Some(self.reserve_vm(&machine)?) };
-                let bridge = if running { Some(self.bridge(&machine)?) } else { None };
+                // Reconnecting the display does not transfer ownership of the
+                // bridge. Only its existing configuration is needed on the CD.
+                // Serialize replacement and insertion across manager windows.
+                let directory = self.directory(&machine);
+                fs::create_dir_all(&directory)?;
+                let media = fs::File::options().read(true).write(true).create(true)
+                    .truncate(false).open(directory.join("guest-tools.lock"))?;
+                media.try_lock().context("Another window is updating the Guest Tools CD")?;
+                let bridge = self.bridges.get(&id).and_then(Weak::upgrade);
                 self.prepare_transfer_cd(&machine, bridge.as_deref(), true)?;
                 if running {
                     let iso = self.directory(&machine).join("transfers/helper.iso");
                     self.runtime
                         .qmp(&machine)?
                         .set_installer_media("transfer-cd", Some(&iso))?;
-                    if machine.guest_agent {
-                        self.spawn_qga_guest_tools_updater(&machine);
-                    }
                 }
-                machine.file_transfers = true;
-                machine.guest_tools_disabled = false;
-                self.store.save(machine)?;
+                self.store.edit_machine(id, |vm| {
+                    vm.file_transfers = true;
+                    vm.guest_tools_disabled = false;
+                    Ok(())
+                })?;
                 let mut message = if running {
                     "Guest setup CD attached\n\nOpen the QEMU_TRANSFERS drive in Windows File Explorer."
                 } else {
                     "Guest setup CD ready for startup\n\nStart Windows, then open the QEMU_TRANSFERS drive in File Explorer."
                 }
                 .to_owned();
-                message.push_str("\n\nRun QemuGuestSetup.exe from this drive, even if guest tools are already installed. Setup restarts the Windows helper and checks for graphics driver updates.");
+                message.push_str("\n\nRun QemuGuestSetup.exe to install or update the per-user sharing tools. Graphics drivers are installed separately.");
                 if running {
                     message.push_str("\n\nIf file sharing was disabled when the VM started, shut down and start the VM again to enable it.");
                 }
@@ -609,7 +643,7 @@ impl Backend {
                     queued,
                 })
             }
-            Request::DropFiles { id, paths, x, y } => {
+            Request::DropFiles { id, window, paths, x, y } => {
                 let machine = self.machine(id)?;
                 self.ensure_user_owns(&machine)?;
                 ensure!(
@@ -618,8 +652,13 @@ impl Backend {
                 );
                 if let Some(bridge) = self.bridges.get(&machine.id).and_then(Weak::upgrade) {
                     ensure!(bridge.status()?.0, "Windows guest tools are not connected.");
-                    bridge.queue_drop(&paths, x, y)?;
+                    if let Some(window) = window {
+                        bridge.queue_window_drop(window, &paths, x, y)?;
+                    } else {
+                        bridge.queue_drop(&paths, x, y)?;
+                    }
                 } else {
+                    ensure!(window.is_none(), "The shared application session has ended.");
                     Bridge::forward_drop(
                         &self.directory(&machine).join("transfers"),
                         &paths,
@@ -667,15 +706,10 @@ impl Backend {
                     }
                     devices.push(host.device);
                 }
-                for configured in &machine.usb_devices {
-                    if !devices
-                        .iter()
-                        .any(|device| usb_id(device) == usb_id(configured))
-                    {
-                        devices.push(configured.clone());
-                    }
-                }
+                // The UI merges saved devices from machine.usb_devices separately.
+                // Only live scan results may offer a new mount.
                 Ok(Reply::UsbDevices {
+                    sharing: self.runtime.share_choices(&machine, running),
                     machine,
                     devices,
                     reserved,
@@ -827,9 +861,22 @@ impl Backend {
                     }
                     // Tuple fields drop in order: release the listener before
                     // permitting a subsequent start in another manager.
+                    if let Some(saved) = machine.shared_usb.as_ref().filter(|_| {
+                        machine.usb_share.is_some_and(|o| o.auto_mount &&
+                            self.runtime.share_choices(&machine, false).resolve(o).is_some())
+                    }) {
+                        // A reconnect can change the bus address. Only remount a
+                        // unique live serial match, using its current address.
+                        if let Some(live) = crate::usb::reconnect_target(saved, &crate::usb::scan()?) {
+                            // Launch independently checks both identity and the original path.
+                            let _ = crate::usb::mount_for_sharing(live);
+                        }
+                    }
                     self.runtime.launch_with_guard(&machine, &self.directory(&machine), (bridge, reservation))?;
-                    if machine.guest_agent && machine.file_transfers {
-                        self.spawn_qga_guest_tools_updater(&machine);
+                    if machine.guest_agent {
+                        if let Ok(Some(share)) = self.runtime.guest_share(&machine) {
+                            self.spawn_usb_mount(&machine, share);
+                        }
                     }
                 } else {
                     let command = match action {
@@ -1055,68 +1102,21 @@ impl Backend {
         Ok(line)
     }
 
-    /// Background helper that silently upgrades an older installed `QemuTransfers.exe`
-    /// (such as pre-`0.3.0.64` installations without built-in CD auto-update) from the
-    /// attached `QEMU_TRANSFERS` drive once the user signs in and QGA comes online.
-    fn spawn_qga_guest_tools_updater(&self, machine: &Machine) {
+    fn spawn_usb_mount(&self, machine: &Machine, share: crate::runtime::sharing::GuestShare) {
         let socket = self.runtime.socket(machine, "qga");
         thread::spawn(move || {
-            const SCRIPT: &str = concat!(
-                "$ErrorActionPreference = 'Stop'; ",
-                "$vol = Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.FileSystemLabel -eq 'QEMU_TRANSFERS' -and $_.DriveLetter } | Select-Object -First 1; ",
-                "if (-not $vol) { Write-Output 'WAIT'; exit 0 }; ",
-                "$root = \"$($vol.DriveLetter):\\\"; ",
-                "$verPath = Join-Path $root 'tools.version'; ",
-                "$setupPath = Join-Path $root 'QemuGuestSetup.exe'; ",
-                "if (-not (Test-Path $verPath) -or -not (Test-Path $setupPath)) { Write-Output 'DONE'; exit 0 }; ",
-                "$proc = Get-Process QemuTransfers -ErrorAction SilentlyContinue | Select-Object -First 1; ",
-                "if (-not $proc) { ",
-                "  if (Get-Process explorer -ErrorAction SilentlyContinue) { Write-Output 'NO_HELPER' } else { Write-Output 'WAIT' }; ",
-                "  exit 0 ",
-                "}; ",
-                "$runVer = [version]($proc.MainModule.FileVersionInfo.FileVersion.Trim()); ",
-                "$cdVer = [version]((Get-Content $verPath -Raw).Trim()); ",
-                "if ($runVer -ge $cdVer) { Write-Output 'UP_TO_DATE'; exit 0 }; ",
-                "$cim = Get-CimInstance Win32_Process -Filter \"ProcessId=$($proc.Id)\"; ",
-                "$own = Invoke-CimMethod -InputObject $cim -MethodName GetOwner; ",
-                "$uid = if ($own.Domain) { \"$($own.Domain)\\$($own.User)\" } else { $own.User }; ",
-                "$tn = 'QemuGuestToolsSilentUpdate'; ",
-                "$act = New-ScheduledTaskAction -Execute $setupPath -Argument '--silent-update' -WorkingDirectory $root; ",
-                "$pri = New-ScheduledTaskPrincipal -UserId $uid -LogonType Interactive -RunLevel Limited; ",
-                "Register-ScheduledTask -TaskName $tn -Action $act -Principal $pri -Force | Out-Null; ",
-                "try { Start-ScheduledTask -TaskName $tn; Start-Sleep -Seconds 4 } finally { Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue }; ",
-                "Write-Output 'UPDATED'"
-            );
-            let mut no_helper_seen = 0u32;
-            for attempt in 0..36u32 {
+            for attempt in 0..=10 {
                 thread::sleep(Duration::from_secs(3));
-                if attempt > 3 && !socket.exists() {
+                if !share.running() {
                     return;
                 }
                 let Ok(mut qga) = crate::qga::Qga::connect_with_timeout(&socket, Duration::from_secs(2)) else {
                     continue;
                 };
-                let Ok(res) = qga.exec_with_timeout(
-                    "powershell.exe",
-                    &[
-                        "-NoProfile".into(),
-                        "-NonInteractive".into(),
-                        "-Command".into(),
-                        SCRIPT.into(),
-                    ],
-                    Duration::from_secs(25),
-                ) else {
-                    continue;
-                };
-                match String::from_utf8_lossy(&res.stdout).trim() {
-                    "UP_TO_DATE" | "DONE" | "UPDATED" => return,
-                    "NO_HELPER" => {
-                        no_helper_seen += 1;
-                        if no_helper_seen >= 4 {
-                            return;
-                        }
-                    }
-                    _ => {}
+                match qga.mount_usb_share(&share) {
+                    Ok(_) => return,
+                    Err(_) if attempt < 10 => continue,
+                    Err(err) => eprintln!("USB share setup: {err}"),
                 }
             }
         });
@@ -1493,6 +1493,36 @@ mod hyperv_tests {
             }).err().expect("no emulator in temporary directory");
             assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::NotFound);
         }
+    }
+
+    #[test]
+    fn reconnected_manager_builds_tools_cd_without_starting_a_second_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = Backend::new(dir.path(), dir.path().into()).unwrap();
+        let mut vm = Machine::new("Reconnected".into());
+        vm.network = Network::Nat { forwards: vec![] };
+        vm.file_transfers = true;
+        backend.store.save(vm.clone()).unwrap();
+        let root = backend.directory(&vm).join("transfers");
+        let tools = dir.path().join("share/qemu-lightning");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&tools).unwrap();
+        let saved = r#"{"port":23456,"token":"0123456789abcdef0123456789abcdef"}"#;
+        fs::write(root.join("connection.json"), saved).unwrap();
+        fs::write(tools.join("QemuTransfers.exe"), b"helper").unwrap();
+        fs::write(tools.join("QemuGuestSetup.exe"), b"setup").unwrap();
+        backend.prepare_transfer_cd(&vm, None, true).unwrap();
+        let conf = root.join("extracted.conf");
+        assert!(Command::new("xorriso").args(["-osirrox", "on", "-indev"])
+            .arg(root.join("helper.iso")).args(["-extract", "/transfer.conf"])
+            .arg(&conf).output().unwrap().status.success());
+        assert_eq!(fs::read_to_string(conf).unwrap(),
+            "10.0.2.2:23456\n0123456789abcdef0123456789abcdef\n");
+        assert_eq!(fs::read_to_string(root.join("connection.json")).unwrap(), saved);
+        assert!(backend.bridges.is_empty());
+        let Reply::Done(result) = backend.handle(Request::SetupTransfers(vm.id)).unwrap()
+            else { panic!("missing installation notice") };
+        assert!(result.starts_with("Guest setup CD ready for startup"));
     }
 
     #[test]

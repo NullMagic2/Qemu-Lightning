@@ -23,8 +23,8 @@ use std::{
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_RETRY: Duration = Duration::from_millis(100);
-/// A hidden window draws nothing, so an unseen picture stops counting after this time.
-const UNSEEN: Duration = Duration::from_millis(100);
+/// CPU fallback pacing cap when the window has not yet drawn the previous strip frame.
+const UNSEEN: Duration = Duration::from_millis(16);
 /// The interface waits at most this long for a copy of the picture.
 const STILL_TIMEOUT: Duration = Duration::from_millis(250);
 const IDLE: Duration = Duration::from_millis(500);
@@ -70,6 +70,7 @@ pub enum Input {
 enum Command {
     Input(Input),
     Target(Target),
+    ResizeGuest(u32, u32),
     Direct(bool),
     Covered(bool),
     Still(mpsc::Sender<Vec<Strip>>),
@@ -119,8 +120,8 @@ pub trait Guest {
         None
     }
 
-    /// Say whether the window can draw GPU frames without a copy.
-    fn set_direct(&mut self, _direct: bool) -> Result<()> {
+    /// Say whether the window can draw GPU frames without a copy (and with DRM modifiers).
+    fn set_direct(&mut self, _direct: bool, _modifiers: bool) -> Result<()> {
         Ok(())
     }
 
@@ -201,7 +202,12 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start(address: Address, target: Target, direct: bool) -> std::io::Result<Self> {
+    pub fn start(
+        address: Address,
+        target: Target,
+        direct: bool,
+        modifiers: bool,
+    ) -> std::io::Result<Self> {
         let (commands, inbox) = mpsc::channel();
         let signal = Arc::new(Signal::new()?);
         let outbox = Arc::<Mutex<Outbox>>::default();
@@ -212,7 +218,9 @@ impl Engine {
             outbox: outbox.clone(),
             bell: bell.clone(),
             target,
+            seamless_floor: None,
             direct,
+            modifiers,
             covered: false,
             strip_cache: StripCache::default(),
             size: (0, 0),
@@ -252,6 +260,10 @@ impl Engine {
 
     pub fn set_target(&self, target: Target) {
         self.send(Command::Target(target));
+    }
+
+    pub fn resize_guest(&self, width: u32, height: u32) {
+        self.send(Command::ResizeGuest(width, height));
     }
 
     /// The window refused a GPU frame, so the guest's pictures must be copied from now on.
@@ -316,7 +328,9 @@ struct Worker {
     outbox: Arc<Mutex<Outbox>>,
     bell: Arc<Bell>,
     target: Target,
+    seamless_floor: Option<(u32, u32)>,
     direct: bool,
+    modifiers: bool,
     covered: bool,
     strip_cache: StripCache,
     /// The guest's size when the last picture was drawn.
@@ -332,6 +346,15 @@ struct Worker {
 }
 
 impl Worker {
+    fn desired_guest_size(&self) -> (u32, u32) {
+        let (mut w, mut h) = (self.target.width, self.target.height);
+        if let Some((fw, fh)) = self.seamless_floor {
+            w = w.max(fw);
+            h = h.max(fh);
+        }
+        (w, h)
+    }
+
     fn publish(&self, change: impl FnOnce(&mut Outbox)) {
         change(&mut lock(&self.outbox));
         self.bell.ring();
@@ -342,7 +365,7 @@ impl Worker {
             self.latency_ms = *latency_ms;
         }
         let mut guest = self.connect(&address)?;
-        guest.set_direct(self.direct)?;
+        guest.set_direct(self.direct, self.modifiers)?;
         guest.resize(self.target.width, self.target.height)?;
 
         let result = self.drive(guest.as_mut());
@@ -421,27 +444,72 @@ impl Worker {
     /// Returns false when the display is no longer wanted.
     fn commands(&mut self, guest: &mut dyn Guest) -> Result<bool> {
         let mut moved = None;
+        let mut wheel: Option<(bool, i32)> = None;
+
+        let flush_wheel = |wheel: &mut Option<(bool, i32)>, guest: &mut dyn Guest| -> Result<()> {
+            if let Some((horizontal, steps)) = wheel.take() {
+                if steps != 0 {
+                    guest.input(&Input::Wheel { horizontal, steps })?;
+                }
+            }
+            Ok(())
+        };
 
         loop {
             match self.inbox.try_recv() {
                 // Only the last of several waiting positions matters.
                 Ok(Command::Input(input @ Input::Pointer { .. })) => moved = Some(input),
+                // Coalesce consecutive wheel steps on the same axis into one guest event.
+                Ok(Command::Input(Input::Wheel { horizontal, steps })) => {
+                    if let Some(moved) = moved.take() {
+                        flush_wheel(&mut wheel, guest)?;
+                        guest.input(&moved)?;
+                    }
+                    match &mut wheel {
+                        Some((axis, total)) if *axis == horizontal => {
+                            *total = total.saturating_add(steps);
+                        }
+                        _ => {
+                            flush_wheel(&mut wheel, guest)?;
+                            wheel = Some((horizontal, steps));
+                        }
+                    }
+                }
                 Ok(Command::Input(input)) => {
+                    flush_wheel(&mut wheel, guest)?;
                     if let Some(moved) = moved.take() {
                         guest.input(&moved)?;
                     }
                     guest.input(&input)?;
                 }
                 Ok(Command::Target(target)) => {
-                    if (target.width, target.height) != (self.target.width, self.target.height) {
-                        guest.resize(target.width, target.height)?;
-                    }
+                    let prev = self.desired_guest_size();
                     self.target = target;
+                    let next = self.desired_guest_size();
+                    if next != prev && next.0 > 0 && next.1 > 0 {
+                        guest.resize(next.0, next.1)?;
+                    }
                     self.strip_cache.clear();
                     self.redraw(guest);
                 }
+                Ok(Command::ResizeGuest(width, height)) => {
+                    let prev = self.desired_guest_size();
+                    self.seamless_floor = if width == 0 || height == 0 {
+                        None
+                    } else {
+                        Some(match self.seamless_floor {
+                            Some((fw, fh)) => (fw.max(width), fh.max(height)),
+                            None => (width, height),
+                        })
+                    };
+                    let next = self.desired_guest_size();
+                    if (next != prev || self.size != next) && next.0 > 0 && next.1 > 0 {
+                        guest.resize(next.0, next.1)?;
+                    }
+                }
                 Ok(Command::Direct(direct)) => {
-                    guest.set_direct(direct)?;
+                    self.direct = direct;
+                    guest.set_direct(direct, self.modifiers && direct)?;
                     self.strip_cache.clear();
                     self.redraw(guest);
                 }
@@ -470,6 +538,7 @@ impl Worker {
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
+        flush_wheel(&mut wheel, guest)?;
         if let Some(moved) = moved {
             guest.input(&moved)?;
         }
@@ -596,7 +665,13 @@ impl Worker {
         if direct.is_none() && strips.is_empty() {
             return;
         }
-        self.unseen = Some(Instant::now());
+        // Only pace CPU strip production on `unseen`; zero-copy direct frames just swap an Arc
+        // in `Outbox` (which already coalesces damage) and never need a UI-thread Seen round-trip.
+        if direct.is_none() {
+            self.unseen = Some(Instant::now());
+        } else {
+            self.unseen = None;
+        }
         self.publish(|outbox| {
             if moved {
                 outbox.strips.clear();
@@ -662,6 +737,7 @@ mod tests {
         height: u32,
         pixels: Vec<u8>,
         shown_count: usize,
+        resizes: Vec<(u32, u32)>,
     }
 
     impl FakeGuest {
@@ -671,6 +747,7 @@ mod tests {
                 height,
                 pixels: vec![0x7f; width as usize * height as usize * PIXEL_BYTES],
                 shown_count: 0,
+                resizes: Vec::new(),
             }
         }
     }
@@ -702,7 +779,8 @@ mod tests {
         fn input(&mut self, _input: &Input) -> Result<()> {
             Ok(())
         }
-        fn resize(&mut self, _width: u32, _height: u32) -> Result<()> {
+        fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+            self.resizes.push((width, height));
             Ok(())
         }
     }
@@ -716,7 +794,9 @@ mod tests {
             outbox: outbox.clone(),
             bell: Arc::default(),
             target,
+            seamless_floor: None,
             direct: false,
+            modifiers: false,
             covered: false,
             strip_cache: StripCache::default(),
             size: (0, 0),
@@ -807,5 +887,39 @@ mod tests {
         assert!(is_peer_disconnect(&reset));
         assert!(is_peer_disconnect(&pipe));
         assert!(!is_peer_disconnect(&other));
+    }
+
+    #[test]
+    fn seamless_floor_prevents_main_window_target_from_shrinking_guest_display() {
+        let (mut worker, tx, _outbox) = worker(Target {
+            width: 1920,
+            height: 1080,
+            radius: 0,
+            step: 2,
+            fill_text: false,
+        });
+        let mut guest = FakeGuest::new(1920, 1080);
+
+        // Shared window raises the seamless virtual monitor floor to 3360x1862.
+        tx.send(Command::ResizeGuest(3360, 1862)).unwrap();
+        assert!(worker.commands(&mut guest).unwrap());
+        assert_eq!(guest.resizes, vec![(3360, 1862)]);
+
+        // Main window resizing to a smaller canvas must NOT shrink the guest virtual monitor.
+        tx.send(Command::Target(Target {
+            width: 1600,
+            height: 900,
+            radius: 0,
+            step: 2,
+            fill_text: false,
+        }))
+        .unwrap();
+        assert!(worker.commands(&mut guest).unwrap());
+        assert_eq!(guest.resizes, vec![(3360, 1862)]);
+
+        // Clearing the seamless floor when all shared windows close restores the target canvas size.
+        tx.send(Command::ResizeGuest(0, 0)).unwrap();
+        assert!(worker.commands(&mut guest).unwrap());
+        assert_eq!(guest.resizes, vec![(3360, 1862), (1600, 900)]);
     }
 }

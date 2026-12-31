@@ -36,8 +36,47 @@
 #include "util/u_hash_table.h"
 #include "cso_cache/cso_context.h"
 #include "pipe/p_screen.h"
+#include "util/u_inlines.h"
 #include "ShaderNIR.h"
 #include "BindlessTexture.h"
+
+/* Route only the final live reference through pipe_resource_release so Zink
+ * retains in-flight GPU buffers/images on the active batch and scrubs barrier
+ * sets before freeing; non-terminal slot unbinds must decrement reference.count
+ * normally so a still-live buffer is never marked res->deleted = true. */
+static inline void
+DropPipeResource(struct pipe_context *pipe, struct pipe_resource *old)
+{
+   if (!old)
+      return;
+   if (pipe && p_atomic_read(&old->reference.count) == 1)
+      pipe_resource_release(pipe, old);
+   else
+      pipe_resource_reference(&old, NULL);
+}
+
+static inline void
+ReleasePipeResource(struct pipe_context *pipe, struct pipe_resource **slot)
+{
+   struct pipe_resource *old = *slot;
+   if (!old)
+      return;
+   *slot = NULL;
+   DropPipeResource(pipe, old);
+}
+
+static inline void
+AssignPipeResource(struct pipe_context *pipe, struct pipe_resource **slot,
+                   struct pipe_resource *next)
+{
+   struct pipe_resource *old = *slot;
+   if (old == next)
+      return;
+   *slot = NULL;
+   if (next)
+      pipe_resource_reference(slot, next);
+   DropPipeResource(pipe, old);
+}
 
 #define SUPPORT_MSAA 0
 /* Qemu Lightning: the D3D10.x and D3D11.0 DDIs; GetCaps reports feature
@@ -161,6 +200,7 @@ struct Device
    /* The wrapper chain is fixed for the lifetime of this context. */
    struct pipe_context *native_pipe;
    ConstantBinding constant_bindings[MESA_SHADER_STAGES][D3D10_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT];
+   uint16_t dirty_constants[MESA_SHADER_STAGES];
    SampleState samples;
    unsigned dirty_stage_resources;
    unsigned rejected_shaders;
@@ -178,6 +218,7 @@ struct Device
    struct pipe_vertex_buffer vertex_buffers[PIPE_MAX_ATTRIBS];
    unsigned vertex_strides[PIPE_MAX_ATTRIBS];
    unsigned vertex_buffer_count;
+   unsigned bound_vertex_buffer_count;
    struct pipe_resource *index_buffer;
    struct pipe_resource *zero_indices;
    unsigned first_index;
@@ -289,6 +330,22 @@ StageSamplerViewCount(struct pipe_screen *screen, mesa_shader_stage stage)
    return count < PIPE_MAX_SHADER_SAMPLER_VIEWS ? count : PIPE_MAX_SHADER_SAMPLER_VIEWS;
 }
 
+
+static inline void
+FlushVertexBuffers(Device *pDevice)
+{
+   if (!pDevice->vbuffers_changed)
+      return;
+   unsigned count = pDevice->vertex_buffer_count;
+   while (count && !pDevice->vertex_buffers[count - 1].buffer.resource)
+      --count;
+   const unsigned sync_count = MAX2(count, pDevice->bound_vertex_buffer_count);
+   if (sync_count)
+      cso_set_vertex_buffers(pDevice->cso, sync_count, pDevice->vertex_buffers);
+   pDevice->vertex_buffer_count = count;
+   pDevice->bound_vertex_buffer_count = count;
+   pDevice->vbuffers_changed = false;
+}
 
 static inline Device *
 CastDevice(D3D10DDI_HDEVICE hDevice)

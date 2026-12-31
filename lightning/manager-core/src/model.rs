@@ -205,6 +205,101 @@ impl AudioChange {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ShareProtocol {
+    #[default]
+    Automatic,
+    PrivateSmb,
+    VirtioFs,
+    NineP,
+    WebDav,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ShareOptions {
+    pub protocol: ShareProtocol,
+    pub read_only: bool,
+    pub auto_mount: bool,
+}
+
+impl Default for ShareOptions {
+    fn default() -> Self {
+        Self {
+            protocol: ShareProtocol::Automatic,
+            read_only: false,
+            auto_mount: true,
+        }
+    }
+}
+
+/// Ordered by guest preference. Only the VM host probes its installed backends.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ShareChoices {
+    pub available: Vec<ShareProtocol>,
+    pub pending_start: bool,
+}
+
+impl ShareChoices {
+    pub fn resolve(&self, options: ShareOptions) -> Option<ShareOptions> {
+        let protocol = match options.protocol {
+            ShareProtocol::Automatic => *self.available.first()?,
+            p if self.available.contains(&p) => p,
+            _ => return None,
+        };
+        Some(ShareOptions {
+            protocol,
+            ..options
+        })
+    }
+}
+
+impl Machine {
+    // An address can be reused by a different drive after unplugging.
+    fn storage_key(device: &UsbDevice) -> Option<String> {
+        let serial = device.serial.as_deref()?.trim();
+        (!serial.is_empty()).then(|| format!("{:04x}:{:04x}:{serial}", device.vendor, device.product))
+    }
+
+    pub fn remember_usb_options(&mut self, device: &UsbDevice, options: ShareOptions) {
+        if let Some(key) = Self::storage_key(device) {
+            if options == ShareOptions::default() {
+                self.usb_preferences.remove(&key);
+            } else {
+                self.usb_preferences.insert(key, options);
+            }
+        }
+    }
+
+    pub fn usb_picker_options(&self, device: &UsbDevice, sharing: bool, available: &[ShareProtocol]) -> ShareOptions {
+        // Opening the picker never changes a legacy 9p export or an active share.
+        let mut choice = if sharing {
+            self.usb_share
+        } else {
+            Self::storage_key(device).and_then(|key| self.usb_preferences.get(&key).copied())
+        }.unwrap_or_default();
+        if !available.contains(&choice.protocol) {
+            choice.protocol = ShareProtocol::Automatic;
+        }
+        choice
+    }
+
+    pub fn share_options(&self) -> ShareOptions {
+        // Older profiles always exported "shared" over 9p.
+        self.usb_share.unwrap_or(ShareOptions {
+            protocol: ShareProtocol::NineP,
+            ..Default::default()
+        })
+    }
+
+    pub fn windows_guest(&self) -> bool {
+        let name = self.name.to_ascii_lowercase();
+        self.firmware == Firmware::WindowsSecure
+            || ["windows", "win10", "win11"]
+                .iter()
+                .any(|part| name.contains(part))
+    }
+}
+
 /// UUID owns runtime identity; editable names never become paths or shell code.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Machine {
@@ -243,6 +338,13 @@ pub struct Machine {
     pub network_connected: bool,
     pub usb_devices: Vec<UsbDevice>,
     pub shared_folder: Option<PathBuf>,
+    /// A removable share must still belong to the selected USB device at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_usb: Option<UsbDevice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usb_share: Option<ShareOptions>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub usb_preferences: std::collections::BTreeMap<String, ShareOptions>,
     #[serde(default)]
     pub file_transfers: bool,
     /// A user's explicit opt-out survives the next auto-attach on NAT.
@@ -308,6 +410,9 @@ impl Machine {
             },
             usb_devices: Vec::new(),
             shared_folder: None,
+            shared_usb: None,
+            usb_share: None,
+            usb_preferences: Default::default(),
             file_transfers: false,
             guest_tools_disabled: false,
             clipboard_sharing: true,
@@ -537,6 +642,8 @@ pub enum Request {
         id: Uuid,
         device: UsbDevice,
         mode: UsbStorageMode,
+        #[serde(default)]
+        share: Option<ShareOptions>,
     },
     SetMuted { id: Uuid, muted: bool },
     SetNetwork {
@@ -558,6 +665,8 @@ pub enum Request {
     Transfers(Uuid),
     DropFiles {
         id: Uuid,
+        #[serde(default)]
+        window: Option<u64>,
         paths: Vec<PathBuf>,
         x: u64,
         y: u64,
@@ -622,6 +731,8 @@ pub enum Reply {
     Applications {
         id: Uuid,
         data: crate::apps::Snapshot,
+        #[serde(skip)]
+        live: crate::apps::Live,
     },
     Transfers {
         id: Uuid,
@@ -633,6 +744,8 @@ pub enum Reply {
         queued: usize,
     },
     UsbDevices {
+        #[serde(default)]
+        sharing: ShareChoices,
         machine: Machine,
         devices: Vec<UsbDevice>,
         #[serde(default)]

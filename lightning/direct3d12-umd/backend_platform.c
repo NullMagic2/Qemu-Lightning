@@ -2691,9 +2691,9 @@ HRESULT ql_dx12_runtime_execution_state(uintptr_t context, uintptr_t device, uin
     if (status == D3DDDIERR_DEVICEREMOVED || status == DXGI_ERROR_DEVICE_REMOVED)
         return DXGI_ERROR_DEVICE_REMOVED;
     // A positive non-S_OK result or a failure leaves even a written state
-    // unconfirmed. Unknown, hung or memory errors are not proof of reset.
+    // unconfirmed. Unknown, hung, stopped, or memory errors are not proof of reset.
     if (status != S_OK) return S_FALSE;
-    if (state.State == D3DDDI_DEVICEEXECUTION_RESET || state.State == D3DDDI_DEVICEEXECUTION_STOPPED)
+    if (state.State == D3DDDI_DEVICEEXECUTION_RESET)
         return DXGI_ERROR_DEVICE_REMOVED;
     return state.State == D3DDDI_DEVICEEXECUTION_ACTIVE ? S_OK : S_FALSE;
 }

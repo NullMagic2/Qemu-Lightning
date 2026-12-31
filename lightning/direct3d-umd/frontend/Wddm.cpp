@@ -19,6 +19,11 @@
 #include "util/u_math.h"
 #include "frontend/winsys_handle.h"
 
+#ifdef __cplusplus
+#ifndef _Static_assert
+#define _Static_assert static_assert
+#endif
+#endif
 #include "policy.h"
 #include "qlv_transport.h"
 
@@ -81,6 +86,8 @@ WddmValidateSharedResource(struct pipe_screen *screen,
                                  D3D10_DDI_RESOURCE_AUTO_GEN_MIP_MAP |
                                  D3D10_DDI_RESOURCE_MISC_DISCARD_ON_PRESENT |
                                  D3D11_DDI_RESOURCE_MISC_RESOURCE_CLAMP |
+                                 D3D11_1DDI_RESOURCE_MISC_RESTRICTED_CONTENT |
+                                 D3D11_1DDI_RESOURCE_MISC_RESTRICT_SHARED_RESOURCE_DRIVER |
                                  WDDM_DISPLAYABLE_SURFACE;
 
    if (((create->MiscFlags & WDDM_DISPLAYABLE_SURFACE) &&
@@ -407,7 +414,7 @@ WddmDeallocate(Device *pDevice, Resource *pResource)
       wddm_display_call(pDevice, &release);
       pResource->gpu_scanout_handle = 0;
    }
-   pipe_resource_reference(&pResource->gpu_scanout, NULL);
+   ReleasePipeResource(pDevice->pipe, &pResource->gpu_scanout);
 
    if (pResource->shared_producer || pResource->shared_consumer ||
        pResource->shared_export || pResource->shared_import) {
@@ -446,7 +453,9 @@ WddmDeallocate(Device *pDevice, Resource *pResource)
 static HRESULT
 wddm_publish(Device *pDevice, Resource *pResource, bool cpu = true)
 {
-   HRESULT display = wddm_gpu_publish(pDevice, pResource);
+   HRESULT display = (cpu && !pResource->gpu_scanout_handle)
+                        ? S_FALSE
+                        : wddm_gpu_publish(pDevice, pResource);
 
    if (FAILED(display) || (display == S_OK && !cpu))
       return display;
@@ -530,21 +539,28 @@ wddm_refresh(Device *pDevice, Resource *pResource)
 }
 
 HRESULT
-WddmFlush(Device *pDevice)
+WddmFlush(Device *pDevice, bool *flushed_out)
 {
-   /* Opaque Vulkan images need an explicit ownership/layout handoff, not
-    * merely a completed fence. Publish every exported or imported image before
-    * completing this flush; a later local use reacquires it through Zink. */
-   for (Resource *shared = pDevice->shared_head; shared; shared = shared->shared_next)
-      if (shared->shared_export || shared->shared_import)
+   if (flushed_out)
+      *flushed_out = false;
+   /* Only transition and synchronously finish shared GPU images that were
+    * touched since their last external handoff. Intermediate flushes for
+    * private rendering (e.g. WebGL FBO passes) stay non-blocking. */
+   bool dirty_shared = false;
+   for (Resource *shared = pDevice->shared_head; shared; shared = shared->shared_next) {
+      if ((shared->shared_export || shared->shared_import) &&
+          lightning_shared_resource_dirty(pDevice->native_pipe, shared->resource)) {
          pDevice->pipe->flush_resource(pDevice->pipe, shared->resource);
-   /* Windows may release shared images after this flush. Importers must also
-    * finish their reads before a producer can reuse the same storage. */
-   if (pDevice->shared_exports || pDevice->shared_imports) {
+         dirty_shared = true;
+      }
+   }
+   if (dirty_shared) {
       HRESULT status = wddm_finish(pDevice);
 
       if (FAILED(status))
          return status;
+      if (flushed_out)
+         *flushed_out = true;
    }
    for (Resource *shared = pDevice->shared_head; shared; shared = shared->shared_next) {
       if (shared->shared_producer) {
@@ -759,9 +775,10 @@ HRESULT APIENTRY
 WddmResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *pResolve)
 {
    Device *pDevice = CastDevice(pResolve->hDevice);
-   HRESULT status = WddmFlush(pDevice);
+   bool flushed = false;
+   HRESULT status = WddmFlush(pDevice, &flushed);
 
    if (FAILED(status))
       return status;
-   return pDevice->shared_exports || pDevice->shared_imports ? S_OK : wddm_finish(pDevice);
+   return flushed ? S_OK : wddm_finish(pDevice);
 }

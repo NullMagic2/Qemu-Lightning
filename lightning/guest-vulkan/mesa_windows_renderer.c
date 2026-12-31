@@ -390,35 +390,30 @@ static VkResult qlv_submit(struct vn_renderer *base, const struct vn_renderer_su
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     size_t payload_bytes = prefix_bytes + batch->cs_size;
-    char *payload = malloc(payload_bytes ? payload_bytes : 1);
+    QLV_HEADER header = {.operation = QLV_SUBMIT,
+                         .value = batch->ring_idx,
+                         .bytes = batch->cs_size,
+                         .offset = batch->sync_count,
+                         .payload_bytes = payload_bytes};
+    /* qlv_call copies its input synchronously. Command-only traffic already
+     * has the exact wire layout, so it needs no staging buffer. */
+    if (!prefix_bytes)
+        return qlv_call(renderer, &header, batch->cs_data, NULL, 0);
 
-    if (!payload) {
-        static atomic_bool reported = ATOMIC_VAR_INIT(false);
-        if (!atomic_exchange(&reported, true)) {
-            char message[160];
-            snprintf(message, sizeof(message),
-                "Lightning Venus: submit payload allocation failed cs=%llu syncs=%u total=%llu.\n",
-                (unsigned long long)batch->cs_size, batch->sync_count,
-                (unsigned long long)payload_bytes);
-            OutputDebugStringA(message);
-        }
+    QLV_SYNC_POINT local[QLV_MAX_SUBMIT_SYNCS];
+    QLV_SYNC_POINT *points = payload_bytes <= sizeof(local) ? local : malloc(payload_bytes);
+    if (!points)
         return VK_ERROR_OUT_OF_HOST_MEMORY;
-    }
-    QLV_SYNC_POINT *points = (QLV_SYNC_POINT *)payload;
 
     for (uint32_t index = 0; index < batch->sync_count; index++) {
         struct qlv_sync *sync = (struct qlv_sync *)batch->syncs[index];
         points[index] = (QLV_SYNC_POINT){sync->resource, batch->sync_values[index]};
     }
     if (batch->cs_size)
-        memcpy(payload + prefix_bytes, batch->cs_data, batch->cs_size);
-    QLV_HEADER header = {.operation = QLV_SUBMIT,
-                         .value = batch->ring_idx,
-                         .bytes = batch->cs_size,
-                         .offset = batch->sync_count,
-                         .payload_bytes = payload_bytes};
-    VkResult result = qlv_call(renderer, &header, payload, NULL, 0);
-    free(payload);
+        memcpy((char *)points + prefix_bytes, batch->cs_data, batch->cs_size);
+    VkResult result = qlv_call(renderer, &header, points, NULL, 0);
+    if (points != local)
+        free(points);
     return result;
 }
 
@@ -755,7 +750,9 @@ static VkResult qlv_wait(struct vn_renderer *base, const struct vn_renderer_wait
 
     if (wait->sync_count > QLV_MAX_WAIT_SYNCS || !wait->syncs || !wait->sync_values)
         return VK_ERROR_DEVICE_LOST;
-    QLV_SYNC_POINT *points = malloc(wait->sync_count * sizeof(*points));
+    QLV_SYNC_POINT local[QLV_MAX_SUBMIT_SYNCS];
+    QLV_SYNC_POINT *points = wait->sync_count <= QLV_MAX_SUBMIT_SYNCS
+                                 ? local : malloc(wait->sync_count * sizeof(*points));
 
     if (!points)
         return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -820,7 +817,8 @@ static VkResult qlv_wait(struct vn_renderer *base, const struct vn_renderer_wait
         }
     }
     qlv_native_event_close(event);
-    free(points);
+    if (points != local)
+        free(points);
     return result;
 }
 
@@ -981,15 +979,16 @@ int qlv_dependency_schedule_queue(struct vn_renderer *base,struct vn_ring *ring,
     if(bytes>QLV_MAX_PAYLOAD_BYTES-sync_count*sizeof(QLV_SYNC_POINT)){
         *result=VK_ERROR_OUT_OF_HOST_MEMORY;return 1;
     }
-    uint32_t *commands=malloc(bytes);
+    uint32_t local[256];
+    uint32_t *commands=bytes<=sizeof(local)?local:malloc(bytes);
     if(!commands){*result=VK_ERROR_OUT_OF_HOST_MEMORY;return 1;}
     struct vn_cs_encoder encoder=VN_CS_ENCODER_INITIALIZER_LOCAL(commands,bytes);
     if(type==VK_STRUCTURE_TYPE_SUBMIT_INFO_2)vn_encode_vkQueueSubmit2(&encoder,0,queue,1,batch,fence);
     else vn_encode_vkQueueBindSparse(&encoder,0,queue,1,batch,fence);
-    if(vn_cs_encoder_get_fatal(&encoder) || vn_cs_encoder_get_len(&encoder)!=bytes){free(commands);return 1;}
+    if(vn_cs_encoder_get_fatal(&encoder) || vn_cs_encoder_get_len(&encoder)!=bytes)goto done;
     QLV_SYNC_POINT points[QLV_MAX_SUBMIT_SYNCS];
     for(uint32_t i=0;i<sync_count;++i){
-        if(!qlv_dependency_sync_binding(base,syncs[i],&points[i].sync)){free(commands);return 1;}
+        if(!qlv_dependency_sync_binding(base,syncs[i],&points[i].sync))goto done;
         points[i].value=values[i];
     }
     // Complete prior protocol preparation without publishing this queue call.
@@ -1000,7 +999,8 @@ int qlv_dependency_schedule_queue(struct vn_renderer *base,struct vn_ring *ring,
             ring_index,(uint32_t)bytes,sync_count,0,commands,points};
         *result=scope->schedule(scope->cookie,&packet);
     }
-    free(commands);
+done:
+    if(commands!=local)free(commands);
     return 1;
 }
 

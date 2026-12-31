@@ -18,6 +18,7 @@ use std::{
 
 const PIXEL_BYTES: u32 = 4;
 const DRM_FORMAT_XRGB8888: u32 = 0x3432_5258;
+pub const DRM_FORMAT_XBGR8888: u32 = 0x3432_4258;
 const UDMABUF_FLAGS_CLOEXEC: u32 = 1;
 /// `_IOW('u', 0x42, struct udmabuf_create)` (24 bytes).
 const UDMABUF_CREATE: libc::c_ulong = 0x4018_7542;
@@ -26,8 +27,6 @@ const DMA_BUF_IOCTL_SYNC: libc::c_ulong = 0x4008_6200;
 const DMA_BUF_SYNC_END_WRITE: u64 = (1 << 2) | (2 << 0);
 /// A guest may turn over a few buffers; HexTk keeps more than this many imports.
 const REMEMBERED: usize = 8;
-/// Longest wait for the guest's GPU to finish a frame, so a stuck GPU cannot stop input.
-const FENCE_MILLISECONDS: i32 = 50;
 
 #[repr(C)]
 struct UdmabufCreate {
@@ -65,6 +64,7 @@ impl Buffers {
         &mut self,
         meta: &ScanoutDmabufPayload,
         fds: &[Arc<OwnedFd>],
+        allow_modifiers: bool,
     ) -> Result<DmabufFrame> {
         let first = fds.first();
         ensure!(
@@ -76,7 +76,7 @@ impl Buffers {
             inode,
             layout: *meta,
         });
-        describe(meta, fds, number)
+        describe(meta, fds, number, allow_modifiers)
     }
 }
 
@@ -96,6 +96,7 @@ pub fn describe(
     meta: &ScanoutDmabufPayload,
     fds: &[Arc<OwnedFd>],
     number: u64,
+    allow_modifiers: bool,
 ) -> Result<DmabufFrame> {
     // The fourth byte of a screen carries no transparency.
     let format = fourcc_without_alpha(meta.fourcc);
@@ -103,11 +104,9 @@ pub fn describe(
         bytes_per_pixel(format) == Some(PIXEL_BYTES),
         "Unknown guest pixel format"
     );
-    // Lightning always sends plain rows. HexTk does not notice a tiled layout of another GPU model
-    // and would show it scrambled, so other layouts are copied.
     ensure!(
-        meta.modifier == DRM_FORMAT_MOD_LINEAR,
-        "The guest frame is not stored in plain rows"
+        allow_modifiers || meta.modifier == DRM_FORMAT_MOD_LINEAR,
+        "The guest frame uses a tiled modifier not supported by this GPU"
     );
     let planes: Vec<_> = fds
         .iter()
@@ -133,20 +132,6 @@ pub fn describe(
         .with_y_inverted(flipped)
         .with_require_zero_copy(true)
         .with_crop(Some(shown)))
-}
-
-/// Wait until the guest's GPU has finished writing. The kernel signals this on the buffer itself.
-pub fn wait_until_drawn(fds: &[Arc<OwnedFd>]) {
-    let Some(fd) = fds.first() else {
-        return;
-    };
-    let mut file = libc::pollfd {
-        fd: fd.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: one entry that outlives the call. After a failure the frame is shown as it is.
-    unsafe { libc::poll(&mut file, 1, FENCE_MILLISECONDS) };
 }
 
 /// Export a sealed page-aligned `memfd` as a zero-copy linear DMA-BUF through `/dev/udmabuf`.
@@ -329,10 +314,18 @@ impl SharedPixels {
         height: u32,
         stride: u32,
     ) -> Option<(DmabufFrame, Arc<OwnedFd>)> {
+        self.export_dmabuf_format(width, height, stride, DRM_FORMAT_XRGB8888)
+    }
+
+    pub fn export_dmabuf_format(
+        &self,
+        width: u32,
+        height: u32,
+        stride: u32,
+        format: u32,
+    ) -> Option<(DmabufFrame, Arc<OwnedFd>)> {
         match self {
-            Self::Mapped { memfd, .. } => {
-                export_memfd(memfd, width, height, stride, DRM_FORMAT_XRGB8888)
-            }
+            Self::Mapped { memfd, .. } => export_memfd(memfd, width, height, stride, format),
             Self::Heap(_) => None,
         }
     }

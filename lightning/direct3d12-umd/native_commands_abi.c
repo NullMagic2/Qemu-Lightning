@@ -141,14 +141,31 @@ static void APIENTRY execute_indirect(D3D12DDI_HCOMMANDLIST list,D3D12DDI_HCOMMA
         (uintptr_t)counter.BaseAddress.UMD.hResource.pDrvPrivate,count_cookie,counter.BaseAddress.UMD.Offset);
     finish_list_notification(&lease,list,cookie,status);
 }
+static D3D12DDI_COMMAND_QUEUE_FLAGS normalize_r0_queue_flags(D3D12DDI_COMMAND_QUEUE_FLAGS flags)
+{
+    const UINT all = D3D12DDI_COMMAND_QUEUE_FLAG_3D |
+        D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE |
+        D3D12DDI_COMMAND_QUEUE_FLAG_COPY;
+    if (flags == 0 || ((UINT)flags & ~all) != 0) {
+        return (D3D12DDI_COMMAND_QUEUE_FLAGS)0;
+    }
+    if ((UINT)flags & D3D12DDI_COMMAND_QUEUE_FLAG_3D) {
+        return D3D12DDI_COMMAND_QUEUE_FLAG_3D;
+    }
+    if ((UINT)flags & D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE) {
+        return D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE;
+    }
+    return D3D12DDI_COMMAND_QUEUE_FLAG_COPY;
+}
+
 static BOOL queue_shape(const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *args, D3D12DDI_COMMAND_QUEUE_FLAGS flags)
 {
-    return args->QueueFlags == flags && args->NodeMask <= 1;
+    return normalize_r0_queue_flags(args->QueueFlags) == flags && args->NodeMask <= 1;
 }
 static BOOL list_shape(const D3D12DDIARG_CREATE_COMMAND_LIST_0001 *args, D3D12DDI_COMMAND_QUEUE_FLAGS flags)
 {
     return args->Type == D3D12DDI_COMMAND_LIST_TYPE_DIRECT &&
-        args->QueueFlags == flags && args->NodeMask <= 1 &&
+        normalize_r0_queue_flags(args->QueueFlags) == flags && args->NodeMask <= 1 &&
         args->CommandListFlags == D3D12DDI_COMMAND_LIST_FLAG_NONE;
 }
 static SIZE_T queue_size_kind(D3D12DDI_HDEVICE device,
@@ -498,6 +515,7 @@ static void APIENTRY r0_execute(D3D12DDI_HCOMMANDQUEUE queue,UINT count,const D3
     else if(count){refs=(QLDX12_LIST_REFERENCE*)ql_dx12_native_recording_allocate((SIZE_T)count*sizeof(*refs));if(!refs)status=E_OUTOFMEMORY;}
     for(UINT i=0;SUCCEEDED(status)&&i<count;++i){refs[i].storage=(uintptr_t)lists[i].pDrvPrivate;status=ql_dx12_native_cookie_for(lists[i].pDrvPrivate,QLDX12_NATIVE_KIND_COMMAND_LIST,&refs[i].cookie);}
     if(SUCCEEDED(status))status=ql_dx12_native_runtime_execute_many((uintptr_t)queue.pDrvPrivate,cookie,count,refs);
+    if(SUCCEEDED(status)&&count){QLDX12_NC_COMPLETION c={0};HRESULT d=ql_dx12_native_copy_poll((uintptr_t)queue.pDrvPrivate,cookie,&c,1);if(FAILED(d)&&d!=E_INVALIDARG&&d!=DXGI_ERROR_WAS_STILL_DRAWING)status=d;}
     if(refs)ql_dx12_native_recording_free(refs);finish_notification(&lease,status);
 }
 HRESULT ql_dx12_native_runtime_poll(uintptr_t,UINT64,QLDX12_NC_COMPLETION*);
@@ -876,8 +894,9 @@ static void APIENTRY reset_command_list(D3D12DDI_HCOMMANDLIST list,
     }
 
     snapshot = *args;
+    const UINT normalized_slot = snapshot.Slot == UINT_MAX ? 0u : snapshot.Slot;
 
-    if (snapshot.Slot != 0 || snapshot.CommandListFlags != D3D12DDI_COMMAND_LIST_FLAG_NONE) {
+    if (normalized_slot != 0 || snapshot.CommandListFlags != D3D12DDI_COMMAND_LIST_FLAG_NONE) {
         finish_list_notification(&lease, list, cookie, E_INVALIDARG);
         return;
     }
@@ -888,7 +907,7 @@ static void APIENTRY reset_command_list(D3D12DDI_HCOMMANDLIST list,
     if (SUCCEEDED(status)) {
         status = ql_dx12_native_command_list_reset((uintptr_t)list.pDrvPrivate, cookie,
             (uintptr_t)snapshot.hDrvCommandAllocator.pDrvPrivate, allocator_cookie,
-            snapshot.Slot, snapshot.ID);
+            normalized_slot, snapshot.ID);
     }
 
     /* A failed reset is transactional: it must not poison the old recording. */
@@ -1665,32 +1684,26 @@ HRESULT ql_dx12_native_image_upload_command_functions(UINT version, UINT bytes,
 
 
 
-static BOOL r0_queue_flags(D3D12DDI_COMMAND_QUEUE_FLAGS flags)
-{
-    return flags == D3D12DDI_COMMAND_QUEUE_FLAG_COPY ||
-        flags == D3D12DDI_COMMAND_QUEUE_FLAG_COMPUTE ||
-        flags == D3D12DDI_COMMAND_QUEUE_FLAG_3D;
-}
-
 static SIZE_T APIENTRY r0_queue_size(D3D12DDI_HDEVICE device,
     const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *args)
 {
-    return args && r0_queue_flags(args->QueueFlags)
-        ? queue_size_kind(device, args, args->QueueFlags) : 0;
+    D3D12DDI_COMMAND_QUEUE_FLAGS norm = args ? normalize_r0_queue_flags(args->QueueFlags) : 0;
+    return norm ? queue_size_kind(device, args, norm) : 0;
 }
 
 static HRESULT APIENTRY r0_queue_create(D3D12DDI_HDEVICE device,
     const D3D12DDIARG_CREATECOMMANDQUEUE_0001 *args)
 {
-    return args && r0_queue_flags(args->QueueFlags)
-        ? queue_create_impl(device, args, args->QueueFlags,TRUE) : E_INVALIDARG;
+    D3D12DDI_COMMAND_QUEUE_FLAGS norm = args ? normalize_r0_queue_flags(args->QueueFlags) : 0;
+    return norm ? queue_create_impl(device, args, norm, TRUE) : E_INVALIDARG;
 }
 
 static SIZE_T APIENTRY r0_list_size(D3D12DDI_HDEVICE device,
     const D3D12DDIARG_CREATE_COMMAND_LIST_0001 *args)
 {
-    return args && r0_queue_flags(args->QueueFlags)
-        ? list_size_kind(device,args,args->QueueFlags,args->Type==D3D12DDI_COMMAND_LIST_TYPE_BUNDLE?DIRECT_RECORDING_BUNDLE:DIRECT_RECORDING_DRAW) : 0;
+    D3D12DDI_COMMAND_QUEUE_FLAGS norm = args ? normalize_r0_queue_flags(args->QueueFlags) : 0;
+    return norm
+        ? list_size_kind(device,args,norm,args->Type==D3D12DDI_COMMAND_LIST_TYPE_BUNDLE?DIRECT_RECORDING_BUNDLE:DIRECT_RECORDING_DRAW) : 0;
 }
 
 static HRESULT APIENTRY r0_list_create(D3D12DDI_HDEVICE device,
@@ -1700,8 +1713,9 @@ static HRESULT APIENTRY r0_list_create(D3D12DDI_HDEVICE device,
     uintptr_t callback, error_callback, table;
     uint64_t cookie;
     HRESULT status;
+    D3D12DDI_COMMAND_QUEUE_FLAGS norm = args ? normalize_r0_queue_flags(args->QueueFlags) : 0;
 
-    if (!args || !r0_queue_flags(args->QueueFlags)) {
+    if (!norm) {
         return E_INVALIDARG;
     }
     status = ql_dx12_native_cookie_for(device.pDrvPrivate, QLDX12_NATIVE_KIND_DEVICE, &cookie);
@@ -1715,7 +1729,7 @@ static HRESULT APIENTRY r0_list_create(D3D12DDI_HDEVICE device,
 
     const D3D12DDI_HRTCOMMANDLIST runtime_list = args->hRTCommandList;
 
-    status = list_create_with_runtime(device,args,args->QueueFlags,args->Type==D3D12DDI_COMMAND_LIST_TYPE_BUNDLE?DIRECT_RECORDING_BUNDLE:DIRECT_RECORDING_DRAW,error_callback);
+    status = list_create_with_runtime(device,args,norm,args->Type==D3D12DDI_COMMAND_LIST_TYPE_BUNDLE?DIRECT_RECORDING_BUNDLE:DIRECT_RECORDING_DRAW,error_callback);
     if (SUCCEEDED(status)) {
         D3D12DDI_HRTTABLE runtime_table = {(void *)table};
 

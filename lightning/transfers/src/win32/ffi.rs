@@ -100,6 +100,15 @@ pub struct Rect {
 }
 
 #[repr(C)]
+#[derive(Default)]
+pub struct MonitorInfo {
+    pub size: u32,
+    pub monitor: Rect,
+    pub work: Rect,
+    pub flags: u32,
+}
+
+#[repr(C)]
 pub struct WindowClassW {
     pub style: u32,
     pub procedure: Option<unsafe extern "system" fn(Handle, u32, usize, isize) -> isize>,
@@ -268,6 +277,7 @@ extern "system" {
         length: *mut u32,
     ) -> i32;
     pub fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+    pub fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> i32;
     pub fn CreateMutexW(attributes: Handle, owner: i32, name: *const u16) -> Handle;
     pub fn ReleaseMutex(handle: Handle) -> i32;
     pub fn CreateJobObjectW(attributes: Handle, name: *const u16) -> Handle;
@@ -385,9 +395,31 @@ extern "system" {
     pub fn TranslateMessage(message: *const Msg) -> i32;
     pub fn DispatchMessageW(message: *const Msg) -> isize;
     pub fn PostMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> i32;
+    pub fn SendMessageTimeoutW(
+        window: Handle,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        flags: u32,
+        timeout: u32,
+        result: *mut usize,
+    ) -> isize;
     pub fn PostQuitMessage(code: i32);
     pub fn SetWindowLongPtrW(window: Handle, index: i32, value: isize) -> isize;
     pub fn GetWindowLongPtrW(window: Handle, index: i32) -> isize;
+    pub fn GetClassLongPtrW(window: Handle, index: i32) -> usize;
+    pub fn DrawIconEx(
+        dc: Handle,
+        x: i32,
+        y: i32,
+        icon: Handle,
+        width: i32,
+        height: i32,
+        step: u32,
+        flicker_free: Handle,
+        flags: u32,
+    ) -> i32;
+    pub fn DestroyIcon(icon: Handle) -> i32;
     pub fn SetWindowTextW(window: Handle, text: *const u16) -> i32;
     pub fn GetWindowTextW(window: Handle, text: *mut u16, size: i32) -> i32;
     pub fn GetClassNameW(window: Handle, name: *mut u16, length: i32) -> i32;
@@ -406,6 +438,7 @@ extern "system" {
         data: isize,
     ) -> i32;
     pub fn IsWindowVisible(window: Handle) -> i32;
+    pub fn IsZoomed(window: Handle) -> i32;
     pub fn IsIconic(window: Handle) -> i32;
     pub fn IsHungAppWindow(window: Handle) -> i32;
     pub fn GetWindowThreadProcessId(window: Handle, process: *mut u32) -> u32;
@@ -426,8 +459,11 @@ extern "system" {
     pub fn GetDesktopWindow() -> Handle;
     pub fn GetForegroundWindow() -> Handle;
     pub fn SetForegroundWindow(window: Handle) -> i32;
+    pub fn GetWindow(window: Handle, command: u32) -> Handle;
     pub fn GetAncestor(window: Handle, flag: u32) -> Handle;
     pub fn IsChild(parent: Handle, child: Handle) -> i32;
+    pub fn MonitorFromWindow(window: Handle, flags: u32) -> Handle;
+    pub fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> i32;
     pub fn WindowFromPoint(point: Point) -> Handle;
     pub fn GetCursorPos(point: *mut Point) -> i32;
     pub fn SetCursorPos(x: i32, y: i32) -> i32;
@@ -523,14 +559,56 @@ extern "system" {
         size: u32,
     ) -> i32;
     pub fn RegDeleteValueW(key: Handle, name: *const u16) -> i32;
+    pub fn RegEnumKeyExW(
+        key: Handle,
+        index: u32,
+        name: *mut u16,
+        name_len: *mut u32,
+        reserved: *mut u32,
+        class: *mut u16,
+        class_len: *mut u32,
+        last_write: Handle,
+    ) -> i32;
     pub fn RegCloseKey(key: Handle) -> i32;
 }
+
+pub const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+pub const INFINITE_WAIT: u32 = 0xFFFF_FFFF;
+
+#[repr(C)]
+pub struct ShellExecuteInfoW {
+    pub cb_size: u32,
+    pub f_mask: u32,
+    pub hwnd: Handle,
+    pub lp_verb: *const u16,
+    pub lp_file: *const u16,
+    pub lp_parameters: *const u16,
+    pub lp_directory: *const u16,
+    pub n_show: i32,
+    pub h_inst_app: Handle,
+    pub lp_id_list: Handle,
+    pub lp_class: *const u16,
+    pub hkey_class: Handle,
+    pub dw_hot_key: u32,
+    pub h_icon_or_monitor: Handle,
+    pub h_process: Handle,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ShellExecuteInfoW>() == 112);
 
 #[link(name = "shell32")]
 extern "system" {
     pub fn DragAcceptFiles(window: Handle, accept: i32);
     pub fn DragQueryFileW(drop: Handle, index: u32, path: *mut u16, length: u32) -> u32;
     pub fn DragFinish(drop: Handle);
+    pub fn ExtractIconExW(
+        file: *const u16,
+        index: i32,
+        large: *mut Handle,
+        small: *mut Handle,
+        count: u32,
+    ) -> u32;
     pub fn ShellExecuteW(
         window: Handle,
         operation: *const u16,
@@ -539,6 +617,7 @@ extern "system" {
         directory: *const u16,
         show: i32,
     ) -> isize;
+    pub fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
     pub fn SHCreateStdEnumFmtEtc(count: u32, formats: *const FormatEtc, out: OutHandle) -> Hr;
     pub fn SHSimpleIDListFromPath(path: *const u16) -> Handle;
     pub fn SHCreateItemFromIDList(pidl: Handle, riid: *const Guid, out: OutHandle) -> Hr;

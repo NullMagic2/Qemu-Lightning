@@ -29,12 +29,6 @@ impl Tab {
         Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
     }
 
-    /// The tab a number of places away, stopping at both ends.
-    pub fn moved(self, places: isize) -> Self {
-        let last = Self::ALL.len() - 1;
-        Self::ALL[self.index().saturating_add_signed(places).min(last)]
-    }
-
     pub fn title(self) -> &'static str {
         match self {
             Self::Display => "Display",
@@ -92,6 +86,7 @@ impl Power {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsbList {
+    pub sharing: crate::model::ShareChoices,
     pub machine: Machine,
     pub devices: Vec<UsbDevice>,
     pub reserved: Vec<String>,

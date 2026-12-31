@@ -8,7 +8,7 @@ Signature="$WINDOWS NT$"
 Class=Display
 ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=11/24/2026,0.1.0.928
+DriverVer=12/31/2026,0.4.0.6
 CatalogFile=QemuLightningGraphics.cat
 PnpLockdown=1
 
@@ -32,6 +32,8 @@ HKR,,VulkanDriverName,%REG_SZ%,"%13%\QemuLightningVulkan.json"
 ; KMTUMDVERSION indexes are DX9, DX10, DX11 and DX12 (not DX10.1).
 ; The native DX12 DLL negotiates its DDI separately from feature-level support.
 HKR,,UserModeDriverName,%REG_MULTI_SZ%,"%13%\QemuLightningD3D10.dll","%13%\QemuLightningD3D10.dll","%13%\QemuLightningD3D10.dll","%13%\QemuLightningD3D12Bootstrap.dll"
+HKR,,UserModeDriverNameWow,%REG_MULTI_SZ%,"%13%\QemuLightningD3D10-x86.dll","%13%\QemuLightningD3D10-x86.dll","%13%\QemuLightningD3D10-x86.dll","%13%\QemuLightningD3D10-x86.dll"
+HKR,,VulkanDriverNameWow,%REG_SZ%,"%13%\QemuLightningVulkan-x86.json"
 
 ; Values left by earlier render-only packages: RenderOnly hides every output
 ; from the desktop, so an upgrade must remove it.
@@ -62,6 +64,10 @@ QemuLightningD3D12Bootstrap.dll
 QemuLightningShader.dll
 ; The D3D UMD loads this Khronos loader from its own driver-store directory.
 vulkan-1.dll
+QemuLightningD3D10-x86.dll
+QemuLightningVulkan-x86.dll
+QemuLightningVulkan-x86.json
+vulkan-1-x86.dll
 
 [SourceDisksNames]
 1=%Disk%,,
@@ -74,6 +80,10 @@ QemuLightningD3D10.dll=1
 QemuLightningD3D12Bootstrap.dll=1
 QemuLightningShader.dll=1
 vulkan-1.dll=1
+QemuLightningD3D10-x86.dll=1
+QemuLightningVulkan-x86.dll=1
+QemuLightningVulkan-x86.json=1
+vulkan-1-x86.dll=1
 
 [Strings]
 REG_SZ=0x00000000

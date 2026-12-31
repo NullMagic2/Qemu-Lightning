@@ -58,18 +58,21 @@ pub fn sync_display_drag(
         .outgoing
         .lock()
         .map_err(|_| anyhow::anyhow!("Drag state unavailable"))?;
-    let paths = offer
-        .as_ref()
+    // The manager that owns this VM already has the button state and
+    // a waiting HexTk source. Do not race it through QMP and back.
+    if drag.local_gesture.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let paths = offer.offer.take()
         .filter(|(when, _)| when.elapsed() < Duration::from_secs(5))
-        .map(|(_, paths)| paths.as_slice())
+        .map(|(_, paths)| paths)
         .unwrap_or_default();
+    drop(offer);
     let reply = qmp.execute(
         socket,
         "x-lightning-file-drag",
         serde_json::json!({"offer": paths}),
     )?;
-    offer.take();
-    drop(offer);
     drag.set_armed(reply["armed"].as_bool().unwrap_or(false));
     let paths: Vec<PathBuf> = serde_json::from_value(reply["paths"].clone())?;
     if !paths.is_empty() {
@@ -171,13 +174,28 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_local_gesture_keeps_its_offer_until_release() {
+        let drag = crate::drag::State::default();
+        let qmp = MockQmp { reply: serde_json::Value::Null, seen_offers: Mutex::default() };
+        drag.set_gesture(true, true);
+        drag.publish_outgoing(vec![PathBuf::from("file.txt")]).unwrap();
+        sync_display_drag(Path::new("unused"), &qmp, &HostStreamStore::default(), &drag).unwrap();
+        assert!(qmp.seen_offers.lock().unwrap().is_empty());
+        drag.set_armed(false);
+        assert!(drag.outgoing.lock().unwrap().offer.is_some());
+        drag.set_gesture(false, true);
+        assert!(drag.outgoing.lock().unwrap().offer.is_none());
+        assert!(drag.publish_outgoing(vec![PathBuf::from("late.txt")]).is_err());
+    }
+
+    #[test]
     fn sync_display_drag_offers_guest_files_and_queues_host_drop_without_qemu() {
         let dir = tempfile::tempdir().unwrap();
         let host_file = dir.path().join("drop.txt");
         std::fs::write(&host_file, b"hello").unwrap();
         let streams = HostStreamStore::default();
         let drag = crate::drag::State::default();
-        *drag.outgoing.lock().unwrap() = Some((Instant::now(), vec![PathBuf::from("/tmp/out.txt")]));
+        drag.outgoing.lock().unwrap().offer = Some((Instant::now(), vec![PathBuf::from("/tmp/out.txt")]));
         let qmp = MockQmp {
             reply: serde_json::json!({
                 "armed": true,
@@ -190,7 +208,7 @@ mod unit_tests {
 
         sync_display_drag(Path::new("/tmp/mock.qmp"), &qmp, &streams, &drag).unwrap();
         assert!(drag.armed.load(Ordering::Acquire));
-        assert!(drag.outgoing.lock().unwrap().is_none());
+        assert!(drag.outgoing.lock().unwrap().offer.is_none());
         assert_eq!(
             *qmp.seen_offers.lock().unwrap(),
             vec![vec!["/tmp/out.txt".to_owned()]]

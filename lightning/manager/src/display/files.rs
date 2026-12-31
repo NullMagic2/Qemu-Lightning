@@ -12,7 +12,7 @@ use crate::{
 };
 use hextk::{
     accept_wayland_drop_enter,
-    concurrency::{self, TaskHandle},
+    context::TaskId,
     gdk_drag::{GdkDragAction, GdkDragActions, GdkDropContext, GdkDropSelectionService},
     gdk_event::GdkEventPoint,
     gdk_window::GdkWindow,
@@ -20,7 +20,7 @@ use hextk::{
         SelectionFormat, SelectionTarget, SelectionTargetEntry, SelectionTargetFlags,
         SharedTargetList,
     },
-    widget::{WidgetDragContext, WidgetDragDataContext, WidgetDragDefaults},
+    widget::{WidgetState, WidgetDragContext, WidgetDragDataContext, WidgetDragDefaults},
     WaylandDndEvent,
 };
 use lightning_protocol::uri_list;
@@ -43,8 +43,6 @@ const GNOME_ICON_LIST: &str = "x-special/gnome-icon-list";
 const WL_DND_COPY: u32 = 1 << 0;
 #[cfg(test)]
 const WL_DND_MOVE: u32 = 1 << 1;
-/// Check interval inside off-thread condvar wait so task cancellation wakes promptly.
-const OFFER_WAIT_SLICE: Duration = Duration::from_millis(250);
 /// A guest offer older than this belongs to a drag that already ended.
 const OFFER_LIFETIME: Duration = Duration::from_secs(5);
 const PRIMARY: u32 = 1;
@@ -162,18 +160,25 @@ thread_local! {
     static OUTGOING: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     /// Active widget drag context kept alive until HexTk emits `drag-end`.
     static ACTIVE_DRAG: RefCell<Option<WidgetDragContext>> = const { RefCell::new(None) };
-    /// Active off-thread waiter for compatibility guest drag offers (cancelled on disarm).
-    static OFFER_WAIT: RefCell<Option<TaskHandle>> = const { RefCell::new(None) };
+    /// Active waiter for the current physical press only.
+    static OFFER_WAIT: RefCell<Option<TaskId>> = const { RefCell::new(None) };
     /// Active Wayland incoming drop listener on the realized toplevel window.
     static WAYLAND_DROP: RefCell<Option<WaylandDropListener>> = const { RefCell::new(None) };
 }
 
-fn source_targets() -> UiResult<[SelectionTargetEntry; 1]> {
-    Ok([SelectionTargetEntry::new(
-        URI_LIST,
-        SelectionTargetFlags::from_bits_retain(0),
-        0,
-    )?])
+fn source_targets() -> UiResult<[SelectionTargetEntry; 2]> {
+    Ok([
+        SelectionTargetEntry::new(
+            URI_LIST,
+            SelectionTargetFlags::from_bits_retain(0),
+            0,
+        )?,
+        SelectionTargetEntry::new(
+            GNOME_COPIED_FILES,
+            SelectionTargetFlags::from_bits_retain(0),
+            1,
+        )?,
+    ])
 }
 
 fn drop_targets() -> UiResult<[SelectionTargetEntry; 4]> {
@@ -263,43 +268,82 @@ fn extract_drop_paths(data: &hextk::selection_data::SelectionData, mime: &str) -
         .unwrap_or_default()
 }
 
-fn deliver_paths(app: &App, display: &Display, paths: Vec<PathBuf>, point: GdkEventPoint) -> bool {
-    display.0.screen.hover(point);
-    let position = display.0.screen.guest_position(point);
-    let remote = app.read(|state| state.remote);
-
-    if let (Some((x, y)), Some(id), false) = (position, display.machine(), remote) {
-        if !paths.is_empty() {
-            let scale =
-                |value: u32| u64::from(value) * wire::COORDINATE_MAX / u64::from(COORDINATES);
-            app.request(Request::DropFiles {
-                id,
-                paths,
-                x: scale(x),
-                y: scale(y),
-            });
-            return true;
-        }
-    }
-    false
+/// Each toplevel receives its own offers. Shared applications always use
+/// their own client rectangle, even when the manager's Display tab is hidden.
+#[derive(Clone)]
+struct Destination {
+    app: App,
+    area: WidgetState,
+    toplevel: WidgetState,
+    shared: Option<(uuid::Uuid, u64)>,
 }
 
-fn area_point(app: &App, display: &Display, x: f64, y: f64) -> Option<GdkEventPoint> {
-    let area = display.0.screen.area().widget();
-    if !area.get_mapped() {
-        return None;
+impl Destination {
+    fn display(app: &App, display: &Display) -> Self {
+        Self {
+            app: app.clone(), area: display.0.screen.area().widget(),
+            toplevel: app.window().widget(), shared: None,
+        }
     }
-    let alloc = area.allocation();
-    let toplevel = app.window().widget();
-    let (ax, ay) = toplevel
-        .translate_coordinates(&area, x.round() as i32, y.round() as i32)
-        .ok()
-        .flatten()
-        .unwrap_or((x.round() as i32 - alloc.x, y.round() as i32 - alloc.y));
-    (ax >= 0 && ay >= 0 && ax < alloc.width && ay < alloc.height).then_some(GdkEventPoint {
-        x: f64::from(ax),
-        y: f64::from(ay),
-    })
+
+    fn deliver(&self, paths: Vec<PathBuf>, point: GdkEventPoint) -> bool {
+        if paths.is_empty() || self.app.read(|s| s.remote) || !self.area.get_mapped() {
+            return false;
+        }
+        let (id, window, x, y) = if let Some((vm, hwnd)) = self.shared {
+            if self.app.seamless().machine() != Some(vm) { return false; }
+            let r = self.area.allocation();
+            let Some((x, y)) = crate::seamless::map_pointer((r.width, r.height), (point.x, point.y))
+            else {
+                return false;
+            };
+            (vm, Some(hwnd), u64::from(x), u64::from(y))
+        } else {
+            let display = self.app.display();
+            display.0.screen.hover(point);
+            let Some((x, y)) = display.0.screen.guest_position(point) else { return false };
+            let Some(id) = display.machine() else { return false };
+            let scale = |v: u32| u64::from(v) * wire::COORDINATE_MAX / u64::from(COORDINATES);
+            (id, None, scale(x), scale(y))
+        };
+        self.app.request(Request::DropFiles { id, window, paths, x, y });
+        true
+    }
+
+    fn hover(&self, point: GdkEventPoint) {
+        if self.shared.is_none() { self.app.display().0.screen.hover(point); }
+    }
+
+    fn local(&self, x: f64, y: f64) -> Option<GdkEventPoint> {
+        if !self.area.get_mapped() { return None; }
+        let alloc = self.area.allocation();
+        let (ax, ay) = self.toplevel
+            .translate_coordinates(&self.area, x.round() as i32, y.round() as i32)
+            .ok().flatten().unwrap_or((x.round() as i32 - alloc.x, y.round() as i32 - alloc.y));
+        (ax >= 0 && ay >= 0 && ax < alloc.width && ay < alloc.height)
+            .then_some(GdkEventPoint { x: ax.into(), y: ay.into() })
+    }
+}
+
+pub(crate) fn connect_shared(app: &App, vm: uuid::Uuid, hwnd: u64,
+    area: WidgetState, toplevel: WidgetState) -> UiResult {
+    let target = Destination { app: app.clone(), area: area.clone(), toplevel, shared: Some((vm, hwnd)) };
+    connect_incoming(&target)?;
+    connect_outgoing(&area)?;
+    let listener = RefCell::new(None);
+    area.connect_mapping_changed(move |_| {
+        listener.take();
+        if target.area.get_mapped() {
+            report((|| {
+                register_widget(&target.area)?;
+                if let Some(window) = target.toplevel.get_window() {
+                    listener.replace(wayland_listener(target.clone(), window));
+                }
+                Ok(())
+            })());
+        }
+    })?;
+    Ok(())
 }
 
 fn clear_outgoing() {
@@ -311,17 +355,7 @@ pub fn register_drop_target(display: &Display) -> UiResult {
     let Some(app) = display.0.app.borrow().clone() else {
         return Ok(());
     };
-    // Register the display canvas as a HexTk drop destination with MOTION + HIGHLIGHT defaults.
-    // Deliberately omit DROP because HexTk's drop_dest_drop calls current_event_runtime(), which is
-    // None inside Wayland's async WidgetDropTracker task; connect_drag_drop handles Drop directly.
-    let defaults = WidgetDragDefaults::new(
-        WidgetDragDefaults::MOTION.bits() | WidgetDragDefaults::HIGHLIGHT.bits(),
-    )?;
-    display.0.screen.area().widget().drag_dest_set(
-        defaults,
-        Some(&drop_targets()?),
-        GdkDragActions::new([GdkDragAction::Copy]),
-    )?;
+    register_widget(&display.0.screen.area().widget())?;
     let Some(window) = app.window().widget().get_window() else {
         return Ok(());
     };
@@ -332,6 +366,26 @@ pub fn register_drop_target(display: &Display) -> UiResult {
     if already {
         return Ok(());
     }
+    WAYLAND_DROP.replace(wayland_listener(Destination::display(&app, display), window));
+    Ok(())
+}
+
+fn register_widget(widget: &WidgetState) -> UiResult {
+    // Register the display canvas as a HexTk drop destination with MOTION + HIGHLIGHT defaults.
+    // Deliberately omit DROP because HexTk's drop_dest_drop calls current_event_runtime(), which is
+    // None inside Wayland's async WidgetDropTracker task; connect_drag_drop handles Drop directly.
+    let defaults = WidgetDragDefaults::new(
+        WidgetDragDefaults::MOTION.bits() | WidgetDragDefaults::HIGHLIGHT.bits(),
+    )?;
+    widget.drag_dest_set(
+        defaults,
+        Some(&drop_targets()?),
+        GdkDragActions::new([GdkDragAction::Copy]),
+    )?;
+    Ok(())
+}
+
+fn wayland_listener(target: Destination, window: GdkWindow) -> Option<WaylandDropListener> {
     // Also attach a Wayland fallback listener that activates ONLY when offered MIMEs contain
     // spaces (where HexTk's WidgetDropTracker drops the offer in gdk_values.rs), such as Nautilus.
     let queue = WaylandEventQueue::new();
@@ -351,27 +405,21 @@ pub fn register_drop_target(display: &Display) -> UiResult {
             "Qemu DnD: registered Wayland fallback listener {id} on window {}",
             window.native_window().id()
         );
-        let (app_drop, display_drop, win_drop, rx_queue) = (
-            app.clone(),
-            display.clone(),
-            window.clone(),
-            Arc::clone(&queue),
-        );
-        app.context().spawn_local(async move {
-            let mut active = None::<ActiveWaylandDrop>;
+        let win_drop = window.clone();
+        let rx_queue = queue.clone();
+        target.app.clone().context().spawn_local(async move {
+            let mut active = None;
             while let Some(event) = rx_queue.next().await {
-                handle_wayland_drop_event(&app_drop, &display_drop, &win_drop, &mut active, event)
-                    .await;
+                handle_wayland_drop_event(&target, &win_drop, &mut active, event).await;
             }
         });
-        WAYLAND_DROP.replace(Some(WaylandDropListener { window, id, queue }));
+        return Some(WaylandDropListener { window, id, queue });
     }
-    Ok(())
+    None
 }
 
 async fn handle_wayland_drop_event(
-    app: &App,
-    display: &Display,
+    target: &Destination,
     window: &GdkWindow,
     active: &mut Option<ActiveWaylandDrop>,
     event: WaylandDndEvent,
@@ -418,8 +466,8 @@ async fn handle_wayland_drop_event(
                 return;
             }
             context.set_wayland_position(x, y);
-            let accepted = if let Some(local) = area_point(app, display, x, y) {
-                display.0.screen.hover(local);
+            let accepted = if let Some(local) = target.local(x, y) {
+                target.hover(local);
                 context.set_wayland_accepted_mime(Some(&mime));
                 if let Err(error) = context.drag_status(Some(action), 0).await {
                     eprintln!("Qemu DnD: enter drag_status(Some({action:?})) failed: {error}");
@@ -448,8 +496,8 @@ async fn handle_wayland_drop_event(
             if drop.context.observe_wayland_event(&event).ok().flatten().is_none() {
                 return;
             }
-            if let Some(local) = area_point(app, display, x, y) {
-                display.0.screen.hover(local);
+            if let Some(local) = target.local(x, y) {
+                target.hover(local);
                 if !drop.accepted {
                     drop.accepted = true;
                     drop.context.set_wayland_accepted_mime(Some(&drop.mime));
@@ -479,14 +527,14 @@ async fn handle_wayland_drop_event(
             };
             let mut ok = false;
             let pos = drop.context.wayland_position();
-            let local = pos.and_then(|(x, y)| area_point(app, display, x, y));
+            let local = pos.and_then(|(x, y)| target.local(x, y));
             eprintln!(
                 "Qemu DnD: drop pos={pos:?} local={local:?} mime={} accepted={}",
                 drop.mime, drop.accepted
             );
             if let Some(local) = local {
                 match SelectionTarget::new(&drop.mime) {
-                    Ok(target) => match drop.service.request(&drop.context, target, obs.time).await {
+                    Ok(selection) => match drop.service.request(&drop.context, selection, obs.time).await {
                         Ok(Some(data)) => {
                             let raw_len = data.data().map_or(0, <[u8]>::len);
                             let paths = extract_drop_paths(&data, &drop.mime);
@@ -494,7 +542,7 @@ async fn handle_wayland_drop_event(
                                 "Qemu DnD: received {raw_len} bytes -> {} path(s)",
                                 paths.len()
                             );
-                            ok = deliver_paths(app, display, paths, local);
+                            ok = target.deliver(paths, local);
                             eprintln!("Qemu DnD: deliver_paths ok={ok}");
                         }
                         Ok(None) => eprintln!("Qemu DnD: service.request returned Ok(None)"),
@@ -520,27 +568,14 @@ async fn handle_wayland_drop_event(
     }
 }
 
-pub fn connect(display: &Display, app: &App) -> UiResult {
-    let widget = display.0.screen.area().widget();
-    register_drop_target(display)?;
-    let hover_target = display.clone();
-    let logged_motion = std::rc::Rc::new(std::cell::Cell::new(false));
-    let log_flag = logged_motion.clone();
+fn connect_incoming(target: &Destination) -> UiResult {
+    let widget = &target.area;
+    let hover = target.clone();
     widget.connect_drag_motion(false, move |motion| {
-        if !log_flag.replace(true) {
-            eprintln!(
-                "Qemu DnD: widget drag_motion hit at ({:.1},{:.1})",
-                motion.position.x, motion.position.y
-            );
-        }
-        hover_target.0.screen.hover(motion.position);
+        hover.hover(motion.position);
         false
     })?;
-    widget.connect_drag_leave(false, move |_| {
-        logged_motion.set(false);
-    })?;
-    let drop_app = app.clone();
-    let drop_display = display.clone();
+    let destination = target.clone();
     widget.connect_drag_drop(false, move |drop_ev| {
         let WidgetDragDataContext::Destination(ctx) = drop_ev.context.clone() else {
             return false;
@@ -556,16 +591,15 @@ pub fn connect(display: &Display, app: &App) -> UiResult {
         let position = drop_ev.position;
         let time = drop_ev.time;
         let mime = entry.target.name().to_owned();
-        let context = drop_app.context();
-        let app = drop_app.clone();
-        let display = drop_display.clone();
+        let context = destination.app.context();
+        let target = destination.clone();
         context.spawn_local(async move {
             let mut ok = false;
             match service.request(&ctx, entry.target, time).await {
                 Ok(Some(data)) => {
                     let paths = extract_drop_paths(&data, &mime);
                     let count = paths.len();
-                    ok = deliver_paths(&app, &display, paths, position);
+                    ok = target.deliver(paths, position);
                     eprintln!(
                         "Qemu DnD: widget drag_drop pos=({:.1},{:.1}) mime={mime} count={count} requested={ok}",
                         position.x, position.y
@@ -580,8 +614,7 @@ pub fn connect(display: &Display, app: &App) -> UiResult {
         });
         true
     })?;
-    let handle = app.clone();
-    let target = display.clone();
+    let target = target.clone();
     widget.connect_drag_data_received(false, move |received| {
         let paths = received
             .data()
@@ -595,19 +628,31 @@ pub fn connect(display: &Display, app: &App) -> UiResult {
             })
             .unwrap_or_default();
         let count = paths.len();
-        let ok = deliver_paths(&handle, &target, paths, received.event.position);
+        let ok = target.deliver(paths, received.event.position);
         eprintln!(
             "Qemu DnD: widget drag_data_received pos=({:.1},{:.1}) count={count} requested={ok}",
             received.event.position.x, received.event.position.y
         );
     })?;
+    Ok(())
+}
+
+fn connect_outgoing(widget: &WidgetState) -> UiResult {
     widget.connect_drag_data_get(|request| {
         let list = OUTGOING.with_borrow(|paths| uri_list::format_uri_list(paths));
         report((|| {
             let mut data = request.data()?;
-            let kind = SelectionTarget::new(URI_LIST)?;
-            let bytes = list.as_deref().unwrap_or_default().as_bytes();
-            data.set(kind, SelectionFormat::Bits8, bytes);
+            let want_gnome = request.info == 1 || data.target().name() == GNOME_COPIED_FILES;
+            let uri_text = list.as_deref().unwrap_or_default();
+            if want_gnome {
+                let kind = SelectionTarget::new(GNOME_COPIED_FILES)?;
+                let mut payload = String::from("copy\n");
+                payload.push_str(uri_text.trim_end_matches(&['\r', '\n'][..]));
+                data.set(kind, SelectionFormat::Bits8, payload.as_bytes());
+            } else {
+                let kind = SelectionTarget::new(URI_LIST)?;
+                data.set(kind, SelectionFormat::Bits8, uri_text.as_bytes());
+            }
             request.set_data(data)?;
             Ok(())
         })());
@@ -616,60 +661,83 @@ pub fn connect(display: &Display, app: &App) -> UiResult {
     Ok(())
 }
 
-/// Compatibility displays learn about guest drags from the shared state, not from QEMU.
-/// Wait off the UI thread on the drag condvar via HexTk's I/O lane (zero UI timer wakeups).
-pub fn set_armed(display: &Display, held: bool) {
-    let Some(state) = display.drag_state() else {
-        return;
-    };
-    state.set_armed(held);
+pub fn connect(display: &Display, app: &App) -> UiResult {
+    register_drop_target(display)?;
+    connect_incoming(&Destination::display(app, display))?;
+    connect_outgoing(&display.0.screen.area().widget())
+}
+
+/// Subscribe for this press only. A release cancels even an already queued wake.
+pub fn set_armed(display: &Display, state: Arc<crate::drag::State>, held: bool) {
+    state.set_gesture(held, true);
+    let Some(app) = display.0.app.borrow().clone() else { return };
+    if let Some(task) = OFFER_WAIT.replace(None) {
+        app.context().cancel(task);
+    }
     if !held {
-        if let Some(handle) = OFFER_WAIT.replace(None) {
-            handle.cancel();
-        }
         return;
     }
-    if OFFER_WAIT.with_borrow(|slot| slot.as_ref().is_some_and(TaskHandle::is_running)) {
-        return;
-    }
-    let Some(app) = display.0.app.borrow().clone() else {
-        return;
-    };
-    let display = display.clone();
-    let (future, handle) = concurrency::io_ctx(move |ctx| {
-        state.wait_outgoing(OFFER_WAIT_SLICE, || !ctx.is_cancelled())
-    })
-    .named("guest-drag-offer-wait")
-    .key("guest-drag-offer-wait")
-    .scoped_to(app.window())
-    .into_future();
-    OFFER_WAIT.replace(Some(handle));
-    app.context().spawn_local(async move {
-        let outcome = future.await;
+    let weak = std::rc::Rc::downgrade(&display.0);
+    let task = app.context().spawn_local(async move {
+        let result = std::future::poll_fn(|cx| state.poll_outgoing(cx)).await;
         OFFER_WAIT.replace(None);
-        if let Ok(Some((when, paths))) = outcome {
-            if display.0.screen.dragging().is_some() && when.elapsed() <= OFFER_LIFETIME {
-                self::offer(&display, paths);
+        if let (Some((when, paths)), Some(inner)) = (result, weak.upgrade()) {
+            if when.elapsed() <= OFFER_LIFETIME {
+                offer(&Display(inner), paths);
             }
         }
     });
+    OFFER_WAIT.replace(Some(task));
 }
 
-/// Continue the guest's drag as a host drag of real files.
-pub fn offer(display: &Display, paths: Vec<PathBuf>) {
-    let Some(position) = display.0.screen.dragging() else {
+/// Arm guest-to-host file drags from a seamless shared application window.
+pub(crate) fn set_armed_shared(
+    app: &App,
+    vm: uuid::Uuid,
+    widget: WidgetState,
+    held: bool,
+    position: std::rc::Rc<dyn Fn() -> Option<GdkEventPoint>>,
+    release: std::rc::Rc<dyn Fn()>,
+) {
+    let Some(state) = app.display().drag_state_for(vm) else {
         return;
     };
-    let app = display.0.app.borrow().clone();
-    let busy = OUTGOING.with_borrow(|files| !files.is_empty());
-    let (Some(app), false, false) = (app, busy, paths.is_empty()) else {
+    state.set_gesture(held, true);
+    if let Some(task) = OFFER_WAIT.replace(None) {
+        app.context().cancel(task);
+    }
+    if !held {
         return;
-    };
-    OUTGOING.set(paths);
-    // The guest completes its copy while the desktop keeps the user's real gesture.
-    display.0.screen.release_primary();
+    }
+    let app_clone = app.clone();
+    let task = app.context().spawn_local(async move {
+        let result = std::future::poll_fn(|cx| state.poll_outgoing(cx)).await;
+        OFFER_WAIT.replace(None);
+        if let Some((when, paths)) = result {
+            if when.elapsed() <= OFFER_LIFETIME {
+                if let Some(pos) = position() {
+                    start_host_drag(&app_clone, widget, pos, paths, release);
+                }
+            }
+        }
+    });
+    OFFER_WAIT.replace(Some(task));
+}
 
-    let widget = display.0.screen.area().widget();
+fn start_host_drag(
+    app: &App,
+    widget: WidgetState,
+    position: GdkEventPoint,
+    paths: Vec<PathBuf>,
+    release: std::rc::Rc<dyn Fn()>,
+) {
+    let busy = OUTGOING.with_borrow(|files| !files.is_empty());
+    if busy || paths.is_empty() {
+        return;
+    }
+    OUTGOING.set(paths);
+    release();
+
     app.context().spawn_local(async move {
         let begun: UiResult<WidgetDragContext> = async {
             let list = SharedTargetList::new(&source_targets()?);
@@ -689,8 +757,7 @@ pub fn offer(display: &Display, paths: Vec<PathBuf>) {
 
         match begun {
             Ok(ctx) => {
-                // Hold the drag context alive until `drag-end` fires so HexTk's
-                // Wayland managed source & send queue stay active for the full gesture.
+                eprintln!("Qemu DnD: guest file drag started");
                 ACTIVE_DRAG.replace(Some(ctx));
             }
             Err(error) => {
@@ -699,6 +766,24 @@ pub fn offer(display: &Display, paths: Vec<PathBuf>) {
             }
         }
     });
+}
+
+/// Continue the guest's drag as a host drag of real files.
+pub fn offer(display: &Display, paths: Vec<PathBuf>) {
+    let Some(position) = display.0.screen.dragging() else {
+        return;
+    };
+    let Some(app) = display.0.app.borrow().clone() else {
+        return;
+    };
+    let screen = display.0.screen.clone();
+    start_host_drag(
+        &app,
+        display.0.screen.area().widget(),
+        position,
+        paths,
+        std::rc::Rc::new(move || screen.release_primary()),
+    );
 }
 
 #[cfg(test)]

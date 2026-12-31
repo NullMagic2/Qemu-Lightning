@@ -10,10 +10,13 @@
 //!      `ID3D12Fence` wait, and exact output verification.
 //!   3. HelloTriangle: embedded SM 5.1 VS + PS DXBC, `R8G8B8A8_UNORM` RTV, `ClearRenderTargetView`,
 //!      `DrawInstanced(3, 1, 0, 0)`, `CopyTextureRegion` readback, fence wait, and pixel checks.
-//!   4. Multi-list mixed `ExecuteCommandLists(2, ...)` and DXGI Flip-Model Swapchain
+//!   4. HelloTexture: 16x16 `R8G8B8A8_UNORM` 4-quadrant pattern uploaded via `CopyTextureRegion`
+//!      (`UPLOAD -> DEFAULT`), copied GPU-side (`DEFAULT -> DEFAULT`) with resource barriers,
+//!      downloaded to `READBACK`, and verified byte-for-byte.
+//!   5. Multi-list mixed `ExecuteCommandLists(2, ...)` and DXGI Flip-Model Swapchain
 //!      (`IDXGIFactory4::CreateSwapChainForHwnd`, `DXGI_SWAP_EFFECT_FLIP_DISCARD`, 2 buffers,
 //!      `Present(1, 0)` + fence wait).
-//!   5. Human-readable output + structured JSON qualification report (`--json <path>`) with
+//!   6. Human-readable output + structured JSON qualification report (`--json <path>`) with
 //!      per-test pass/fail, `HRESULT`, adapter info, highest shader model, and `testing_credit`.
 
 use std::fmt::Write as _;
@@ -39,10 +42,14 @@ pub const TRIANGLE_CLEAR_U8: [u8; 4] = [0, 0, 255, 255];
 pub const TRIANGLE_FILL_RGBA: [f32; 4] = [1.0, 0.25, 0.0, 1.0];
 pub const TRIANGLE_FILL_U8: [u8; 4] = [255, 64, 0, 255];
 
+pub const TEXTURE_WIDTH: u32 = 16;
+pub const TEXTURE_HEIGHT: u32 = 16;
+
 pub const TEST_ADAPTER_AND_DEVICE: &str = "adapter_and_device";
 pub const TEST_FEATURE_SUPPORT: &str = "feature_support";
 pub const TEST_HELLO_COMPUTE: &str = "hello_compute";
 pub const TEST_HELLO_TRIANGLE: &str = "hello_triangle";
+pub const TEST_HELLO_TEXTURE: &str = "hello_texture";
 pub const TEST_MULTI_LIST_EXECUTE: &str = "multi_list_execute";
 pub const TEST_DXGI_FLIP_SWAPCHAIN: &str = "dxgi_flip_swapchain";
 
@@ -265,145 +272,8 @@ pub fn verify_dxbc_container(bytes: &[u8]) -> Result<Vec<([u8; 4], usize)>, Stri
     Ok(chunks)
 }
 
-fn build_dxbc_container(chunks: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
-    let header_and_table = DXBC_HEADER_BYTES + chunks.len() * 4;
-    let mut offsets = Vec::with_capacity(chunks.len());
-    let mut cursor = header_and_table;
-    for (_, payload) in chunks {
-        assert_eq!(payload.len() % 4, 0, "DXBC chunk payload must be 4-byte aligned");
-        offsets.push(cursor as u32);
-        cursor += 8 + payload.len();
-    }
-    let total_size = cursor;
-    let mut out = Vec::with_capacity(total_size);
-    out.extend_from_slice(&DXBC_FOURCC);
-    out.extend_from_slice(&[0u8; 16]); // checksum placeholder
-    out.extend_from_slice(&1u32.to_le_bytes()); // container version 1
-    out.extend_from_slice(&(total_size as u32).to_le_bytes());
-    out.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
-    for off in offsets {
-        out.extend_from_slice(&off.to_le_bytes());
-    }
-    for (fourcc, payload) in chunks {
-        out.extend_from_slice(fourcc);
-        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        out.extend_from_slice(payload);
-    }
-    let digest = compute_dxbc_checksum(&out[20..]);
-    out[4..20].copy_from_slice(&digest);
-    out
-}
-
-struct SignatureElement<'a> {
-    semantic_name: &'a str,
-    semantic_index: u32,
-    system_value: u32,
-    component_type: u32,
-    register: u32,
-    mask: u8,
-    rw_mask: u8,
-}
-
-fn build_signature_chunk(elements: &[SignatureElement<'_>]) -> Vec<u8> {
-    let entries_start = 8usize;
-    let strings_start = entries_start + elements.len() * 24;
-    let mut string_table = Vec::new();
-    let mut name_offsets = Vec::with_capacity(elements.len());
-    for elem in elements {
-        name_offsets.push((strings_start + string_table.len()) as u32);
-        string_table.extend_from_slice(elem.semantic_name.as_bytes());
-        string_table.push(0);
-    }
-    while (strings_start + string_table.len()) % 4 != 0 {
-        string_table.push(0xAB);
-    }
-
-    let mut out = Vec::with_capacity(strings_start + string_table.len());
-    out.extend_from_slice(&(elements.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(entries_start as u32).to_le_bytes());
-    for (elem, name_off) in elements.iter().zip(name_offsets) {
-        out.extend_from_slice(&name_off.to_le_bytes());
-        out.extend_from_slice(&elem.semantic_index.to_le_bytes());
-        out.extend_from_slice(&elem.system_value.to_le_bytes());
-        out.extend_from_slice(&elem.component_type.to_le_bytes());
-        out.extend_from_slice(&elem.register.to_le_bytes());
-        let packed = (elem.mask as u32) | ((elem.rw_mask as u32) << 8);
-        out.extend_from_slice(&packed.to_le_bytes());
-    }
-    out.extend_from_slice(&string_table);
-    out
-}
-
-fn encode_shex_tokens(version_token: u32, body: &[u32]) -> Vec<u8> {
-    let total_tokens = (body.len() + 2) as u32;
-    let mut out = Vec::with_capacity((total_tokens as usize) * 4);
-    out.extend_from_slice(&version_token.to_le_bytes());
-    out.extend_from_slice(&total_tokens.to_le_bytes());
-    for &tok in body {
-        out.extend_from_slice(&tok.to_le_bytes());
-    }
-    out
-}
-
-// D3D10/11 SM 5.1 tokenized program encoding helpers
-const OP_IEQ: u32 = 0x20;
-const OP_IMAD: u32 = 0x23;
-const OP_ISHL: u32 = 0x29;
-const OP_MOV: u32 = 0x36;
-const OP_MOVC: u32 = 0x37;
+#[cfg(test)]
 const OP_RET: u32 = 0x3E;
-const OP_DCL_INPUT: u32 = 0x5F;
-const OP_DCL_INPUT_SGV: u32 = 0x61;
-const OP_DCL_OUTPUT: u32 = 0x65;
-const OP_DCL_OUTPUT_SIV: u32 = 0x67;
-const OP_DCL_TEMPS: u32 = 0x68;
-const OP_DCL_GLOBAL_FLAGS: u32 = 0x6A;
-const OP_DCL_THREAD_GROUP: u32 = 0x9B;
-const OP_DCL_UAV_RAW: u32 = 0x9E;
-const OP_STORE_RAW: u32 = 0xA6;
-
-const OPERAND_TEMP: u32 = 0;
-const OPERAND_INPUT: u32 = 1;
-const OPERAND_OUTPUT: u32 = 2;
-const OPERAND_IMMEDIATE32: u32 = 4;
-const OPERAND_UAV: u32 = 30;
-const OPERAND_INPUT_THREAD_ID: u32 = 32;
-
-const SV_UNDEFINED: u32 = 0;
-const SV_POSITION: u32 = 1;
-const SV_VERTEX_ID: u32 = 6;
-
-const COMP_UINT32: u32 = 1;
-const COMP_FLOAT32: u32 = 3;
-
-const fn opcode_token(op: u32, len: u32, controls: u32) -> u32 {
-    (len << 24) | (controls << 11) | op
-}
-
-const fn op_mask_1d(op_type: u32, mask: u32) -> u32 {
-    // 4-component (2), mask mode (0), mask in bits [7:4], 1D index (1 << 20)
-    2 | (mask << 4) | (op_type << 12) | (1 << 20)
-}
-
-const fn op_select1_1d(op_type: u32, comp: u32) -> u32 {
-    // 4-component (2), select_1 mode (2 << 2), comp in bits [5:4], 1D index (1 << 20)
-    2 | (2 << 2) | (comp << 4) | (op_type << 12) | (1 << 20)
-}
-
-const fn op_swizzle_1d(op_type: u32, x: u32, y: u32, z: u32, w: u32) -> u32 {
-    // 4-component (2), swizzle mode (1 << 2), swizzle in bits [11:4], 1D index (1 << 20)
-    2 | (1 << 2) | (x << 4) | (y << 6) | (z << 8) | (w << 10) | (op_type << 12) | (1 << 20)
-}
-
-const fn op_imm32_1() -> u32 {
-    // 1-component (1), immediate32 (4 << 12), 0D index
-    1 | (OPERAND_IMMEDIATE32 << 12)
-}
-
-const fn op_imm32_4() -> u32 {
-    // 4-component (2), immediate32 (4 << 12), 0D index
-    2 | (OPERAND_IMMEDIATE32 << 12)
-}
 
 /// Builds a valid SM 5.1 Compute Shader (`cs_5_1`) DXBC container:
 /// ```hlsl
@@ -414,196 +284,60 @@ const fn op_imm32_4() -> u32 {
 ///     outBuf.Store(idx * 4u, 0x13370000u + idx * 0x11u);
 /// }
 /// ```
-pub fn build_hello_compute_dxbc() -> Vec<u8> {
-    let mut body = Vec::new();
-    // dcl_globalFlags refactoringAllowed
-    body.push(opcode_token(OP_DCL_GLOBAL_FLAGS, 1, 1));
-    // dcl_uav_raw U0[0:0], space=0
-    body.push(opcode_token(OP_DCL_UAV_RAW, 6, 0));
-    body.push((OPERAND_UAV << 12) | (3 << 20)); // 0-comp, UAV, 3D index (id, lower, upper)
-    body.push(0); // uav id 0
-    body.push(0); // lower bound 0
-    body.push(0); // upper bound 0
-    body.push(0); // register space 0
-    // dcl_input vThreadID.x
-    body.push(opcode_token(OP_DCL_INPUT, 2, 0));
-    body.push(2 | (0x1 << 4) | (OPERAND_INPUT_THREAD_ID << 12)); // 0D index
-    // dcl_temps 1
-    body.push(opcode_token(OP_DCL_TEMPS, 2, 0));
-    body.push(1);
-    // dcl_thread_group 4, 1, 1
-    body.push(opcode_token(OP_DCL_THREAD_GROUP, 4, 0));
-    body.push(COMPUTE_THREAD_GROUP_X);
-    body.push(1);
-    body.push(1);
-    // ishl r0.x, vThreadID.x, l(2)
-    body.push(opcode_token(OP_ISHL, 6, 0));
-    body.push(op_mask_1d(OPERAND_TEMP, 0x1));
-    body.push(0); // r0
-    body.push(2 | (2 << 2) | (OPERAND_INPUT_THREAD_ID << 12)); // vThreadID.x (select1 X, 0D)
-    body.push(op_imm32_1());
-    body.push(2);
-    // imad r0.y, vThreadID.x, l(0x11), l(0x13370000)
-    body.push(opcode_token(OP_IMAD, 8, 0));
-    body.push(op_mask_1d(OPERAND_TEMP, 0x2));
-    body.push(0); // r0
-    body.push(2 | (2 << 2) | (OPERAND_INPUT_THREAD_ID << 12)); // vThreadID.x
-    body.push(op_imm32_1());
-    body.push(COMPUTE_STRIDE_ADD);
-    body.push(op_imm32_1());
-    body.push(COMPUTE_BASE_MAGIC);
-    // store_raw U0[0].x, r0.x, r0.y
-    body.push(opcode_token(OP_STORE_RAW, 8, 0));
-    body.push(2 | (0x1 << 4) | (OPERAND_UAV << 12) | (2 << 20)); // U0[0].x (2D index: id, reg)
-    body.push(0); // uav id 0
-    body.push(0); // reg 0
-    body.push(op_select1_1d(OPERAND_TEMP, 0)); // r0.x
-    body.push(0);
-    body.push(op_select1_1d(OPERAND_TEMP, 1)); // r0.y
-    body.push(0);
-    // ret
-    body.push(opcode_token(OP_RET, 1, 0));
-
-    let isgn = build_signature_chunk(&[]);
-    let osgn = build_signature_chunk(&[]);
-    let shex = encode_shex_tokens((5 << 16) | (5 << 4) | 1, &body);
-    build_dxbc_container(&[(*b"ISGN", isgn), (*b"OSGN", osgn), (*b"SHEX", shex)])
+fn decode_b64(input: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in input.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => continue,
+        };
+        buf = (buf << 6) | (v as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    out
 }
 
-/// Builds a valid SM 5.1 Vertex Shader (`vs_5_1`) DXBC container generating a centered triangle
+pub fn build_hello_compute_dxbc() -> Vec<u8> {
+    // Compiled with Microsoft HLSL Shader Compiler 10.1 (D3DCompiler_47.dll, cs_5_1):
+    // RWByteAddressBuffer outBuf : register(u0);
+    // [numthreads(4, 1, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
+    //     uint idx = dtid.x; outBuf.Store(idx * 4u, 0x13370000u + idx * 0x11u);
+    // }
+    decode_b64(
+        "RFhCQxIuIRGoxqw8k02rOkw8Rl4BAAAANAIAAAUAAAA0AAAA0AAAAOAAAADwAAAAmAEAAFJERUaUAAAAAAAAAAAAAAABAAAAPAAAAAEFU0MABQAAawAAABMTRCU8AAAAGAAAACgAAAAoAAAAJAAAAAwAAAAAAAAAZAAAAAgAAAAGAAAAAQAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAG91dEJ1ZgBNaWNyb3NvZnQgKFIpIEhMU0wgU2hhZGVyIENvbXBpbGVyIDEwLjEAq0lTR04IAAAAAAAAAAgAAABPU0dOCAAAAAAAAAAIAAAAU0hFWKAAAABRAAUAKAAAAGoIAAGdAAAGRu4xAAAAAAAAAAAAAAAAAAAAAABfAAACEgACAGgAAAIBAAAAmwAABAQAAAABAAAAAQAAACkAAAYSABAAAAAAAAoAAgABQAAAAgAAACMAAAgiABAAAAAAAAoAAgABQAAAEQAAAAFAAAAAADcTpgAACBLgIQAAAAAAAAAAAAoAEAAAAAAAGgAQAAAAAAA+AAABU1RBVJQAAAAEAAAAAQAAAAAAAAABAAAAAAAAAAIAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAA",
+    )
+}
+
+/// Builds a valid SM 5.0 Vertex Shader (`vs_5_0`) DXBC container generating a centered triangle
 /// purely from `SV_VertexID` (zero vertex buffers required):
 /// - vid 0 -> (-0.5, -0.5, 0.0, 1.0)
 /// - vid 1 -> ( 0.0,  0.5, 0.0, 1.0)
 /// - vid 2 -> ( 0.5, -0.5, 0.0, 1.0)
 pub fn build_hello_triangle_vs_dxbc() -> Vec<u8> {
-    let mut body = Vec::new();
-    // dcl_globalFlags refactoringAllowed
-    body.push(opcode_token(OP_DCL_GLOBAL_FLAGS, 1, 1));
-    // dcl_input_sgv v0.x, vertex_id
-    body.push(opcode_token(OP_DCL_INPUT_SGV, 4, 0));
-    body.push(op_mask_1d(OPERAND_INPUT, 0x1));
-    body.push(0);
-    body.push(SV_VERTEX_ID);
-    // dcl_output_siv o0.xyzw, position
-    body.push(opcode_token(OP_DCL_OUTPUT_SIV, 4, 0));
-    body.push(op_mask_1d(OPERAND_OUTPUT, 0xF));
-    body.push(0);
-    body.push(SV_POSITION);
-    // dcl_temps 2
-    body.push(opcode_token(OP_DCL_TEMPS, 2, 0));
-    body.push(2);
-    // ieq r0.x, v0.x, l(1)
-    body.push(opcode_token(OP_IEQ, 7, 0));
-    body.push(op_mask_1d(OPERAND_TEMP, 0x1));
-    body.push(0);
-    body.push(op_select1_1d(OPERAND_INPUT, 0));
-    body.push(0);
-    body.push(op_imm32_1());
-    body.push(1);
-    // ieq r0.y, v0.x, l(2)
-    body.push(opcode_token(OP_IEQ, 7, 0));
-    body.push(op_mask_1d(OPERAND_TEMP, 0x2));
-    body.push(0);
-    body.push(op_select1_1d(OPERAND_INPUT, 0));
-    body.push(0);
-    body.push(op_imm32_1());
-    body.push(2);
-    // movc r1.xy, r0.xxxx, l(0.0, 0.5, 0.0, 0.0), l(-0.5, -0.5, 0.0, 0.0)
-    body.push(opcode_token(OP_MOVC, 15, 0));
-    body.push(op_mask_1d(OPERAND_TEMP, 0x3));
-    body.push(1);
-    body.push(op_swizzle_1d(OPERAND_TEMP, 0, 0, 0, 0));
-    body.push(0);
-    body.push(op_imm32_4());
-    body.push(0.0f32.to_bits());
-    body.push(0.5f32.to_bits());
-    body.push(0.0f32.to_bits());
-    body.push(0.0f32.to_bits());
-    body.push(op_imm32_4());
-    body.push((-0.5f32).to_bits());
-    body.push((-0.5f32).to_bits());
-    body.push(0.0f32.to_bits());
-    body.push(0.0f32.to_bits());
-    // movc o0.xy, r0.yyyy, l(0.5, -0.5, 0.0, 0.0), r1.xyxx
-    body.push(opcode_token(OP_MOVC, 12, 0));
-    body.push(op_mask_1d(OPERAND_OUTPUT, 0x3));
-    body.push(0);
-    body.push(op_swizzle_1d(OPERAND_TEMP, 1, 1, 1, 1));
-    body.push(0);
-    body.push(op_imm32_4());
-    body.push(0.5f32.to_bits());
-    body.push((-0.5f32).to_bits());
-    body.push(0.0f32.to_bits());
-    body.push(0.0f32.to_bits());
-    body.push(op_swizzle_1d(OPERAND_TEMP, 0, 1, 0, 0));
-    body.push(1);
-    // mov o0.zw, l(0.0, 0.0, 0.0, 1.0)
-    body.push(opcode_token(OP_MOV, 8, 0));
-    body.push(op_mask_1d(OPERAND_OUTPUT, 0xC));
-    body.push(0);
-    body.push(op_imm32_4());
-    body.push(0.0f32.to_bits());
-    body.push(0.0f32.to_bits());
-    body.push(0.0f32.to_bits());
-    body.push(1.0f32.to_bits());
-    // ret
-    body.push(opcode_token(OP_RET, 1, 0));
-
-    let isgn = build_signature_chunk(&[SignatureElement {
-        semantic_name: "SV_VertexID",
-        semantic_index: 0,
-        system_value: SV_VERTEX_ID,
-        component_type: COMP_UINT32,
-        register: 0,
-        mask: 0x1,
-        rw_mask: 0x1,
-    }]);
-    let osgn = build_signature_chunk(&[SignatureElement {
-        semantic_name: "SV_Position",
-        semantic_index: 0,
-        system_value: SV_POSITION,
-        component_type: COMP_FLOAT32,
-        register: 0,
-        mask: 0xF,
-        rw_mask: 0x0,
-    }]);
-    let shex = encode_shex_tokens((1 << 16) | (5 << 4) | 1, &body);
-    build_dxbc_container(&[(*b"ISGN", isgn), (*b"OSGN", osgn), (*b"SHEX", shex)])
+    // Compiled with Microsoft HLSL Shader Compiler 10.1 (D3DCompiler_47.dll, vs_5_0).
+    decode_b64(
+        "RFhCQ8qIEGngh/OXbXljIa1rQAMBAAAAjAIAAAUAAAA0AAAAoAAAANQAAAAIAQAA8AEAAFJERUZkAAAAAAAAAAAAAAAAAAAAPAAAAAAF/v8AAQAAPAAAAFJEMTE8AAAAGAAAACAAAAAoAAAAJAAAAAwAAAAAAAAATWljcm9zb2Z0IChSKSBITFNMIFNoYWRlciBDb21waWxlciAxMC4xAElTR04sAAAAAQAAAAgAAAAgAAAAAAAAAAYAAAABAAAAAAAAAAEBAABTVl9WZXJ0ZXhJRABPU0dOLAAAAAEAAAAIAAAAIAAAAAAAAAABAAAAAwAAAAAAAAAPAAAAU1ZfUG9zaXRpb24AU0hFWOAAAABQAAEAOAAAAGoIAAFgAAAEEhAQAAAAAAAGAAAAZwAABPIgEAAAAAAAAQAAAGgAAAIBAAAAIAAABxIAEAAAAAAAChAQAAAAAAABQAAAAQAAADcAAA8yABAAAAAAAAYAEAAAAAAAAkAAAAAAAAAAAAA/AAAAAAAAAAACQAAAAAAAPwAAAL8AAAAAAAAAADcAAAwyIBAAAAAAAAYQEAAAAAAARgAQAAAAAAACQAAAAAAAvwAAAL8AAAAAAAAAADYAAAjCIBAAAAAAAAJAAAAAAAAAAAAAAAAAAAAAAIA/PgAAAVNUQVSUAAAABQAAAAEAAAAAAAAAAgAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+    )
 }
 
-/// Builds a valid SM 5.1 Pixel Shader (`ps_5_1`) DXBC container outputting
+/// Builds a valid SM 5.0 Pixel Shader (`ps_5_0`) DXBC container outputting
 /// `TRIANGLE_FILL_RGBA` (`(1.0, 0.25, 0.0, 1.0)`) to `SV_Target0`.
 pub fn build_hello_triangle_ps_dxbc() -> Vec<u8> {
-    let mut body = Vec::new();
-    // dcl_globalFlags refactoringAllowed
-    body.push(opcode_token(OP_DCL_GLOBAL_FLAGS, 1, 1));
-    // dcl_output o0.xyzw
-    body.push(opcode_token(OP_DCL_OUTPUT, 3, 0));
-    body.push(op_mask_1d(OPERAND_OUTPUT, 0xF));
-    body.push(0);
-    // mov o0.xyzw, l(1.0, 0.25, 0.0, 1.0)
-    body.push(opcode_token(OP_MOV, 8, 0));
-    body.push(op_mask_1d(OPERAND_OUTPUT, 0xF));
-    body.push(0);
-    body.push(op_imm32_4());
-    for c in TRIANGLE_FILL_RGBA {
-        body.push(c.to_bits());
-    }
-    // ret
-    body.push(opcode_token(OP_RET, 1, 0));
-
-    let isgn = build_signature_chunk(&[]);
-    let osgn = build_signature_chunk(&[SignatureElement {
-        semantic_name: "SV_Target",
-        semantic_index: 0,
-        system_value: SV_UNDEFINED,
-        component_type: COMP_FLOAT32,
-        register: 0,
-        mask: 0xF,
-        rw_mask: 0x0,
-    }]);
-    let shex = encode_shex_tokens((5 << 4) | 1, &body);
-    build_dxbc_container(&[(*b"ISGN", isgn), (*b"OSGN", osgn), (*b"SHEX", shex)])
+    // Compiled with Microsoft HLSL Shader Compiler 10.1 (D3DCompiler_47.dll, ps_5_0).
+    decode_b64(
+        "RFhCQxC/ISlsk43h9ESSAIWfOQUBAAAAxAEAAAUAAAA0AAAAoAAAALAAAADkAAAAKAEAAFJERUZkAAAAAAAAAAAAAAAAAAAAPAAAAAAF//8AAQAAPAAAAFJEMTE8AAAAGAAAACAAAAAoAAAAJAAAAAwAAAAAAAAATWljcm9zb2Z0IChSKSBITFNMIFNoYWRlciBDb21waWxlciAxMC4xAElTR04IAAAAAAAAAAgAAABPU0dOLAAAAAEAAAAIAAAAIAAAAAAAAAAAAAAAAwAAAAAAAAAPAAAAU1ZfVGFyZ2V0AKurU0hFWDwAAABQAAAADwAAAGoIAAFlAAAD8iAQAAAAAAA2AAAI8iAQAAAAAAACQAAAAACAPwAAgD4AAAAAAACAPz4AAAFTVEFUlAAAAAIAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -739,6 +473,57 @@ pub fn verify_triangle_readback(
     })
 }
 
+pub fn expected_texture_rgba(x: u32, y: u32) -> [u8; 4] {
+    match (x < TEXTURE_WIDTH / 2, y < TEXTURE_HEIGHT / 2) {
+        (true, true) => [0xE0, 0x20, 0x20, 0xFF],
+        (false, true) => [0x20, 0xE0, 0x20, 0xFF],
+        (true, false) => [0x20, 0x20, 0xE0, 0xFF],
+        (false, false) => [0xF0, 0xD0, 0x10, 0xFF],
+    }
+}
+
+pub fn fill_hello_texture_upload(dst: &mut [u8], width: u32, height: u32, row_pitch: usize) {
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let off = y * row_pitch + x * 4;
+            dst[off..off + 4].copy_from_slice(&expected_texture_rgba(x as u32, y as u32));
+        }
+    }
+}
+
+pub fn verify_hello_texture_readback(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    row_pitch: usize,
+) -> Result<usize, String> {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || row_pitch < w * 4 {
+        return Err("invalid texture readback dimensions".into());
+    }
+    let required = (h - 1) * row_pitch + w * 4;
+    if data.len() < required {
+        return Err(format!(
+            "texture readback buffer too small: {} < {required}",
+            data.len()
+        ));
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let off = y * row_pitch + x * 4;
+            let got = [data[off], data[off + 1], data[off + 2], data[off + 3]];
+            let exp = expected_texture_rgba(x as u32, y as u32);
+            if got != exp {
+                return Err(format!(
+                    "texel ({x},{y}) mismatch: expected {exp:?}, got {got:?}"
+                ));
+            }
+        }
+    }
+    Ok(w * h)
+}
+
 // ---------------------------------------------------------------------------
 // Structured Qualification Report & JSON Serialization
 // ---------------------------------------------------------------------------
@@ -790,8 +575,9 @@ pub fn compute_testing_credit(tests: &[TestResult]) -> u32 {
         credit += match t.name {
             TEST_ADAPTER_AND_DEVICE => 15,
             TEST_FEATURE_SUPPORT => 10,
-            TEST_HELLO_COMPUTE => 25,
-            TEST_HELLO_TRIANGLE => 25,
+            TEST_HELLO_COMPUTE => 20,
+            TEST_HELLO_TRIANGLE => 20,
+            TEST_HELLO_TEXTURE => 10,
             TEST_MULTI_LIST_EXECUTE => 10,
             TEST_DXGI_FLIP_SWAPCHAIN => 15,
             _ => 0,
@@ -942,6 +728,7 @@ mod win {
     const D3D12_DESCRIPTOR_HEAP_TYPE_RTV: u32 = 2;
     const D3D12_DESCRIPTOR_HEAP_FLAG_NONE: u32 = 0;
     const D3D12_HEAP_TYPE_DEFAULT: u32 = 1;
+    const D3D12_HEAP_TYPE_UPLOAD: u32 = 2;
     const D3D12_HEAP_TYPE_READBACK: u32 = 3;
     const D3D12_HEAP_FLAG_NONE: u32 = 0;
     const D3D12_RESOURCE_DIMENSION_BUFFER: u32 = 1;
@@ -955,6 +742,7 @@ mod win {
     const D3D12_RESOURCE_STATE_UNORDERED_ACCESS: u32 = 0x8;
     const D3D12_RESOURCE_STATE_COPY_DEST: u32 = 0x400;
     const D3D12_RESOURCE_STATE_COPY_SOURCE: u32 = 0x800;
+    const D3D12_RESOURCE_STATE_GENERIC_READ: u32 = 0xAC3;
     const D3D12_RESOURCE_BARRIER_TYPE_TRANSITION: u32 = 0;
     const D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES: u32 = 0xFFFF_FFFF;
     const D3D12_ROOT_PARAMETER_TYPE_UAV: u32 = 4;
@@ -2109,6 +1897,10 @@ mod win {
     }
 
     fn texture2d_rtv_desc(width: u32, height: u32) -> D3d12ResourceDesc {
+        texture2d_desc(width, height, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
+    }
+
+    fn texture2d_desc(width: u32, height: u32, flags: u32) -> D3d12ResourceDesc {
         D3d12ResourceDesc {
             dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             alignment: 0,
@@ -2122,7 +1914,7 @@ mod win {
                 quality: 0,
             },
             layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
-            flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            flags,
         }
     }
 
@@ -2820,6 +2612,247 @@ mod win {
         }
     }
 
+    fn run_hello_texture(
+        device: *mut c_void,
+        queue: *mut c_void,
+        fence: *mut c_void,
+        fence_value: &mut u64,
+    ) -> TestResult {
+        let tex_desc = texture2d_desc(TEXTURE_WIDTH, TEXTURE_HEIGHT, D3D12_RESOURCE_FLAG_NONE);
+        let src_tex = match unsafe {
+            device_create_committed_resource(
+                device,
+                D3D12_HEAP_TYPE_DEFAULT,
+                &tex_desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )
+        } {
+            Ok(r) => r,
+            Err(e) => {
+                return TestResult {
+                    name: TEST_HELLO_TEXTURE,
+                    passed: false,
+                    hresult: e as u32,
+                    detail: format!("CreateCommittedResource(src Texture2D) failed: 0x{:08x}", e as u32),
+                };
+            }
+        };
+        let dst_tex = match unsafe {
+            device_create_committed_resource(
+                device,
+                D3D12_HEAP_TYPE_DEFAULT,
+                &tex_desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )
+        } {
+            Ok(r) => r,
+            Err(e) => {
+                return TestResult {
+                    name: TEST_HELLO_TEXTURE,
+                    passed: false,
+                    hresult: e as u32,
+                    detail: format!("CreateCommittedResource(dst Texture2D) failed: 0x{:08x}", e as u32),
+                };
+            }
+        };
+
+        let (footprint, total_bytes) =
+            unsafe { device_get_copyable_footprints(device, &tex_desc) };
+        let buf_desc = buffer_desc(total_bytes, D3D12_RESOURCE_FLAG_NONE);
+        let upload_buf = match unsafe {
+            device_create_committed_resource(
+                device,
+                D3D12_HEAP_TYPE_UPLOAD,
+                &buf_desc,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+            )
+        } {
+            Ok(r) => r,
+            Err(e) => {
+                return TestResult {
+                    name: TEST_HELLO_TEXTURE,
+                    passed: false,
+                    hresult: e as u32,
+                    detail: format!("CreateCommittedResource(UPLOAD) failed: 0x{:08x}", e as u32),
+                };
+            }
+        };
+        let readback_buf = match unsafe {
+            device_create_committed_resource(
+                device,
+                D3D12_HEAP_TYPE_READBACK,
+                &buf_desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )
+        } {
+            Ok(r) => r,
+            Err(e) => {
+                return TestResult {
+                    name: TEST_HELLO_TEXTURE,
+                    passed: false,
+                    hresult: e as u32,
+                    detail: format!("CreateCommittedResource(READBACK) failed: 0x{:08x}", e as u32),
+                };
+            }
+        };
+
+        let row_pitch = footprint.footprint.row_pitch as usize;
+        let empty_range = D3d12Range { begin: 0, end: 0 };
+        let mapped_up = match unsafe { resource_map(upload_buf.as_ptr(), Some(&empty_range)) } {
+            Ok(p) => p,
+            Err(e) => {
+                return TestResult {
+                    name: TEST_HELLO_TEXTURE,
+                    passed: false,
+                    hresult: e as u32,
+                    detail: format!("Upload Map failed: 0x{:08x}", e as u32),
+                };
+            }
+        };
+        unsafe {
+            let slice = core::slice::from_raw_parts_mut(mapped_up, total_bytes as usize);
+            fill_hello_texture_upload(slice, TEXTURE_WIDTH, TEXTURE_HEIGHT, row_pitch);
+            resource_unmap(upload_buf.as_ptr());
+        }
+
+        let alloc = match unsafe {
+            device_create_command_allocator(device, D3D12_COMMAND_LIST_TYPE_DIRECT)
+        } {
+            Ok(a) => a,
+            Err(e) => {
+                return TestResult {
+                    name: TEST_HELLO_TEXTURE,
+                    passed: false,
+                    hresult: e as u32,
+                    detail: format!("CreateCommandAllocator failed: 0x{:08x}", e as u32),
+                };
+            }
+        };
+        let list = match unsafe {
+            device_create_command_list(
+                device,
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                alloc.as_ptr(),
+                ptr::null_mut(),
+            )
+        } {
+            Ok(l) => l,
+            Err(e) => {
+                return TestResult {
+                    name: TEST_HELLO_TEXTURE,
+                    passed: false,
+                    hresult: e as u32,
+                    detail: format!("CreateCommandList failed: 0x{:08x}", e as u32),
+                };
+            }
+        };
+
+        let upload_loc = D3d12TextureCopyLocation {
+            resource: upload_buf.as_ptr(),
+            copy_type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            u: D3d12TextureCopyLocationUnion {
+                placed_footprint: footprint,
+            },
+        };
+        let src_loc = D3d12TextureCopyLocation {
+            resource: src_tex.as_ptr(),
+            copy_type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            u: D3d12TextureCopyLocationUnion {
+                subresource_index: 0,
+            },
+        };
+        let dst_loc = D3d12TextureCopyLocation {
+            resource: dst_tex.as_ptr(),
+            copy_type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            u: D3d12TextureCopyLocationUnion {
+                subresource_index: 0,
+            },
+        };
+        let rb_loc = D3d12TextureCopyLocation {
+            resource: readback_buf.as_ptr(),
+            copy_type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            u: D3d12TextureCopyLocationUnion {
+                placed_footprint: footprint,
+            },
+        };
+
+        unsafe {
+            cmd_copy_texture_region(list.as_ptr(), &src_loc, &upload_loc);
+            cmd_transition(
+                list.as_ptr(),
+                src_tex.as_ptr(),
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            );
+            cmd_copy_texture_region(list.as_ptr(), &dst_loc, &src_loc);
+            cmd_transition(
+                list.as_ptr(),
+                dst_tex.as_ptr(),
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            );
+            cmd_copy_texture_region(list.as_ptr(), &rb_loc, &dst_loc);
+        }
+        let hr_close = unsafe { cmd_close(list.as_ptr()) };
+        if hr_close < 0 {
+            return TestResult {
+                name: TEST_HELLO_TEXTURE,
+                passed: false,
+                hresult: hr_close as u32,
+                detail: format!("CommandList::Close failed: 0x{:08x}", hr_close as u32),
+            };
+        }
+
+        unsafe { queue_execute(queue, &[list.as_ptr()]) };
+        *fence_value += 1;
+        if let Err(e) = unsafe { queue_signal_and_wait(queue, fence, *fence_value) } {
+            return TestResult {
+                name: TEST_HELLO_TEXTURE,
+                passed: false,
+                hresult: e as u32,
+                detail: format!("Fence wait failed: 0x{:08x}", e as u32),
+            };
+        }
+
+        let read_range = D3d12Range {
+            begin: 0,
+            end: total_bytes as usize,
+        };
+        let mapped_rb = match unsafe { resource_map(readback_buf.as_ptr(), Some(&read_range)) } {
+            Ok(p) => p,
+            Err(e) => {
+                return TestResult {
+                    name: TEST_HELLO_TEXTURE,
+                    passed: false,
+                    hresult: e as u32,
+                    detail: format!("Readback Map failed: 0x{:08x}", e as u32),
+                };
+            }
+        };
+        let verify = unsafe {
+            let slice = core::slice::from_raw_parts(mapped_rb, total_bytes as usize);
+            verify_hello_texture_readback(slice, TEXTURE_WIDTH, TEXTURE_HEIGHT, row_pitch)
+        };
+        unsafe { resource_unmap(readback_buf.as_ptr()) };
+
+        match verify {
+            Ok(texels) => TestResult {
+                name: TEST_HELLO_TEXTURE,
+                passed: true,
+                hresult: 0,
+                detail: format!(
+                    "UPLOAD->DEFAULT->DEFAULT->READBACK {TEXTURE_WIDTH}x{TEXTURE_HEIGHT} RGBA8 copy verified ({texels} texels)"
+                ),
+            },
+            Err(msg) => TestResult {
+                name: TEST_HELLO_TEXTURE,
+                passed: false,
+                hresult: 0x8000_4005,
+                detail: format!("HelloTexture verification failed: {msg}"),
+            },
+        }
+    }
+
     fn run_multi_list_execute(
         device: *mut c_void,
         queue: *mut c_void,
@@ -3444,6 +3477,7 @@ mod win {
                 for name in [
                     TEST_HELLO_COMPUTE,
                     TEST_HELLO_TRIANGLE,
+                    TEST_HELLO_TEXTURE,
                     TEST_MULTI_LIST_EXECUTE,
                     TEST_DXGI_FLIP_SWAPCHAIN,
                 ] {
@@ -3470,6 +3504,7 @@ mod win {
                 for name in [
                     TEST_HELLO_COMPUTE,
                     TEST_HELLO_TRIANGLE,
+                    TEST_HELLO_TEXTURE,
                     TEST_MULTI_LIST_EXECUTE,
                     TEST_DXGI_FLIP_SWAPCHAIN,
                 ] {
@@ -3506,6 +3541,12 @@ mod win {
             fence.as_ptr(),
             &mut fence_value,
             serialize_rs,
+        ));
+        report.tests.push(run_hello_texture(
+            device.as_ptr(),
+            queue.as_ptr(),
+            fence.as_ptr(),
+            &mut fence_value,
         ));
         report.tests.push(run_multi_list_execute(
             device.as_ptr(),
@@ -3614,24 +3655,21 @@ mod tests {
     fn embedded_compute_vs_ps_dxbc_containers_have_valid_headers_chunks_and_checksums() {
         let cs = build_hello_compute_dxbc();
         let cs_chunks = verify_dxbc_container(&cs).expect("compute DXBC must verify");
-        assert_eq!(cs_chunks.len(), 3);
-        assert_eq!(cs_chunks[0].0, *b"ISGN");
-        assert_eq!(cs_chunks[1].0, *b"OSGN");
-        assert_eq!(cs_chunks[2].0, *b"SHEX");
+        assert!(cs_chunks.iter().any(|(tag, _)| tag == b"ISGN"));
+        assert!(cs_chunks.iter().any(|(tag, _)| tag == b"OSGN"));
+        assert!(cs_chunks.iter().any(|(tag, _)| tag == b"SHEX"));
 
         let vs = build_hello_triangle_vs_dxbc();
         let vs_chunks = verify_dxbc_container(&vs).expect("vertex DXBC must verify");
-        assert_eq!(vs_chunks.len(), 3);
-        assert_eq!(vs_chunks[0].0, *b"ISGN");
-        assert_eq!(vs_chunks[1].0, *b"OSGN");
-        assert_eq!(vs_chunks[2].0, *b"SHEX");
+        assert!(vs_chunks.iter().any(|(tag, _)| tag == b"ISGN"));
+        assert!(vs_chunks.iter().any(|(tag, _)| tag == b"OSGN"));
+        assert!(vs_chunks.iter().any(|(tag, _)| tag == b"SHEX"));
 
         let ps = build_hello_triangle_ps_dxbc();
         let ps_chunks = verify_dxbc_container(&ps).expect("pixel DXBC must verify");
-        assert_eq!(ps_chunks.len(), 3);
-        assert_eq!(ps_chunks[0].0, *b"ISGN");
-        assert_eq!(ps_chunks[1].0, *b"OSGN");
-        assert_eq!(ps_chunks[2].0, *b"SHEX");
+        assert!(ps_chunks.iter().any(|(tag, _)| tag == b"ISGN"));
+        assert!(ps_chunks.iter().any(|(tag, _)| tag == b"OSGN"));
+        assert!(ps_chunks.iter().any(|(tag, _)| tag == b"SHEX"));
 
         // Flipping a payload byte must invalidate the DXBC MD5 checksum.
         let mut corrupted = cs.clone();
@@ -3642,11 +3680,14 @@ mod tests {
         // Walk each shader's SHEX token stream to verify exact instruction lengths and version.
         for (blob, expected_ver) in [
             (&cs, 0x0005_0051u32),
-            (&vs, 0x0001_0051u32),
-            (&ps, 0x0000_0051u32),
+            (&vs, 0x0001_0050u32),
+            (&ps, 0x0000_0050u32),
         ] {
-            let shex_off = u32::from_le_bytes(blob[40..44].try_into().unwrap()) as usize;
-            assert_eq!(&blob[shex_off..shex_off + 4], b"SHEX");
+            let chunk_count = u32::from_le_bytes(blob[28..32].try_into().unwrap()) as usize;
+            let shex_off = (0..chunk_count)
+                .map(|i| u32::from_le_bytes(blob[32 + i * 4..36 + i * 4].try_into().unwrap()) as usize)
+                .find(|&off| &blob[off..off + 4] == b"SHEX")
+                .expect("SHEX chunk must exist");
             let shex_size =
                 u32::from_le_bytes(blob[shex_off + 4..shex_off + 8].try_into().unwrap()) as usize;
             let payload = &blob[shex_off + 8..shex_off + 8 + shex_size];
@@ -3785,6 +3826,12 @@ mod tests {
                     detail: "ok".into(),
                 },
                 TestResult {
+                    name: TEST_HELLO_TEXTURE,
+                    passed: true,
+                    hresult: 0,
+                    detail: "ok".into(),
+                },
+                TestResult {
                     name: TEST_MULTI_LIST_EXECUTE,
                     passed: true,
                     hresult: 0,
@@ -3832,8 +3879,24 @@ mod tests {
             ],
             ..report
         };
-        assert_eq!(partial.testing_credit(), 40);
+        assert_eq!(partial.testing_credit(), 35);
         assert!(!partial.all_passed());
+    }
+
+    #[test]
+    fn hello_texture_upload_and_readback_verification() {
+        let row_pitch = 256usize;
+        let mut buf = vec![0u8; (TEXTURE_HEIGHT as usize) * row_pitch];
+        fill_hello_texture_upload(&mut buf, TEXTURE_WIDTH, TEXTURE_HEIGHT, row_pitch);
+        let texels = verify_hello_texture_readback(&buf, TEXTURE_WIDTH, TEXTURE_HEIGHT, row_pitch)
+            .expect("exact 4-quadrant texture must verify");
+        assert_eq!(texels, (TEXTURE_WIDTH * TEXTURE_HEIGHT) as usize);
+
+        // Corrupt a single texel in bottom-right quadrant -> must fail.
+        buf[12 * row_pitch + 12 * 4] ^= 0x01;
+        let err = verify_hello_texture_readback(&buf, TEXTURE_WIDTH, TEXTURE_HEIGHT, row_pitch)
+            .unwrap_err();
+        assert!(err.contains("(12,12)"));
     }
 
     #[test]

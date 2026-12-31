@@ -10,6 +10,7 @@ license = "GPL-2.0-or-later"
 
 [dependencies]
 anyhow = "1.0"
+base64 = "0.22"
 libc = "0.2"
 rustix = { version = "1", features = ["net"] }
 lightning-contracts = { path = "../contracts" }

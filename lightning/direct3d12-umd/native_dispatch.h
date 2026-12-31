@@ -14,8 +14,7 @@
  * layouts need separate guarantees and are not implied by this path. */
 static inline BOOL ql_dx12_r0_allocation_hints(D3D12DDI_RESOURCE_OPTIMIZATION_FLAGS flags)
 {
-    return ((UINT)flags & ~(UINT)(D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_SHADER_RESOURCE |
-        D3D12DDI_RESOURCE_OPTIMIZATION_FLAG_UNORDERED_ACCESS)) == 0;
+    return ((UINT)flags & ~0x3fu) == 0;
 }
 
 typedef HRESULT (APIENTRY *QLDX12_OPEN_NATIVE_ADAPTER_R0)(UINT version, D3D12DDIARG_OPENADAPTER *args);

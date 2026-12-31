@@ -114,6 +114,22 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     }
     let optional = [
         (
+            graphics.join("vulkan/QemuLightningD3D10-x86.dll"),
+            "QemuLightningD3D10-x86.dll",
+        ),
+        (
+            graphics.join("vulkan/QemuLightningVulkan-x86.dll"),
+            "QemuLightningVulkan-x86.dll",
+        ),
+        (
+            graphics.join("vulkan/QemuLightningVulkan-x86.json"),
+            "QemuLightningVulkan-x86.json",
+        ),
+        (
+            graphics.join("vulkan-loader/vulkan-1-x86.dll"),
+            "vulkan-1-x86.dll",
+        ),
+        (
             graphics.join("direct3d-bridge/d3d11.dll"),
             "direct3d/d3d11.dll",
         ),
@@ -136,11 +152,24 @@ pub fn build(layout: &Layout) -> io::Result<()> {
             println!("Optional {} not built; the installer skips it.", name);
         }
     }
+    let inf_text = fs::read_to_string(package.join("QemuLightningGraphics.inf"))?;
+    let driver_version = inf_text
+        .lines()
+        .find_map(|line| {
+            let rest = line.trim().strip_prefix("DriverVer")?.trim_start().strip_prefix('=')?;
+            let (_, ver) = rest.split_once(',')?;
+            Some(ver.split(';').next().unwrap_or("").trim().to_owned())
+        })
+        .ok_or_else(|| io::Error::other("QemuLightningGraphics.inf missing DriverVer"))?;
     let setup = layout.scratch.join(SETUP_NAME);
     let refs: Vec<(&Path, &str)> = bundle.iter().map(|(p, n)| (p.as_path(), *n)).collect();
     pack_sfx(&installer_stub, &refs, &setup)?;
     let destination = layout.binaries.join("share/qemu-lightning");
     publish(&setup, &destination, SETUP_NAME)?;
+    publish(&setup, &destination, "QemuGraphicsSetup.exe")?;
+    let version_file = layout.scratch.join("graphics.version");
+    fs::write(&version_file, format!("{driver_version}\n"))?;
+    publish(&version_file, &destination, "graphics.version")?;
     println!(
         "Pure-Rust 64-bit Windows installer published to {}. Run it inside the guest.",
         destination.join(SETUP_NAME).display()

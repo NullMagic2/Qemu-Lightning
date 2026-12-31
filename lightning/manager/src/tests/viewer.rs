@@ -155,16 +155,19 @@ fn input_reaches_the_guest() {
     let (horizontal, steps) = (false, -2);
     viewer.input(&Input::Wheel { horizontal, steps }).unwrap();
     viewer.resize(1280, 720).unwrap();
-    let kinds: Vec<u16> = (0..6).map(|_| server.receive().0).collect();
+    let messages: Vec<(u16, Vec<u8>)> = (0..5).map(|_| server.receive()).collect();
+    let kinds: Vec<u16> = messages.iter().map(|(k, _)| *k).collect();
     let expected = [
         wire::MSG_KEY_EVENT,
         wire::MSG_POINTER_ABS,
         wire::MSG_POINTER_BTN,
         wire::MSG_POINTER_WHEEL,
-        wire::MSG_POINTER_WHEEL,
         wire::MSG_RESIZE_HINT,
     ];
     assert_eq!(kinds, expected);
+    let wheel: wire::PointerWheelPayload = wire::pod_from_bytes(&messages[3].1).unwrap();
+    assert_eq!(wheel.axis, 0);
+    assert_eq!(wheel.delta, -2);
 }
 
 #[test]
@@ -187,13 +190,39 @@ fn cursor_motion_without_visibility_change_emits_no_cursor_update() {
         visible: 0,
         _pad: 0,
     };
-    server.send(wire::MSG_CURSOR_POS, &hidden, &[]);
     let visible = wire::CursorPosPayload {
         x: 15,
         y: 25,
         visible: 1,
         _pad: 0,
     };
+    // Before any guest CursorImage arrives (e.g. reconnecting to an active GL VM),
+    // CursorPos(visible=1) must never emit Change::Cursor(None) and blank the host pointer.
+    server.send(wire::MSG_CURSOR_POS, &hidden, &[]);
+    server.send(wire::MSG_CURSOR_POS, &visible, &[]);
+    show(&server, 2);
+    let initial = read(&mut viewer);
+    assert!(!initial.iter().any(|c| matches!(c, Change::Cursor(_))));
+
+    // Once a visible guest cursor shape is defined, hide -> show -> move emits only on visibility change.
+    let cur_mem = memory(2 * 2 * 4, 0xff);
+    let cur_meta = wire::CursorImagePayload {
+        width: 2,
+        height: 2,
+        hot_x: 0,
+        hot_y: 0,
+        stride: 8,
+        format: 0,
+        is_dmabuf: 0,
+        visible: 1,
+        modifier: 0,
+    };
+    server.send(wire::MSG_CURSOR_IMAGE, &cur_meta, &[cur_mem.as_raw_fd()]);
+    assert!(matches!(&read(&mut viewer)[..], [Change::Cursor(Some(_))]));
+
+    server.send(wire::MSG_CURSOR_POS, &hidden, &[]);
+    assert!(matches!(&read(&mut viewer)[..], [Change::Cursor(None)]));
+
     server.send(wire::MSG_CURSOR_POS, &visible, &[]);
     let moved = wire::CursorPosPayload {
         x: 80,
@@ -205,17 +234,18 @@ fn cursor_motion_without_visibility_change_emits_no_cursor_update() {
     // Emit a frame update as a fence so we know all preceding cursor events were drained.
     show(&server, 3);
     let changes = read(&mut viewer);
-    let cursor_events = changes
+    let cursor_events: Vec<_> = changes
         .iter()
         .filter(|change| matches!(change, Change::Cursor(_)))
-        .count();
-    assert_eq!(cursor_events, 1);
+        .collect();
+    assert_eq!(cursor_events.len(), 1);
+    assert!(matches!(cursor_events[0], Change::Cursor(Some(_))));
 }
 
 #[test]
 fn sealed_shm_exports_zero_copy_dmabuf_when_udmabuf_is_available() {
     let (mut viewer, server) = pair();
-    viewer.set_direct(true).unwrap();
+    viewer.set_direct(true, false).unwrap();
 
     let stride = (WIDTH * 4).div_ceil(256) * 256;
     let size = (stride * HEIGHT) as usize;
@@ -234,7 +264,7 @@ fn sealed_shm_exports_zero_copy_dmabuf_when_udmabuf_is_available() {
         assert!(matches!(read(&mut viewer)[..], [Change::Resized]));
         assert_eq!(viewer.direct().is_some(), has_udmabuf);
         // Refusing direct cleanly drops back to CPU strips.
-        viewer.set_direct(false).unwrap();
+        viewer.set_direct(false, false).unwrap();
         assert!(viewer.direct().is_none());
         assert!(viewer.source().is_some());
     }
@@ -308,6 +338,7 @@ fn bench_ordinary_memory_gpu_and_cpu_paths() {
         use std::{cell::Cell, rc::Rc};
 
         let window = Window::with_environment(&runtime.window_environment()).unwrap();
+        window.widget().set_app_paintable(true).unwrap();
         window.set_default_size(1280, 720);
         let surface = DmabufSurface::new();
         window

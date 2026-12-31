@@ -2077,11 +2077,12 @@ impl ShaderHeapLease {
             && self.device_cookie == other.device_cookie
     }
 }
-pub fn retain_shader_heap(
+fn retain_heap_mode(
     device: usize,
     cookie: u64,
     storage: usize,
     heap_cookie: u64,
+    require_shader_visible: bool,
 ) -> Result<(u32, ShaderHeapLease), i32> {
     let status = query_status(device, cookie);
     if status < 0 {
@@ -2093,9 +2094,10 @@ pub fn retain_shader_heap(
             .heap(device, cookie, storage, heap_cookie)
             .ok_or(INVALID)?;
         let heap = &mut registry.heaps[h];
-        if !matches!(heap.heap_type, HEAP_TYPE_RESOURCE | HEAP_TYPE_SAMPLER)
-            || heap.flags & HEAP_SHADER_VISIBLE == 0
-            || heap.gpu_start == 0
+        if require_shader_visible
+            && (!matches!(heap.heap_type, HEAP_TYPE_RESOURCE | HEAP_TYPE_SAMPLER)
+                || heap.flags & HEAP_SHADER_VISIBLE == 0
+                || heap.gpu_start == 0)
         {
             return Err(INVALID);
         }
@@ -2110,6 +2112,22 @@ pub fn retain_shader_heap(
             device_cookie: cookie,
         }))
     })
+}
+pub fn retain_shader_heap(
+    device: usize,
+    cookie: u64,
+    storage: usize,
+    heap_cookie: u64,
+) -> Result<(u32, ShaderHeapLease), i32> {
+    retain_heap_mode(device, cookie, storage, heap_cookie, true)
+}
+pub fn retain_residency_heap(
+    device: usize,
+    cookie: u64,
+    storage: usize,
+    heap_cookie: u64,
+) -> Result<(u32, ShaderHeapLease), i32> {
+    retain_heap_mode(device, cookie, storage, heap_cookie, false)
 }
 pub fn release_shader_heap(lease: ShaderHeapLease) {
     with_registry(|registry| {

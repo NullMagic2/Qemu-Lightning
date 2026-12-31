@@ -170,10 +170,53 @@ fn install_style(
     Ok(screen)
 }
 
+/// Whether `window` currently holds desktop focus, preserving focus during its own popup/menu grabs.
+pub(crate) fn window_has_focus(window: &Window) -> bool {
+    if window
+        .widget()
+        .get_state_flags()
+        .contains(hextk::widget::WidgetStateFlags::BACKDROP)
+    {
+        return false;
+    }
+    window.is_active() || window.has_toplevel_focus()
+}
+
 fn connect_window(app: &App) -> UiResult {
+    const WINDOW_STATE_FOCUSED: u32 = 1 << 7;
     let widget = app.window().widget();
+    {
+        let sync = {
+            let target = app.clone();
+            move || {
+                if target.window().widget().is_destroyed() {
+                    return;
+                }
+                let focused = window_has_focus(target.window());
+                if focused {
+                    target.seamless().clear_host_focus();
+                }
+                target.display().set_window_focused(focused);
+            }
+        };
+        let sync_active = sync.clone();
+        widget.connect_notify(Some("is-active"), move |_| sync_active());
+        widget.connect_notify(Some("has-toplevel-focus"), move |_| sync());
+    }
     let target = app.clone();
-    widget.connect_specific_event(WidgetEventKind::Delete, move |_| {
+    widget.connect_specific_event(WidgetEventKind::ButtonPress, move |_| {
+        target.seamless().clear_host_focus();
+        target.display().set_window_focused(true);
+        false
+    })?;
+    let target = app.clone();
+    widget.connect_specific_event(WidgetEventKind::Delete, move |event| {
+        if let Some(source) = event.event.get_window() {
+            let owner = target.window().widget().get_window();
+            if owner.is_none_or(|w| u64::from(w.native_window().id()) != source.native_id()) {
+                return true;
+            }
+        }
         target.request_close();
         true
     })?;
@@ -186,6 +229,21 @@ fn connect_window(app: &App) -> UiResult {
         {
             if *changed_mask & GDK_WINDOW_STATE_FULLSCREEN != 0 {
                 target.sync_fullscreen(*new_window_state & GDK_WINDOW_STATE_FULLSCREEN != 0);
+            }
+            if *changed_mask & WINDOW_STATE_FOCUSED != 0 {
+                if *new_window_state & WINDOW_STATE_FOCUSED != 0 {
+                    target.seamless().clear_host_focus();
+                    target.display().set_window_focused(true);
+                } else {
+                    let check = target.clone();
+                    target.context().post(move || {
+                        if !check.window().widget().is_destroyed()
+                            && !window_has_focus(check.window())
+                        {
+                            check.display().set_window_focused(false);
+                        }
+                    });
+                }
             }
         }
         false
@@ -259,11 +317,11 @@ pub(crate) fn work_area(desktop: &GdkNativeDisplay) -> (f64, f64) {
 
 fn proportional_window_size(screen_width: f64, screen_height: f64) -> (i32, i32) {
     // Fixed window chrome around the display canvas (sidebar + main padding/borders on X;
-    // titlebar + tab strip + main gap/padding/borders on Y). Sizing the *display canvas*
-    // to match the monitor's aspect ratio eliminates top/bottom or left/right black bars
-    // while keeping the outer window below GNOME/Mutter's ~80% auto-maximize threshold.
-    const CHROME_WIDTH: f64 = 318.0;
-    const CHROME_HEIGHT: f64 = 164.0;
+    // titlebar + tab strip + display footer + main gap/padding/borders on Y). Sizing the
+    // *display canvas* to match the monitor's aspect ratio eliminates top/bottom or
+    // left/right black bars while keeping the outer window below Mutter's ~80% threshold.
+    const CHROME_WIDTH: f64 = 316.0;
+    const CHROME_HEIGHT: f64 = 206.0;
     const TARGET_FRACTION: f64 = 0.725;
     const MAX_FRACTION: f64 = 0.76;
 
@@ -315,16 +373,16 @@ mod size_tests {
 
     #[test]
     fn proportional_window_matches_screen_aspect_ratio() {
-        // Inner display canvas (window - chrome 318x164) matches exact screen aspect ratio.
+        // Inner display canvas (window - chrome 316x206) matches exact screen aspect ratio.
         let (w, h) = proportional_window_size(1920.0, 1080.0);
-        assert_eq!((w - 318, h - 164), (1072, 603)); // exact 16:9
-        assert_eq!((w, h), (1390, 767));
+        assert_eq!((w - 316, h - 206), (1024, 576)); // exact 16:9
+        assert_eq!((w, h), (1340, 782));
 
         let (w, h) = proportional_window_size(2560.0, 1440.0);
-        assert_eq!((w - 318, h - 164), (1536, 864)); // exact 16:9
+        assert_eq!((w - 316, h - 206), (1488, 837)); // exact 16:9
 
         let (w, h) = proportional_window_size(1680.0, 1050.0);
-        assert_eq!((w - 318, h - 164), (896, 560)); // exact 16:10
+        assert_eq!((w - 316, h - 206), (888, 555)); // exact 16:10
 
         assert_eq!(proportional_window_size(0.0, 0.0), WINDOW_SIZE);
     }
