@@ -1245,6 +1245,17 @@ fn managed_command(program: &Path) -> Command {
     let parent = unsafe { libc::getpid() };
     unsafe {
         command.pre_exec(move || {
+            let mut rlim = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) == 0 {
+                let target = rlim.rlim_max.min(524_288).max(rlim.rlim_cur);
+                if target > rlim.rlim_cur {
+                    rlim.rlim_cur = target;
+                    let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &rlim);
+                }
+            }
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
                 return Err(std::io::Error::last_os_error());
             }

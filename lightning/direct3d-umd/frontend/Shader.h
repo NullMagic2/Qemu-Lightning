@@ -231,5 +231,6 @@ void APIENTRY GenMips(D3D10DDI_HDEVICE hDevice,
 
 HRESULT ShaderBindTirImages(Device *device, bool *images);
 void ShaderReleaseTirImages(Device *device);
+HRESULT ShaderBindA8PixelVariant(Device *device);
 
 #endif   /* SHADER_H */

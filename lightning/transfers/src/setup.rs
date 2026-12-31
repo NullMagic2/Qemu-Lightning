@@ -1,8 +1,10 @@
 //! Module: lightning.transfers.setup
-//! Purpose: Install, update and uninstall user-mode guest tools without elevation.
+//! Purpose: Unified Windows Guest Tools and Qemu-Lightning Graphics Driver installer.
 //! Created: 2026-10-08
-//! Architecture: Versioned files live under LocalAppData; current-user registration
-//! starts the helper after sign-in. This package contains no Windows GPU driver.
+//! Architecture: Installs versioned user-mode Guest Tools under LocalAppData and activates
+//! the build-time signed WDDM graphics driver from `driver/` on the setup media via self-elevation
+//! (`QemuGuestSetup.exe --activate-driver` with `SW_SHOWNORMAL`, zero decoupled setup binaries,
+//! zero `%TEMP%` extraction, and zero PowerShell subprocesses).
 use super::win32::{process, registry::RegistryKey, shell};
 #[cfg(not(test))]
 use super::win32::{window, Hwnd};
@@ -16,10 +18,24 @@ use std::{
 
 const VERSION: &str = super::wire::GUEST_TOOLS_VERSION;
 use super::packages::{self, owned_directory, FILES, MARKER};
-#[cfg(not(test))]
-const GRAPHICS_SETUP: &str = "QemuGraphicsSetup.exe";
-#[cfg(not(test))]
-const GRAPHICS_VERSION_FILE: &str = "graphics.version";
+
+const DRIVER_DIR_NAME: &str = "driver";
+const DRIVER_INF_NAME: &str = "QemuLightningGraphics.inf";
+const DRIVER_CAT_NAME: &str = "QemuLightningGraphics.cat";
+const DRIVER_CER_NAME: &str = "QemuLightningGraphics.cer";
+const REQUIRED_DRIVER_FILES: &[&str] = &[
+    DRIVER_INF_NAME,
+    DRIVER_CAT_NAME,
+    DRIVER_CER_NAME,
+    "QemuLightningGraphics.sys",
+    "QemuLightningVulkan.dll",
+    "QemuLightningVulkan.json",
+    "QemuLightningD3D10.dll",
+    "QemuLightningD3D12Bootstrap.dll",
+    "QemuLightningShader.dll",
+    "vulkan-1.dll",
+];
+
 #[cfg(not(test))]
 const DISPLAY_CLASS_KEY: &str =
     "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
@@ -42,6 +58,15 @@ const UNINSTALL_VALUES: [&str; 4] = [
     "InstallLocation",
     "UninstallString",
 ];
+
+pub const EXIT_OK: i32 = 0;
+pub const EXIT_NO_CHANGE: i32 = 259;
+pub const EXIT_REBOOT_DRIVER: i32 = 3010;
+pub const EXIT_REBOOT_TESTSIGN: i32 = 3011;
+pub const EXIT_SECUREBOOT_BLOCKED: i32 = 3012;
+pub const EXIT_MISSING_DRIVER_FILES: i32 = 2;
+pub const EXIT_CERT_TRUST_FAILED: i32 = 3;
+pub const EXIT_PNPUTIL_BASE: i32 = 10_000;
 
 fn root() -> io::Result<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
@@ -67,6 +92,42 @@ fn config_valid(config: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Parse `DriverVer = MM/DD/YYYY, X.Y.Z.W` from `QemuLightningGraphics.inf`.
+pub fn parse_inf_driver_version(inf_text: &str) -> Option<String> {
+    for line in inf_text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("DriverVer") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let (_, ver_part) = rest.split_once(',')?;
+        let ver = ver_part.split(';').next().unwrap_or("").trim();
+        if !ver.is_empty() {
+            return Some(ver.to_owned());
+        }
+    }
+    None
+}
+
+/// Parse `bcdedit /enum {current}` across English, Portuguese, Spanish, French, German, and Italian locales.
+pub fn parse_bcdedit_testsigning(output: &str) -> bool {
+    for line in output.lines() {
+        let lower = line.to_ascii_lowercase();
+        let mut parts = lower.split_whitespace();
+        if parts.next() == Some("testsigning") {
+            if let Some(val) = parts.next() {
+                if matches!(val, "yes" | "sim" | "si" | "sí" | "sì" | "oui" | "ja" | "true" | "1")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Stop the background helper through its Win32 event target.
@@ -211,8 +272,8 @@ fn install_from(source: &Path) -> io::Result<Option<String>> {
             .as_ref()
             .ok_or_else(|| {
                 io::Error::other(
-            "First installation requires transfer.conf from the attached Guest Tools drive."
-        )
+                    "First installation requires transfer.conf from the attached Guest Tools drive.",
+                )
             })?
             .join("transfer.conf");
     }
@@ -315,12 +376,15 @@ fn install_from(source: &Path) -> io::Result<Option<String>> {
     }
     let mut message = match (previous, installed_version) {
         (None, _) => format!("Guest Tools {VERSION} installed successfully."),
-        (Some(_), Some(old)) if compare_versions(&old, VERSION) == Some(std::cmp::Ordering::Less) =>
-            format!("Guest Tools updated successfully from {old} to {VERSION}."),
+        (Some(_), Some(old))
+            if compare_versions(&old, VERSION) == Some(std::cmp::Ordering::Less) =>
+        {
+            format!("Guest Tools updated successfully from {old} to {VERSION}.")
+        }
         _ => format!("Guest Tools updated successfully to version {VERSION}."),
     };
     #[cfg(not(test))]
-    if let Some(note) = launch_graphics_setup(source)? {
+    if let Some(note) = ensure_graphics_driver(source)? {
         message.push_str("\n\n");
         message.push_str(&note);
     }
@@ -370,32 +434,121 @@ fn installed_graphics_version() -> Option<String> {
 }
 
 #[cfg(not(test))]
-fn read_graphics_error_log() -> Option<String> {
-    let path = std::env::var_os("ProgramFiles")
+fn system_tool(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
-        .join("Qemu Lightning")
-        .join("setup-error.txt");
-    let raw = fs::read(path).ok()?;
-    let body = raw.strip_prefix(&[0xFF, 0xFE]).unwrap_or(&raw);
-    let units: Vec<u16> = body
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .collect();
-    let msg = String::from_utf16_lossy(&units).trim().to_owned();
-    (!msg.is_empty()).then_some(msg)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let candidate = root.join("System32").join(name);
+    if candidate.is_file() {
+        candidate
+    } else {
+        PathBuf::from(name)
+    }
 }
 
 #[cfg(not(test))]
-fn launch_graphics_setup(source: &Path) -> io::Result<Option<String>> {
-    let installer = source.join(GRAPHICS_SETUP);
-    if !installer.is_file() {
+fn is_test_signing_enabled() -> bool {
+    if process::is_test_signing_enabled_nt() {
+        return true;
+    }
+    Command::new(system_tool("bcdedit.exe"))
+        .args(["/enum", "{current}"])
+        .output()
+        .ok()
+        .is_some_and(|out| parse_bcdedit_testsigning(&String::from_utf8_lossy(&out.stdout)))
+}
+
+#[cfg(not(test))]
+fn restore_firmware_fallback_and_cleanup_legacy_run() -> bool {
+    let mut reboot = false;
+    if let Some(key) =
+        RegistryKey::open_write_hklm(r"SYSTEM\CurrentControlSet\Enum\ROOT\BASICDISPLAY\0000")
+    {
+        if let Some(flags) = key.read_dword("ConfigFlags") {
+            if (flags & 1) != 0 && key.set_dword("ConfigFlags", flags & !1).is_ok() {
+                reboot = true;
+            }
+        }
+    }
+    if let Some(run_hklm) = RegistryKey::open_write_hklm(RUN_KEY) {
+        let _ = run_hklm.restore("QemuLightningSingleDisplay", &None);
+    }
+    reboot
+}
+
+/// Elevated in-place PnP graphics driver activation directly from `<media>\driver`.
+#[cfg(not(test))]
+fn activate_driver_from(driver_dir: &Path) -> i32 {
+    for &file in REQUIRED_DRIVER_FILES {
+        if !driver_dir.join(file).is_file() {
+            return EXIT_MISSING_DRIVER_FILES;
+        }
+    }
+    let mut reboot_required = restore_firmware_fallback_and_cleanup_legacy_run();
+    if !is_test_signing_enabled() {
+        let ok = Command::new(system_tool("bcdedit.exe"))
+            .args(["/set", "testsigning", "on"])
+            .status()
+            .is_ok_and(|s| s.success());
+        return if ok {
+            EXIT_REBOOT_TESTSIGN
+        } else {
+            EXIT_SECUREBOOT_BLOCKED
+        };
+    }
+    let Ok(cert_der) = fs::read(driver_dir.join(DRIVER_CER_NAME)) else {
+        return EXIT_MISSING_DRIVER_FILES;
+    };
+    if process::trust_local_machine_certificate(&cert_der).is_err() {
+        return EXIT_CERT_TRUST_FAILED;
+    }
+    let inf_path = driver_dir.join(DRIVER_INF_NAME);
+    let Ok(status) = Command::new(system_tool("pnputil.exe"))
+        .arg("/add-driver")
+        .arg(&inf_path)
+        .arg("/install")
+        .status()
+    else {
+        return EXIT_PNPUTIL_BASE + 1;
+    };
+    let code = status.code().unwrap_or(1);
+    if code != EXIT_OK && code != EXIT_REBOOT_DRIVER && code != EXIT_NO_CHANGE {
+        return EXIT_PNPUTIL_BASE + code.clamp(1, 9_999);
+    }
+    reboot_required |= code == EXIT_REBOOT_DRIVER;
+    let _ = window::retire_firmware_basic_display();
+    if reboot_required {
+        EXIT_REBOOT_DRIVER
+    } else {
+        EXIT_OK
+    }
+}
+
+#[cfg(not(test))]
+pub fn activate_driver_cli() -> i32 {
+    let Ok(exe) = std::env::current_exe() else {
+        return EXIT_MISSING_DRIVER_FILES;
+    };
+    let Some(source) = exe.parent() else {
+        return EXIT_MISSING_DRIVER_FILES;
+    };
+    activate_driver_from(&source.join(DRIVER_DIR_NAME))
+}
+
+#[cfg(test)]
+pub fn activate_driver_cli() -> i32 {
+    EXIT_MISSING_DRIVER_FILES
+}
+
+#[cfg(not(test))]
+fn ensure_graphics_driver(source: &Path) -> io::Result<Option<String>> {
+    let driver_dir = source.join(DRIVER_DIR_NAME);
+    let inf_path = driver_dir.join(DRIVER_INF_NAME);
+    if !inf_path.is_file() {
         return Ok(None);
     }
-    let expected = fs::read_to_string(source.join(GRAPHICS_VERSION_FILE))
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
+    let inf_text = fs::read_to_string(&inf_path)?;
+    let expected = parse_inf_driver_version(&inf_text);
     let installed = installed_graphics_version();
     if let (Some(want), Some(have)) = (&expected, &installed) {
         if version_at_least(have, want) {
@@ -405,28 +558,49 @@ fn launch_graphics_setup(source: &Path) -> io::Result<Option<String>> {
         }
     }
     let want_label = expected.as_deref().unwrap_or("latest");
-    let Some(code) = shell::shell_execute_wait(
-        Hwnd::NULL,
-        "runas",
-        &installer.to_string_lossy(),
-        Some("--enable-test-signing"),
-        Some(&source.to_string_lossy()),
-        window::SW_HIDE,
-    ) else {
-        return Ok(Some(
-            "Graphics driver elevation was canceled. Run QemuGuestSetup.exe again and approve Administrator access to update the display driver.".into(),
-        ));
+    let code = if process::is_elevated() {
+        activate_driver_from(&driver_dir)
+    } else {
+        let self_exe = std::env::current_exe()?;
+        let Some(raw) = shell::shell_execute_wait(
+            Hwnd::NULL,
+            "runas",
+            &self_exe.to_string_lossy(),
+            Some("--activate-driver"),
+            Some(&source.to_string_lossy()),
+            window::SW_SHOWNORMAL,
+        ) else {
+            return Ok(Some(
+                "Graphics driver elevation was canceled. Run QemuGuestSetup.exe again and approve Administrator access to update the display driver.".into(),
+            ));
+        };
+        raw as i32
     };
     match code {
-        0 | 259 => Ok(Some(format!(
+        EXIT_OK | EXIT_NO_CHANGE => Ok(Some(format!(
             "Qemu-Lightning Graphics Driver {want_label} installed and active."
         ))),
-        3010 => Ok(Some(format!(
+        EXIT_REBOOT_DRIVER => Ok(Some(format!(
             "Qemu-Lightning Graphics Driver {want_label} staged. Restart Windows to finish activating the display update."
         ))),
+        EXIT_REBOOT_TESTSIGN => Ok(Some(format!(
+            "Windows test-signing has been enabled. Restart Windows, then run QemuGuestSetup.exe again to activate Qemu-Lightning Graphics Driver {want_label}."
+        ))),
+        EXIT_SECUREBOOT_BLOCKED => Err(io::Error::other(format!(
+            "Guest Tools {VERSION} installed, but Windows test-signing is off and Secure Boot blocked bcdedit. Disable Secure Boot in VM settings, restart Windows, and run QemuGuestSetup.exe again."
+        ))),
+        EXIT_MISSING_DRIVER_FILES => Err(io::Error::other(format!(
+            "Guest Tools {VERSION} installed, but the driver folder on the setup media is incomplete."
+        ))),
+        EXIT_CERT_TRUST_FAILED => Err(io::Error::other(format!(
+            "Guest Tools {VERSION} installed, but Windows could not import QemuLightningGraphics.cer into LocalMachine."
+        ))),
         other => {
-            let detail = read_graphics_error_log()
-                .unwrap_or_else(|| format!("installer exited with code {other}"));
+            let detail = if other >= EXIT_PNPUTIL_BASE {
+                format!("pnputil exited with code {}", other - EXIT_PNPUTIL_BASE)
+            } else {
+                format!("exit code {other}")
+            };
             Err(io::Error::other(format!(
                 "Guest Tools {VERSION} installed and running, but the graphics driver update failed ({detail})."
             )))
@@ -515,6 +689,19 @@ pub fn dispatch(argument: Option<&str>) -> io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_inf_driver_version_and_localized_bcdedit_output() {
+        assert_eq!(
+            parse_inf_driver_version("[Version]\r\nDriverVer=12/31/2026,0.4.0.7 ; comment\r\n"),
+            Some("0.4.0.7".to_owned())
+        );
+        assert_eq!(parse_inf_driver_version("[Version]\r\nClass=Display"), None);
+        assert!(parse_bcdedit_testsigning("testsigning             Yes\n"));
+        assert!(parse_bcdedit_testsigning("testsigning             Sim\n"));
+        assert!(parse_bcdedit_testsigning("testsigning             Sí\n"));
+        assert!(!parse_bcdedit_testsigning("testsigning             Não\n"));
+    }
 
     #[test]
     fn unsupported_setup_modes_are_rejected_before_installation() {

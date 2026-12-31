@@ -150,6 +150,12 @@ ResolveState(Device *pDevice)
          return status;
    }
 
+   if (!pDevice->tir_images.bound && (pDevice->a8_rtv_mask || pDevice->bound_a8_fs_handle)) {
+      HRESULT status = ShaderBindA8PixelVariant(pDevice);
+      if (FAILED(status))
+         return status;
+   }
+
    if (pDevice->bound_empty_gs) {
       if (!pDevice->bound_vs || !pDevice->bound_vs->nir)
          return E_INVALIDARG;

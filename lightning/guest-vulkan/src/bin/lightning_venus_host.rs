@@ -589,7 +589,38 @@ mod tests {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn raise_nofile_limit() {
+    #[repr(C)]
+    struct RLimit {
+        rlim_cur: u64,
+        rlim_max: u64,
+    }
+    const RLIMIT_NOFILE: i32 = 7;
+    unsafe extern "C" {
+        fn getrlimit(resource: i32, rlim: *mut RLimit) -> i32;
+        fn setrlimit(resource: i32, rlim: *const RLimit) -> i32;
+    }
+    unsafe {
+        let mut rlim = RLimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if getrlimit(RLIMIT_NOFILE, &mut rlim) == 0 {
+            let target = rlim.rlim_max.min(524_288).max(rlim.rlim_cur);
+            if target > rlim.rlim_cur {
+                rlim.rlim_cur = target;
+                let _ = setrlimit(RLIMIT_NOFILE, &rlim);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn raise_nofile_limit() {}
+
 fn main() {
+    raise_nofile_limit();
     // A private backend is selected only inside this isolated renderer worker.
     // Explicit operator Vulkan selection takes priority over a packaged backend.
     if std::env::var_os("VK_DRIVER_FILES").is_none() && std::env::var_os("VK_ICD_FILENAMES").is_none() {

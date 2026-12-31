@@ -136,6 +136,9 @@ struct Shader
     * domain shader; D3D declares them in the hull shader). */
    unsigned tess_key;
    void *tess_variants[SHADER_TESS_VARIANTS];
+   /* Cached pixel shader CSO routing alpha output to red for A8_UNORM RTVs. */
+   uint8_t a8_mask;
+   void *a8_handle;
 };
 
 struct Query;
@@ -317,6 +320,9 @@ struct Device
 
    /* Buffer RTVs use a 1D attachment; each draw publishes its bytes back. */
    struct RenderTargetView *buffer_render_targets[PIPE_MAX_COLOR_BUFS];
+   /* Active DXGI_FORMAT_A8_UNORM RTV bitmask and currently bound A8 PS CSO. */
+   uint8_t a8_rtv_mask;
+   void *bound_a8_fs_handle;
 };
 
 
@@ -420,8 +426,12 @@ struct Resource
    UINT MipLevels;
    UINT NumSubResources;
    bool buffer;
+   bool dynamic_buffer;
+   bool persistent_user_mapped;
    struct pipe_resource *resource;
    struct pipe_transfer **transfers;
+   struct pipe_transfer *persistent_transfer;
+   void *persistent_map;
    /* Small dynamic constant buffers use aligned storage after transfers[]. */
    uint8_t *constant_data;
    uint16_t constant_slots[MESA_SHADER_STAGES];
@@ -502,6 +512,7 @@ struct RenderTargetView
     * exactly this view; the image is never exposed as the resource's storage. */
    struct pipe_resource *buffer;
    unsigned buffer_offset;
+   bool is_a8_unorm;
 };
 
 
@@ -550,6 +561,8 @@ struct BlendState
 {
    struct pipe_blend_state state;
    void *handle;
+   uint8_t a8_mask;
+   void *a8_handle;
 };
 
 

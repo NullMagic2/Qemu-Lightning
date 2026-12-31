@@ -8,10 +8,221 @@ translates itself, and the threaded-submit wakeup a map after an async flush wai
 for (zink_submit_wakeup_acceptance.c). The UMD hands Zink NIR (ShaderNIR.c), so
 tgsi_to_nir is unchanged.
 
+diff --git a/src/gallium/auxiliary/draw/draw_pipe_clip.c b/src/gallium/auxiliary/draw/draw_pipe_clip.c
+index eb499a2..88704ca 100644
+--- a/src/gallium/auxiliary/draw/draw_pipe_clip.c
++++ b/src/gallium/auxiliary/draw/draw_pipe_clip.c
+@@ -180,28 +180,9 @@ interp(const struct clip_stage *clip,
+       interp_attr(dst->data[attr], t, in->data[attr], out->data[attr]);
+    }
+ 
+-   /**
+-    * Compute the t in screen-space instead of 3d space to use
+-    * for noperspective interpolation.
+-    *
+-    * The points can be aligned with the X axis, so in that case try
+-    * the Y.  When both points are at the same screen position, we can
+-    * pick whatever value (the interpolated point won't be in front
+-    * anyway), so just use the 3d t.
+-    */
+    if (clip->num_linear_attribs) {
+-      float t_nopersp = t;
+-      /* find either in.x != out.x or in.y != out.y */
+-      for (int k = 0; k < 2; k++) {
+-         if (in->clip_pos[k] != out->clip_pos[k]) {
+-            /* do divide by W, then compute linear interpolation factor */
+-            float in_coord = in->clip_pos[k] / in->clip_pos[3];
+-            float out_coord = out->clip_pos[k] / out->clip_pos[3];
+-            float dst_coord = dst->clip_pos[k] / dst->clip_pos[3];
+-            t_nopersp = (dst_coord - out_coord) / (in_coord - out_coord);
+-            break;
+-         }
+-      }
++      float t_nopersp = dst->clip_pos[3] != 0.0f
++         ? t * in->clip_pos[3] / dst->clip_pos[3] : t;
+       for (unsigned j = 0; j < clip->num_linear_attribs; j++) {
+          const unsigned attr = clip->linear_attribs[j];
+          interp_attr(dst->data[attr], t_nopersp, in->data[attr], out->data[attr]);
+diff --git a/src/gallium/auxiliary/util/u_blitter.c b/src/gallium/auxiliary/util/u_blitter.c
+index a6fbd42..1883dd9 100644
+--- a/src/gallium/auxiliary/util/u_blitter.c
++++ b/src/gallium/auxiliary/util/u_blitter.c
+@@ -1387,17 +1387,25 @@ static void blitter_draw(struct blitter_context_priv *ctx,
+    struct pipe_vertex_buffer vb = {0};
+    struct pipe_resource *releasebuf = NULL;
+ 
++   void *vs = get_vs(&ctx->base);
++
++   if (ctx->base.rotation && !vs) {
++      ctx->base.draw_failed = true;
++      return;
++   }
+    blitter_set_rectangle(ctx, x1, y1, x2, y2, depth);
+ 
+    u_upload_data(pipe->stream_uploader, 0, sizeof(ctx->vertices), 4, ctx->vertices,
+                  &vb.buffer_offset, &vb.buffer.resource, &releasebuf);
+-   if (!vb.buffer.resource)
++   if (!vb.buffer.resource) {
++      ctx->base.draw_failed = true;
+       return;
++   }
+    u_upload_unmap(pipe->stream_uploader);
+ 
+    pipe->bind_vertex_elements_state(pipe, vertex_elements_cso);
+    pipe->set_vertex_buffers(pipe, 1, &vb);
+-   pipe->bind_vs_state(pipe, get_vs(&ctx->base));
++   pipe->bind_vs_state(pipe, vs);
+    ctx->must_unset_vbuf = true;
+ 
+    if (ctx->base.use_index_buffer) {
+@@ -1413,6 +1421,7 @@ static void blitter_draw(struct blitter_context_priv *ctx,
+       util_draw_arrays_instanced(pipe, MESA_PRIM_TRIANGLE_FAN, 0, 4,
+                                  0, num_instances);
+    }
++   ctx->base.draw_completed = true;
+    pipe_resource_release(pipe, releasebuf);
+ }
+ 
+@@ -1449,6 +1458,17 @@ void util_blitter_draw_rectangle(struct blitter_context *blitter,
+       default:;
+    }
+ 
++   if (blitter->rotation &&
++       (type == UTIL_BLITTER_ATTRIB_TEXCOORD_XY || type == UTIL_BLITTER_ATTRIB_TEXCOORD_XYZW)) {
++      /* Vertex order is TL, TR, BR, BL. In top-left display coordinates a
++       * counter-clockwise quarter turn maps destination TL to source TR. */
++      float coords[4][2];
++
++      for (unsigned i = 0; i < 4; i++)
++         memcpy(coords[i], ctx->vertices[i][1], sizeof(coords[i]));
++      for (unsigned i = 0; i < 4; i++)
++         memcpy(ctx->vertices[i][1], coords[(i + blitter->rotation) % 4], sizeof(coords[i]));
++   }
+    blitter_draw(ctx, vertex_elements_cso, get_vs, x1, y1, x2, y2, depth,
+                 num_instances);
+ }
+@@ -1764,6 +1784,16 @@ void util_blitter_copy_texture(struct blitter_context *blitter,
+    util_blitter_default_src_texture(blitter, &src_templ, src, src_level);
+    src_view = pipe->create_sampler_view(pipe, src, &src_templ);
+ 
++   if (!src_view) {
++      blitter->draw_failed = true;
++      util_blitter_restore_vertex_states(blitter);
++      util_blitter_restore_fragment_states(blitter);
++      util_blitter_restore_textures_internal(blitter, 0);
++      util_blitter_restore_fb_state(blitter);
++      util_blitter_restore_render_cond(blitter);
++      return;
++   }
++
+    /* Copy. */
+    util_blitter_blit_generic(blitter, &dst_templ, &dstbox,
+                              src_view, srcbox, src->width0, src->height0,
+@@ -1971,8 +2001,9 @@ bool util_blitter_blit_with_txf(struct blitter_context *blitter,
+          util_format_description(src->format);
+    bool src_has_stencil = util_format_has_stencil(src_desc);
+ 
+-   bool is_scaled = dstbox->width != abs(srcbox->width) ||
+-                    dstbox->height != abs(srcbox->height) ||
++   bool swap_axes = blitter->rotation & 1;
++   bool is_scaled = dstbox->width != abs(swap_axes ? srcbox->height : srcbox->width) ||
++                    dstbox->height != abs(swap_axes ? srcbox->width : srcbox->height) ||
+                     dstbox->depth != abs(srcbox->depth);
+ 
+    if (src_has_stencil || !is_scaled)
+@@ -2059,14 +2090,16 @@ void util_blitter_blit_generic(struct blitter_context *blitter,
+       goto out;
+    }
+ 
+-   bool is_scaled = dstbox->width != abs(srcbox->width) ||
+-                    dstbox->height != abs(srcbox->height) ||
++   bool swap_axes = blitter->rotation & 1;
++   bool is_scaled = dstbox->width != abs(swap_axes ? srcbox->height : srcbox->width) ||
++                    dstbox->height != abs(swap_axes ? srcbox->width : srcbox->height) ||
+                     dstbox->depth != abs(srcbox->depth);
+ 
+    if (src_has_stencil || !is_scaled)
+       filter = PIPE_TEX_FILTER_NEAREST;
+ 
+-   bool use_txf = util_blitter_blit_with_txf(blitter, dstbox, src, srcbox,
++   bool use_txf = !blitter->rotation &&
++                  util_blitter_blit_with_txf(blitter, dstbox, src, srcbox,
+                                              src_width0, src_height0, filter);
+ 
+    /* Check whether the states are properly saved. */
+@@ -2079,6 +2112,14 @@ void util_blitter_blit_generic(struct blitter_context *blitter,
+ 
+    void *fs = fs_override;
+ 
++   if (blitter->rotation &&
++       (!ctx->blend[mask & PIPE_MASK_RGBA][alpha_blend] || !ctx->dsa_keep_depth_stencil ||
++        !ctx->velem_state || !ctx->rs_state[scissor != NULL][dst_samples > 1] ||
++        !(filter == PIPE_TEX_FILTER_LINEAR ? ctx->sampler_state_linear : ctx->sampler_state))) {
++      blitter->draw_failed = true;
++      goto restore;
++   }
++
+    /* Blend, DSA, fragment shader. */
+    if (dst_has_depth && dst_has_stencil) {
+       pipe->bind_blend_state(pipe, ctx->blend[0][0]);
+@@ -2143,6 +2184,10 @@ void util_blitter_blit_generic(struct blitter_context *blitter,
+       }
+    }
+ 
++   if (blitter->rotation && !fs) {
++      blitter->draw_failed = true;
++      goto restore;
++   }
+    ctx->bind_fs_state(pipe, fs);
+ 
+    /* Set the linear filter only for scaled color non-MSAA blits. */
+@@ -2213,6 +2258,7 @@ void util_blitter_blit_generic(struct blitter_context *blitter,
+    do_blits(ctx, dst, dstbox, src, src_width0, src_height0,
+             srcbox, dst_has_depth || dst_has_stencil, use_txf, sample0_only,
+             dst_sample);
++restore:
+    util_blitter_unset_running_flag(blitter);
+ out:
+    util_blitter_restore_vertex_states(blitter);
+@@ -2254,6 +2300,16 @@ util_blitter_blit(struct blitter_context *blitter,
+    }
+    src_view = pipe->create_sampler_view(pipe, src, &src_templ);
+ 
++   if (!src_view) {
++      blitter->draw_failed = true;
++      util_blitter_restore_vertex_states(blitter);
++      util_blitter_restore_fragment_states(blitter);
++      util_blitter_restore_textures_internal(blitter, 0);
++      util_blitter_restore_fb_state(blitter);
++      util_blitter_restore_render_cond(blitter);
++      return;
++   }
++
+    /* Copy. */
+    util_blitter_blit_generic(blitter, &dst_templ, &info->dst.box,
+                              src_view, &info->src.box, src->width0, src->height0,
+diff --git a/src/gallium/auxiliary/util/u_blitter.h b/src/gallium/auxiliary/util/u_blitter.h
+index 4988f3d..aff538e 100644
+--- a/src/gallium/auxiliary/util/u_blitter.h
++++ b/src/gallium/auxiliary/util/u_blitter.h
+@@ -97,6 +97,12 @@ struct blitter_context
+    /* Whether the blitter is running. */
+    bool running;
+ 
++   /* Lightning display copies: counter-clockwise quarter turns, scoped by the
++    * immediate native adapter. Completion describes an actual recorded draw. */
++   unsigned rotation;
++   bool draw_completed;
++   bool draw_failed;
++
+    bool use_index_buffer;
+ 
+    /* Private members, really. */
 diff --git a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c b/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c
+index d2da603..50180d0 100644
 --- a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c
 +++ b/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c
-@@ -65,9 +65,7 @@
+@@ -65,9 +65,7 @@ struct ntv_context {
     SpvId images[PIPE_MAX_SHADER_IMAGES];
     struct hash_table image_types;
     SpvId samplers[PIPE_MAX_SHADER_SAMPLER_VIEWS];
@@ -21,7 +232,7 @@ diff --git a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c b/src/gallium/
     unsigned last_sampler;
     unsigned bindless_set_idx;
     nir_variable *image_var[PIPE_MAX_SHADER_IMAGES]; /* driver_location -> variable */
-@@ -1298,10 +1296,9 @@
+@@ -1298,10 +1296,9 @@ emit_image(struct ntv_context *ctx, struct nir_variable *var, SpvId image_type)
  
     _mesa_hash_table_insert(ctx->vars, var, (void *)(intptr_t)var_id);
     if (is_sampler) {
@@ -35,7 +246,7 @@ diff --git a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c b/src/gallium/
           assert(!ctx->samplers[index]);
           ctx->samplers[index] = var_id;
        }
-@@ -3655,6 +3652,7 @@
+@@ -3655,6 +3652,7 @@ emit_intrinsic(struct ntv_context *ctx, nir_intrinsic_instr *intr)
        emit_load_uint_input(ctx, intr, &ctx->instance_id_var, "gl_InstanceId", SpvBuiltInInstanceIndex);
        break;
  
@@ -43,7 +254,7 @@ diff --git a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c b/src/gallium/
     case nir_intrinsic_load_base_vertex:
        emit_load_uint_input(ctx, intr, &ctx->base_vertex_var, "gl_BaseVertex", SpvBuiltInBaseVertex);
        break;
-@@ -4823,7 +4821,8 @@
+@@ -4823,7 +4821,8 @@ nir_to_spirv(struct nir_shader *s, const struct ntv_info *sinfo)
        if (BITSET_TEST(s->info.system_values_read, SYSTEM_VALUE_INSTANCE_ID) ||
            BITSET_TEST(s->info.system_values_read, SYSTEM_VALUE_DRAW_ID) ||
            BITSET_TEST(s->info.system_values_read, SYSTEM_VALUE_BASE_INSTANCE) ||
@@ -53,7 +264,7 @@ diff --git a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c b/src/gallium/
           if (sinfo->spirv_version < SPIRV_VERSION(1, 3))
              spirv_builder_emit_extension(&ctx.builder, "SPV_KHR_shader_draw_parameters");
           spirv_builder_emit_cap(&ctx.builder, SpvCapabilityDrawParameters);
-@@ -4998,9 +4997,7 @@
+@@ -4998,9 +4997,7 @@ nir_to_spirv(struct nir_shader *s, const struct ntv_info *sinfo)
        ctx.image_var[var->data.driver_location] = var;
     nir_foreach_variable_with_modes(var, s, nir_var_uniform) {
        if (glsl_type_is_sampler(glsl_without_array(var->type))) {
@@ -64,8 +275,8 @@ diff --git a/src/gallium/drivers/zink/nir_to_spirv/nir_to_spirv.c b/src/gallium/
              ctx.sampler_var[var->data.driver_location] = var;
           ctx.last_sampler = MAX2(ctx.last_sampler, var->data.driver_location);
        }
-
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
+index e76470d..c18fcc9 100644
 --- a/src/gallium/drivers/zink/zink_batch.c
 +++ b/src/gallium/drivers/zink/zink_batch.c
 @@ -7,6 +7,7 @@
@@ -76,7 +287,39 @@ diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zi
  
  #ifdef VK_USE_PLATFORM_METAL_EXT
  #include "QuartzCore/CAMetalLayer.h"
-@@ -654,7 +655,13 @@
+@@ -78,6 +79,7 @@ reset_batch_state_internal(struct zink_screen *screen, struct zink_batch_state *
+    }
+ 
+    memset(&bs->buffer_indices_hashlist, -1, sizeof(bs->buffer_indices_hashlist));
++   bs->last_draw_mode_is_indexed = -1;
+ 
+    util_dynarray_foreach(&bs->dead_querypools, VkQueryPool, pool)
+       VKSCR(DestroyQueryPool)(screen->dev, *pool, NULL);
+@@ -92,6 +94,7 @@ reset_batch_state_internal(struct zink_screen *screen, struct zink_batch_state *
+    util_dynarray_clear(&bs->zombie_samplers);
+ 
+    zink_batch_descriptor_reset(screen, bs);
++   bs->last_draw_mode_is_indexed = -1;
+ 
+    while (util_dynarray_contains(&bs->freed_sparse_backing_bos, struct zink_bo*)) {
+       struct zink_bo *bo = util_dynarray_pop(&bs->freed_sparse_backing_bos, struct zink_bo*);
+@@ -387,6 +390,7 @@ create_batch_state(struct zink_context *ctx)
+    mtx_init(&bs->usage.mtx, mtx_plain);
+    simple_mtx_init(&bs->exportable_lock, mtx_plain);
+    memset(&bs->buffer_indices_hashlist, -1, sizeof(bs->buffer_indices_hashlist));
++   bs->last_draw_mode_is_indexed = -1;
+ 
+    if (!zink_batch_descriptor_init(screen, bs))
+       goto fail;
+@@ -488,6 +492,7 @@ get_batch_state(struct zink_context *ctx)
+            bs->dd.db->base.b.width0 < bs->ctx->dd.db.max_db_size * screen->base_descriptor_size) {
+          /* reset again to catch descriptor buffer resize */
+          zink_batch_descriptor_reset(screen, bs);
++   bs->last_draw_mode_is_indexed = -1;
+       }
+    } else {
+       if (!ctx->bs) {
+@@ -654,7 +659,13 @@ submit_queue(void *data, void *gdata, int thread_index)
        bs->fence.batch_id = (uint32_t)p_atomic_inc_return(&screen->curr_batch);
     bs->usage.usage = bs->fence.batch_id;
     assert(bs->usage.usage);
@@ -90,7 +333,7 @@ diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zi
  
     uint64_t batch_id = bs->fence.batch_id;
     /* first submit is just for acquire waits since they have a separate array */
-@@ -843,7 +850,9 @@
+@@ -843,7 +854,9 @@ submit_queue(void *data, void *gdata, int thread_index)
  
     bs->usage.submit_count++;
  end:
@@ -100,7 +343,7 @@ diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zi
  
     post_submit(bs, screen);
  
-@@ -1205,12 +1214,32 @@
+@@ -1205,12 +1218,32 @@ zink_batch_usage_unflushed_wait(struct zink_context *ctx, struct zink_batch_usag
           ctx->base.flush(&ctx->base, NULL, PIPE_FLUSH_HINT_FINISH);
           return true;
        } else { //multi-context
@@ -135,595 +378,11 @@ diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zi
           mtx_unlock(&u->mtx);
        }
     }
-
-diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink/zink_compiler.c
---- a/src/gallium/drivers/zink/zink_context.c
-+++ b/src/gallium/drivers/zink/zink_context.c
-@@ -2482,13 +2482,14 @@
-    if (!bd)
-       return 0;
- 
--   bd->sampler = pctx->create_sampler_state(pctx, state);
--   if (!bd->sampler) {
--      free(bd);
--      return 0;
--   }
--
-    bd->ds.is_buffer = res->base.b.target == PIPE_BUFFER;
-+   if (!bd->ds.is_buffer) {
-+      bd->sampler = pctx->create_sampler_state(pctx, state);
-+      if (!bd->sampler) {
-+         free(bd);
-+         return 0;
-+      }
-+   }
-    pipe_resource_reference(&bd->pres, view->texture);
-    if (res->base.b.target == PIPE_BUFFER) {
-       bd->ds.db.format = view->format;
-@@ -2502,6 +2503,17 @@
-       bd->last_layer = view->u.tex.last_layer;
-    }
-    uint64_t handle = util_idalloc_alloc(&ctx->di.bindless[bd->ds.is_buffer].tex_slots);
-+
-+   /* The allocator may grow, but each Vulkan descriptor array is fixed-size.
-+    * Retired IDs remain deferred until their GPU batch completes. */
-+   if (handle >= ZINK_MAX_BINDLESS_HANDLES) {
-+      util_idalloc_free(&ctx->di.bindless[bd->ds.is_buffer].tex_slots, handle);
-+      pipe_resource_reference(&bd->pres, NULL);
-+      if (bd->sampler)
-+         pctx->delete_sampler_state(pctx, bd->sampler);
-+      free(bd);
-+      return 0;
-+   }
-    if (bd->ds.is_buffer)
-       handle += ZINK_MAX_BINDLESS_HANDLES;
-    bd->handle = handle;
-@@ -4164,6 +4176,8 @@
-       res->fb_binds |= BITFIELD_BIT(PIPE_MAX_COLOR_BUFS);
-    }
- 
-+   if (ctx->gfx_pipeline_state.lightning_forced_samples > 1)
-+      samples = ctx->gfx_pipeline_state.lightning_forced_samples;
-    ctx->fb_state.samples = MAX2(samples, 1);
-    if (ctx->fb_state.width != w || ctx->fb_state.height != h)
-       ctx->scissor_changed = true;
-@@ -4178,6 +4192,10 @@
-          ctx->gfx_pipeline_state.dirty = ctx->gfx_pipeline_state.mesh_dirty = true;
-    }
-    ctx->gfx_pipeline_state.rast_samples = rast_samples;
-+   if (ctx->gfx_pipeline_state.lightning_forced_samples) {
-+      ctx->blend_state_changed = true;
-+      ctx->ds3_states |= BITFIELD_BIT(ZINK_DS3_BLEND_A2C);
-+   }
- 
-    /* this is an ideal time to oom flush since it won't split a renderpass */
-    if (ctx->oom_flush && !ctx->unordered_blitting)
-@@ -4247,8 +4265,9 @@
-    struct zink_screen *screen = zink_screen(ctx->base.screen);
-    VkSemaphore export_sem = VK_NULL_HANDLE;
- 
--   /* triggering clears will force state->has_work */
--   if (!deferred && ctx->clears_enabled) {
-+   /* A deferred fence must include clears recorded before its checkpoint.
-+    * Encode them without submitting the batch so no-flush polls remain passive. */
-+   if (ctx->clears_enabled && (!deferred || pfence)) {
-       /* if fbfetch outputs are active, disable them when flushing clears */
-       unsigned fbfetch_outputs = ctx->fbfetch_outputs;
-       if (fbfetch_outputs) {
-@@ -4577,7 +4596,50 @@
-          zink_resource_reference(&ctx->needs_present, res);
-       }
-       ctx->swapchain = res;
--   } else if (res->dmabuf)
-+   }
-+#ifdef _WIN32
-+   else if ((pres->bind & PIPE_BIND_SCANOUT) && res->obj->image) {
-+      /* Lightning display imports a completed linear image through EGL. */
-+      zink_batch_no_rp(ctx);
-+      struct zink_screen *screen = zink_screen(pctx->screen);
-+      screen->image_barrier(ctx, res, VK_IMAGE_LAYOUT_GENERAL,
-+                            VK_ACCESS_MEMORY_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-+      VkImageMemoryBarrier barrier;
-+      zink_resource_image_barrier_init(&barrier, res, VK_IMAGE_LAYOUT_GENERAL,
-+                                       0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-+      barrier.srcQueueFamilyIndex = screen->gfx_queue;
-+      barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
-+      VKCTX(CmdPipelineBarrier)(ctx->bs->cmdbuf, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-+                                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
-+                                0, NULL, 0, NULL, 1, &barrier);
-+      res->queue = VK_QUEUE_FAMILY_FOREIGN_EXT;
-+      zink_batch_reference_resource_rw(ctx, res, false);
-+      ctx->bs->has_work = true;
-+   }
-+#endif
-+#ifdef _WIN32
-+   else if ((pres->bind & PIPE_BIND_SHARED) && res->obj->image) {
-+      if (res->queue == VK_QUEUE_FAMILY_EXTERNAL)
-+         return; /* Already released; do not acquire just to release again. */
-+      zink_batch_no_rp(ctx);
-+      struct zink_screen *screen = zink_screen(pctx->screen);
-+      screen->image_barrier(ctx, res, VK_IMAGE_LAYOUT_GENERAL,
-+                            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-+                            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-+      VkImageMemoryBarrier barrier;
-+      zink_resource_image_barrier_init(&barrier, res, VK_IMAGE_LAYOUT_GENERAL,
-+                                       0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-+      barrier.srcQueueFamilyIndex = screen->gfx_queue;
-+      barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
-+      VKCTX(CmdPipelineBarrier)(ctx->bs->cmdbuf, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-+                                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
-+                                0, NULL, 0, NULL, 1, &barrier);
-+      res->queue = VK_QUEUE_FAMILY_EXTERNAL;
-+      zink_batch_reference_resource_rw(ctx, res, false);
-+      ctx->bs->has_work = true;
-+   }
-+#endif
-+   else if (res->dmabuf)
-       res->queue = VK_QUEUE_FAMILY_FOREIGN_EXT;
- }
- 
-@@ -4688,7 +4750,7 @@
-    if (res) {
-       res->obj->unordered_read = false;
-       res->obj->access |= VK_ACCESS_SHADER_READ_BIT;
--      res->obj->access_stage |= mesa_to_vk_shader_stage(shader);
-+      res->obj->access_stage |= zink_pipeline_flags_from_pipe_stage(shader);
-    }
-    ctx->invalidate_descriptor_state(ctx, shader, ZINK_DESCRIPTOR_TYPE_UBO, slot, 1);
-    return res;
-@@ -4711,7 +4773,7 @@
-    if (res) {
-       res->obj->unordered_read = false;
-       res->obj->access |= VK_ACCESS_SHADER_READ_BIT;
--      res->obj->access_stage |= mesa_to_vk_shader_stage(shader);
-+      res->obj->access_stage |= zink_pipeline_flags_from_pipe_stage(shader);
-       if (ctx->writable_ssbos[shader] & BITFIELD_BIT(slot)) {
-          res->obj->unordered_write = false;
-          res->obj->access |= VK_ACCESS_SHADER_WRITE_BIT;
-@@ -4735,7 +4797,7 @@
-    if (res) {
-       res->obj->unordered_read = false;
-       res->obj->access |= VK_ACCESS_SHADER_READ_BIT;
--      res->obj->access_stage |= mesa_to_vk_shader_stage(shader);
-+      res->obj->access_stage |= zink_pipeline_flags_from_pipe_stage(shader);
-    }
-    ctx->invalidate_descriptor_state(ctx, shader, ZINK_DESCRIPTOR_TYPE_SAMPLER_VIEW, slot, 1);
-    return res;
-@@ -4758,7 +4820,7 @@
-    if (res) {
-       res->obj->unordered_read = false;
-       res->obj->access |= VK_ACCESS_SHADER_READ_BIT;
--      res->obj->access_stage |= mesa_to_vk_shader_stage(shader);
-+      res->obj->access_stage |= zink_pipeline_flags_from_pipe_stage(shader);
-       if (image_view->base.access & PIPE_IMAGE_ACCESS_WRITE) {
-          res->obj->unordered_write = false;
-          res->obj->access |= VK_ACCESS_SHADER_WRITE_BIT;
-@@ -4910,6 +4972,12 @@
-                                      can_unorder ? ctx->bs->reordered_cmdbuf : zink_get_cmdbuf(ctx, src, dst);
-    ctx->bs->has_reordered_work |= can_unorder;
-    ctx->bs->has_unsync |= unsync;
-+   /* A renamed, bound buffer can already carry this batch's usage without
-+    * its current object being retained. Keep both copy objects alive until
-+    * the batch completes, including unsynchronized uploads.
-+    */
-+   zink_batch_reference_resource(ctx, src);
-+   zink_batch_reference_resource(ctx, dst);
-    zink_batch_reference_resource_rw(ctx, src, false);
-    zink_batch_reference_resource_rw(ctx, dst, true);
-    if (unlikely(zink_debug & ZINK_DEBUG_SYNC)) {
-@@ -5377,6 +5445,12 @@
-    if (res->base.b.target == PIPE_BUFFER) {
-       /* force counter buffer reset */
-       res->so_valid = false;
-+
-+      /* A discard replaces storage without changing the resource pointer. */
-+      if (ctx->index_buffer == &res->base.b) {
-+         ctx->index_buffer = NULL;
-+         ctx->lightning_index_vk_buffer = VK_NULL_HANDLE;
-+      }
-       return rebind_buffer(ctx, res, 0, 0) == res->bind_count[0] + res->bind_count[1];
-    }
-    rebind_image(ctx, res);
-
-diff --git a/src/gallium/drivers/zink/zink_fence.c b/src/gallium/drivers/zink/zink_fence.c
---- a/src/gallium/drivers/zink/zink_fence.c
-+++ b/src/gallium/drivers/zink/zink_fence.c
-@@ -200,6 +200,12 @@
-        (!fence->submitted && submit_diff))
-       return true;
- 
-+   /* A deferred fence can still name the current, unsubmitted batch.
-+    * A zero-timeout observation must not turn timeline value zero into
-+    * completion, or wait for a submission that the caller forbids flushing. */
-+   if (!timeout_ns && !fence->submitted && !submit_diff)
-+      return false;
-+
-    return fence_wait(screen, fence, timeout_ns);
- }
- 
-
-diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
---- a/src/gallium/drivers/zink/zink_resource.c
-+++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -914,6 +914,13 @@
-          UNREACHABLE("unknown handle type");
-    }
-    if (needs_export) {
-+#ifdef _WIN32
-+      /* Qemu Lightning: Windows imports are opaque Win32 handles. */
-+      if (alloc_info->whandle) {
-+         alloc_info->external = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-+         alloc_info->export_types |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-+      } else
-+#endif
-       if (alloc_info->whandle && alloc_info->whandle->type == ZINK_EXTERNAL_MEMORY_HANDLE) {
-          alloc_info->external = ZINK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_BIT;
-       } else if (screen->info.have_EXT_external_memory_dma_buf) {
-@@ -931,6 +938,11 @@
-    /* we may export WINSYS_HANDLE_TYPE_FD handle which is dma-buf */
-    if (templ->bind & PIPE_BIND_SHARED && screen->info.have_EXT_external_memory_dma_buf)
-       alloc_info->export_types |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-+#ifdef _WIN32
-+   /* Qemu Lightning: shared resources export Win32 opaque handles. */
-+   if (templ->bind & PIPE_BIND_SHARED && screen->info.have_KHR_external_memory_win32)
-+      alloc_info->export_types |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-+#endif
-    return true;
- }
- 
-@@ -1007,15 +1019,9 @@
-    };
- 
-    if (alloc_info->whandle) {
--      HANDLE source_target = GetCurrentProcess();
--      HANDLE out_handle;
--
--      bool result = DuplicateHandle(source_target, alloc_info->whandle->handle, source_target, &out_handle, 0, false, DUPLICATE_SAME_ACCESS);
--
--      if (!result || !out_handle) {
--         mesa_loge("ZINK: failed to DuplicateHandle with winerr: %08x\n", (int)GetLastError());
--         return roc_fail_and_cleanup_object;
--      }
-+      /* Qemu Lightning: the handle is a host renderer id the Venus driver
-+       * resolves, not a kernel object, so it is not duplicated. */
-+      HANDLE out_handle = alloc_info->whandle->handle;
- 
-       imfi.pNext = NULL;
-       imfi.handleType = alloc_info->external;
-@@ -1367,7 +1373,9 @@
-          idfmlci.drmFormatModifierCount = modifiers_count;
-          idfmlci.pDrmFormatModifiers = modifiers;
-          ici.pNext = &idfmlci;
--      } else if (ici.tiling == VK_IMAGE_TILING_OPTIMAL) {
-+      } else if (ici.tiling == VK_IMAGE_TILING_OPTIMAL &&
-+                 !(alloc_info->export_types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT)) {
-+         /* Opaque handles (Qemu Lightning) do support optimal tiling. */
-          alloc_info->shared = false;
-       }
-    } else if (alloc_info->user_mem) {
-@@ -2035,6 +2043,23 @@
-                  struct winsys_handle *whandle,
-                  unsigned usage)
- {
-+#ifdef _WIN32
-+   /* Qemu Lightning: opaque Win32 imports keep the exporter's tiling; the
-+    * template must match the exporter's image exactly. */
-+   struct pipe_resource *imported = resource_create(pscreen, templ, whandle, usage,
-+                                                    NULL, 0, NULL, NULL);
-+   if (imported && imported->target != PIPE_BUFFER) {
-+      struct zink_resource *res = zink_resource(imported);
-+      /* The opaque image was released in GENERAL by the exporting device.
-+       * Treating it as a DMA-BUF/PREINITIALIZED image loses tiled contents. */
-+      res->dmabuf = false;
-+      res->layout = VK_IMAGE_LAYOUT_GENERAL;
-+      res->queue = VK_QUEUE_FAMILY_EXTERNAL;
-+      res->valid = true;
-+      res->obj->immutable_handle = true;
-+   }
-+   return imported;
-+#endif
- #ifdef ZINK_USE_DMABUF
-    if (whandle->modifier != DRM_FORMAT_MOD_INVALID &&
-        !zink_screen(pscreen)->info.have_EXT_image_drm_format_modifier)
-@@ -2420,6 +2445,8 @@
-                         (struct pipe_resource **)&trans->staging_res, (void **)&ptr);
-             trans->offset = offset;
-          }
-+         if (!trans->staging_res)
-+            goto fail;
-          res = zink_resource(trans->staging_res);
-          usage |= PIPE_MAP_UNSYNCHRONIZED;
-          map_offset = trans->offset;
-@@ -2430,12 +2457,16 @@
-       }
-    } else if (usage & ZINK_MAP_QBO) {
-       usage |= PIPE_MAP_UNSYNCHRONIZED;
--   } else if (usage & PIPE_MAP_DONTBLOCK) {
--      /* sparse/device-local will always need to wait since it has to copy */
--      if (!res->obj->host_visible)
--         goto success;
--      if (!zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_WRITE))
--         goto success;
-+   } else if ((usage & PIPE_MAP_DONTBLOCK) &&
-+              !zink_resource_usage_check_completion(screen, res,
-+                  usage & PIPE_MAP_WRITE ? ZINK_RESOURCE_ACCESS_RW :
-+                                           ZINK_RESOURCE_ACCESS_WRITE)) {
-+      /* Qemu Lightning: fail only while the GPU still uses the buffer. An
-+       * idle buffer that is not host-visible maps through staging below;
-+       * failing it as well would make D3D DO_NOT_WAIT polls spin forever.
-+       * Destroy the transfer: returning it with no mapping leaks it. */
-+      goto fail;
-+   } else if ((usage & PIPE_MAP_DONTBLOCK) && res->obj->host_visible) {
-       usage |= PIPE_MAP_UNSYNCHRONIZED;
-    } else if ((usage & PIPE_MAP_READ) && !(usage & PIPE_MAP_PERSISTENT) && !host_mem_type_check) {
-       /* any read, non-HV write, or unmappable that reaches this point needs staging */
-@@ -2548,6 +2579,13 @@
-    struct zink_resource *res = zink_resource(pres);
-    if (res->unflushed_transient)
-       res = res->transient;
-+   /* Qemu Lightning: a nonblocking map of an image the GPU still uses fails
-+    * instead of waiting (D3D DO_NOT_WAIT). */
-+   if ((usage & PIPE_MAP_DONTBLOCK) && !(usage & PIPE_MAP_UNSYNCHRONIZED) &&
-+       !zink_resource_usage_check_completion(screen, res,
-+           usage & PIPE_MAP_WRITE ? ZINK_RESOURCE_ACCESS_RW :
-+                                    ZINK_RESOURCE_ACCESS_WRITE))
-+      return NULL;
-    struct zink_transfer *trans = create_transfer(ctx, pres, usage, box);
-    if (!trans)
-       return NULL;
-
-diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
---- a/src/gallium/drivers/zink/zink_screen.c
-+++ b/src/gallium/drivers/zink/zink_screen.c
-@@ -3365,7 +3365,12 @@
- 
-    u_trace_state_init();
- 
-+#if defined(_WIN32) && defined(QEMU_LIGHTNING_D3D_LOADER)
-+   extern struct util_dl_library *qlg_d3d_load_vulkan(void);
-+   screen->loader_lib = qlg_d3d_load_vulkan();
-+#else
-    screen->loader_lib = util_dl_open(VK_LIBNAME);
-+#endif
-    if (!screen->loader_lib) {
-       if (!screen->driver_name_is_inferred)
-          mesa_loge("ZINK: failed to load "VK_LIBNAME);
-
-diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
---- a/src/gallium/drivers/zink/zink_types.h
-+++ b/src/gallium/drivers/zink/zink_types.h
-@@ -347,9 +347,11 @@
-    unsigned pv_last:1;
-    unsigned line_stipple_enable:1;
-    unsigned clip_halfz:1;
-+   unsigned rasterization_stream:2;
- };
- 
- struct zink_rasterizer_state {
-+   uint32_t lightning_forced_samples;
-    struct pipe_rasterizer_state base;
-    bool offset_fill;
-    float offset_units, offset_clamp, offset_scale;
-@@ -878,6 +880,7 @@
-    uint32_t rast_attachment_order : 1;
-    uint32_t custom_sample_locations : 1;
-    uint32_t rp_state : 16;
-+   uint32_t lightning_forced_samples;
-    VkSampleMask sample_mask;
-    uint32_t blend_id;
- 
-@@ -1068,6 +1071,7 @@
-    };
- 
-    /* TODO: compress these */
-+   uint32_t lightning_forced_samples;
-    VkSampleMask sample_mask;
-    uint32_t blend_id;
-    VkPipeline pipeline;
-@@ -1988,6 +1992,11 @@
-    bool rasterizer_discard_changed : 1;
-    bool rp_tc_info_updated : 1;
-    bool last_work_was_compute : 1;
-+
-+   /* Lightning: immediate D3D indexed-indirect binding offset. The target
-+    * scopes this to one draw and invalidates the index binding cache. */
-+   unsigned lightning_index_buffer_offset;
-+   VkBuffer lightning_index_vk_buffer;
- };
- 
- static inline struct zink_context *
-
-diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/zink_draw.cpp
---- a/src/gallium/drivers/zink/zink_draw.cpp
-+++ b/src/gallium/drivers/zink/zink_draw.cpp
-@@ -469,6 +469,8 @@
-    }
- 
-    if (BATCH_CHANGED || ctx->rast_state_changed) {
-+      if (zink_dynamic_rasterization_stream(screen))
-+         VKCTX(CmdSetRasterizationStreamEXT)(bs->cmdbuf, rast_state->hw_state.rasterization_stream);
-       if (DYNAMIC_STATE != ZINK_NO_DYNAMIC_STATE) {
-          VKCTX(CmdSetFrontFace)(bs->cmdbuf, (VkFrontFace)ctx->gfx_pipeline_state.dyn_state1.front_face);
-          VKCTX(CmdSetCullMode)(bs->cmdbuf, ctx->gfx_pipeline_state.dyn_state1.cull_mode);
-@@ -507,6 +509,8 @@
-       if (ctx->gfx_pipeline_state.blend_state) {
-          if (ctx->ds3_states & BITFIELD_BIT(ZINK_DS3_BLEND_A2C))
-             VKCTX(CmdSetAlphaToCoverageEnableEXT)(bs->cmdbuf, ctx->gfx_pipeline_state.blend_state->alpha_to_coverage &&
-+               !(ctx->gfx_pipeline_state.lightning_forced_samples && ctx->fb_state.nr_cbufs &&
-+                 ctx->fb_state.samples == ctx->gfx_pipeline_state.lightning_forced_samples) &&
-                                                                         ctx->gfx_stages[MESA_SHADER_FRAGMENT]->info.outputs_written & BITFIELD_BIT(FRAG_RESULT_DATA0));
-          if (ctx->ds3_states & BITFIELD_BIT(ZINK_DS3_BLEND_A21))
-             VKCTX(CmdSetAlphaToOneEnableEXT)(bs->cmdbuf, ctx->gfx_pipeline_state.blend_state->alpha_to_one);
-@@ -574,7 +578,7 @@
-       zink_rebind_all_images(ctx);
-    }
- 
--   unsigned index_offset = 0;
-+   unsigned index_offset = ctx->lightning_index_buffer_offset;
-    unsigned index_size = dinfo->index_size;
-    struct pipe_resource *index_buffer = NULL;
-    if (index_size > 0) {
-@@ -591,10 +595,19 @@
--      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource || ctx->index_size != dinfo->index_size) {
-+      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource ||
-+                 ctx->lightning_index_vk_buffer != zink_resource(dinfo->index.resource)->obj->buffer ||
-+                 ctx->index_size != dinfo->index_size) {
-          ctx->index_buffer = index_buffer = dinfo->index.resource;
-+         ctx->lightning_index_vk_buffer = zink_resource(index_buffer)->obj->buffer;
-          ctx->index_size = dinfo->index_size;
-+         /* Usage tracking alone does not own the current Vulkan buffer. An
-+          * application may discard or release its index buffer before this
-+          * batch is submitted, including when barrier emission is skipped.
-+          */
-+         zink_batch_reference_resource(ctx, zink_resource(index_buffer));
-          zink_batch_resource_usage_set(ctx->bs, zink_resource(index_buffer), false, true);
-       }
-       assert(index_size <= 4 && index_size != 3);
-       assert(index_size != 1 || screen->info.have_EXT_index_type_uint8);
-    } else {
-       ctx->index_buffer = NULL;
-+      ctx->lightning_index_vk_buffer = VK_NULL_HANDLE;
-    }
-
-diff --git a/src/gallium/drivers/zink/zink_screen.h b/src/gallium/drivers/zink/zink_screen.h
---- a/src/gallium/drivers/zink/zink_screen.h
-+++ b/src/gallium/drivers/zink/zink_screen.h
-@@ -37,6 +37,17 @@
- zink_init_screen_pipeline_libs(struct zink_screen *screen);
- 
- 
-+/* Qemu Lightning: only enabled features permit recording this dynamic state.
-+ * Static pipelines, pipeline libraries and command replay use the same gate. */
-+static inline bool
-+zink_dynamic_rasterization_stream(const struct zink_screen *screen)
-+{
-+   return screen->info.have_EXT_transform_feedback &&
-+          screen->info.tf_feats.transformFeedback && screen->info.tf_feats.geometryStreams &&
-+          screen->info.have_EXT_extended_dynamic_state3 &&
-+          screen->info.dynamic_state3_feats.extendedDynamicState3RasterizationStream;
-+}
-+
- /* update last_finished to account for batch_id wrapping */
- static inline void
- zink_screen_update_last_finished(struct zink_screen *screen, uint64_t batch_id)
-
-diff --git a/src/gallium/drivers/zink/zink_pipeline.c b/src/gallium/drivers/zink/zink_pipeline.c
---- a/src/gallium/drivers/zink/zink_pipeline.c
-+++ b/src/gallium/drivers/zink/zink_pipeline.c
-@@ -38,6 +38,24 @@
- 
- #define GFX_INPUT_MESH 32
- 
-+/* Rust/native policy accepts only single-sample attachments in mixed mode.
-+ * Both monolithic and output-library pipelines carry the actual attachment
-+ * sample count instead of assuming it equals the rasterization sample count. */
-+static void
-+lightning_attachment_samples(const struct zink_gfx_pipeline_state *state,
-+                            VkAttachmentSampleCountInfoNV *info,
-+                            VkSampleCountFlagBits *colors)
-+{
-+   memset(info, 0, sizeof(*info));
-+   info->sType = VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_NV;
-+   info->pNext = &state->rendering_info;
-+   info->colorAttachmentCount = state->rendering_info.colorAttachmentCount;
-+   info->pColorAttachmentSamples = colors;
-+   info->depthStencilAttachmentSamples = VK_SAMPLE_COUNT_1_BIT;
-+   for (unsigned slot = 0; slot < info->colorAttachmentCount; ++slot)
-+      colors[slot] = VK_SAMPLE_COUNT_1_BIT;
-+}
-+
- VkPipeline
- zink_create_gfx_pipeline(struct zink_screen *screen,
-                          struct zink_gfx_program *prog,
-@@ -117,7 +135,9 @@
-    ms_state.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    ms_state.rasterizationSamples = state->rast_samples + 1;
-    if (state->blend_state) {
--      ms_state.alphaToCoverageEnable = state->blend_state->alpha_to_coverage;
-+      ms_state.alphaToCoverageEnable = state->blend_state->alpha_to_coverage &&
-+            !(state->lightning_forced_samples && state->rendering_info.colorAttachmentCount &&
-+              state->rast_samples + 1 == state->lightning_forced_samples);
-       if (state->blend_state->alpha_to_one && !screen->info.feats.features.alphaToOne) {
-          static bool warned = false;
-          warn_missing_feature(warned, "alphaToOne");
-@@ -214,6 +234,8 @@
-       VK_DYNAMIC_STATE_STENCIL_REFERENCE,
-    };
-    unsigned state_count = 4;
-+   if (zink_dynamic_rasterization_stream(screen))
-+      dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_RASTERIZATION_STREAM_EXT;
-    if (state->custom_sample_locations) {
-       dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_EXT;
-       ms_state.pNext = &pslsci;
-@@ -369,6 +391,12 @@
-       pci.flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
-    pci.layout = prog->base.layout;
-    pci.pNext = &state->rendering_info;
-+   VkAttachmentSampleCountInfoNV mixed_samples;
-+   VkSampleCountFlagBits color_samples[PIPE_MAX_COLOR_BUFS];
-+   if (state->lightning_forced_samples > 1 && state->rendering_info.colorAttachmentCount) {
-+      lightning_attachment_samples(state, &mixed_samples, color_samples);
-+      pci.pNext = &mixed_samples;
-+   }
-    if (!is_mesh) {
-       if (needs_vi)
-          pci.pVertexInputState = &vertex_input_state;
-@@ -515,6 +543,13 @@
-       VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT,
-    };
- 
-+   VkAttachmentSampleCountInfoNV mixed_samples;
-+   VkSampleCountFlagBits color_samples[PIPE_MAX_COLOR_BUFS];
-+   if (state->lightning_forced_samples > 1 && state->rendering_info.colorAttachmentCount) {
-+      lightning_attachment_samples(state, &mixed_samples, color_samples);
-+      gplci.pNext = &mixed_samples;
-+   }
-+
-    VkPipelineColorBlendStateCreateInfo blend_state = {0};
-    blend_state.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    if (state->rast_attachment_order)
-@@ -522,6 +557,7 @@
- 
-    VkPipelineMultisampleStateCreateInfo ms_state = {0};
-    ms_state.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-+   ms_state.rasterizationSamples = state->rast_samples + 1;
-    if (state->force_persample_interp) {
-       ms_state.sampleShadingEnable = VK_TRUE;
-       ms_state.minSampleShading = 1.0;
-@@ -569,7 +605,9 @@
-          blend_state.logicOpEnable = state->blend_state->logicop_enable;
-          blend_state.logicOp = state->blend_state->logicop_func;
- 
--         ms_state.alphaToCoverageEnable = state->blend_state->alpha_to_coverage;
-+         ms_state.alphaToCoverageEnable = state->blend_state->alpha_to_coverage &&
-+            !(state->lightning_forced_samples && state->rendering_info.colorAttachmentCount &&
-+              state->rast_samples + 1 == state->lightning_forced_samples);
-          if (state->blend_state->alpha_to_one && !screen->info.feats.features.alphaToOne) {
-             static bool warned = false;
-             warn_missing_feature(warned, "alphaToOne");
-@@ -781,6 +819,8 @@
-       VK_DYNAMIC_STATE_STENCIL_REFERENCE,
-    };
-    unsigned state_count = 3;
-+   if (zink_dynamic_rasterization_stream(screen))
-+      dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_RASTERIZATION_STREAM_EXT;
-    dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT;
-    dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT;
-    dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_DEPTH_BOUNDS;
-@@ -987,7 +1027,7 @@
-    struct set_entry *he = _mesa_set_search_pre_hashed(&ctx->gfx_outputs, hash, &ctx->gfx_pipeline_state);
-    if (!he) {
-       struct zink_gfx_output_key *okey = rzalloc(ctx, struct zink_gfx_output_key);
--      memcpy(okey, &ctx->gfx_pipeline_state, sizeof(uint32_t));
-+      memcpy(okey, &ctx->gfx_pipeline_state, offsetof(struct zink_gfx_output_key, sample_mask));
-       okey->pipeline = zink_create_gfx_pipeline_output(zink_screen(ctx->base.screen), &ctx->gfx_pipeline_state);
-       he = _mesa_set_add_pre_hashed(&ctx->gfx_outputs, hash, okey);
-    }
-
 diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zink_blit.c
+index 626d502..45fd242 100644
 --- a/src/gallium/drivers/zink/zink_blit.c
 +++ b/src/gallium/drivers/zink/zink_blit.c
-@@ -367,7 +367,7 @@
+@@ -367,7 +367,7 @@ zink_blit(struct pipe_context *pctx,
        dst = dst->transient;
     bool needs_present_readback = false;
  
@@ -732,7 +391,7 @@ diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zin
        bool is_depth = util_format_is_depth_or_stencil(info->src.format);
        struct pipe_resource *resolve = ctx->fb_state.resolve;
        if (!resolve)
-@@ -384,9 +384,10 @@
+@@ -384,9 +384,10 @@ zink_blit(struct pipe_context *pctx,
           return;
     }
  
@@ -746,7 +405,7 @@ diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zin
        /* we can't blit RGBX -> RGBA formats directly since they're emulated
         * so we have to use sampler views
         */
-@@ -552,6 +553,7 @@
+@@ -552,6 +553,7 @@ zink_blit(struct pipe_context *pctx,
     } else {
        struct pipe_blit_info new_info = *info;
        new_info.src.resource = &use_src->base.b;
@@ -754,7 +413,7 @@ diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zin
        util_blitter_blit(ctx->blitter, &new_info, NULL);
     }
     ctx->blitting = false;
-@@ -745,7 +747,7 @@
+@@ -745,7 +747,7 @@ zink_draw_rectangle(struct blitter_context *blitter, void *vertex_elements_cso,
     /* Avoid inconsistencies in rounding between both triangles which can show with
      * nearest filtering by expanding the rect so only one triangle is effectively drawn.
      */
@@ -763,378 +422,8 @@ diff --git a/src/gallium/drivers/zink/zink_blit.c b/src/gallium/drivers/zink/zin
        int64_t new_x1 = (int64_t)x1 * 2 - x2;
        int64_t new_y2 = (int64_t)y2 * 2 - y1;
        if (new_x1 < INT32_MAX && new_x1 > INT32_MIN &&
-
-diff --git a/src/gallium/auxiliary/util/u_blitter.c b/src/gallium/auxiliary/util/u_blitter.c
---- a/src/gallium/auxiliary/util/u_blitter.c
-+++ b/src/gallium/auxiliary/util/u_blitter.c
-@@ -1387,17 +1387,25 @@
-    struct pipe_vertex_buffer vb = {0};
-    struct pipe_resource *releasebuf = NULL;
- 
-+   void *vs = get_vs(&ctx->base);
-+
-+   if (ctx->base.rotation && !vs) {
-+      ctx->base.draw_failed = true;
-+      return;
-+   }
-    blitter_set_rectangle(ctx, x1, y1, x2, y2, depth);
- 
-    u_upload_data(pipe->stream_uploader, 0, sizeof(ctx->vertices), 4, ctx->vertices,
-                  &vb.buffer_offset, &vb.buffer.resource, &releasebuf);
--   if (!vb.buffer.resource)
-+   if (!vb.buffer.resource) {
-+      ctx->base.draw_failed = true;
-       return;
-+   }
-    u_upload_unmap(pipe->stream_uploader);
- 
-    pipe->bind_vertex_elements_state(pipe, vertex_elements_cso);
-    pipe->set_vertex_buffers(pipe, 1, &vb);
--   pipe->bind_vs_state(pipe, get_vs(&ctx->base));
-+   pipe->bind_vs_state(pipe, vs);
-    ctx->must_unset_vbuf = true;
- 
-    if (ctx->base.use_index_buffer) {
-@@ -1413,6 +1421,7 @@
-       util_draw_arrays_instanced(pipe, MESA_PRIM_TRIANGLE_FAN, 0, 4,
-                                  0, num_instances);
-    }
-+   ctx->base.draw_completed = true;
-    pipe_resource_release(pipe, releasebuf);
- }
- 
-@@ -1449,6 +1458,17 @@
-       default:;
-    }
- 
-+   if (blitter->rotation &&
-+       (type == UTIL_BLITTER_ATTRIB_TEXCOORD_XY || type == UTIL_BLITTER_ATTRIB_TEXCOORD_XYZW)) {
-+      /* Vertex order is TL, TR, BR, BL. In top-left display coordinates a
-+       * counter-clockwise quarter turn maps destination TL to source TR. */
-+      float coords[4][2];
-+
-+      for (unsigned i = 0; i < 4; i++)
-+         memcpy(coords[i], ctx->vertices[i][1], sizeof(coords[i]));
-+      for (unsigned i = 0; i < 4; i++)
-+         memcpy(ctx->vertices[i][1], coords[(i + blitter->rotation) % 4], sizeof(coords[i]));
-+   }
-    blitter_draw(ctx, vertex_elements_cso, get_vs, x1, y1, x2, y2, depth,
-                 num_instances);
- }
-@@ -1763,6 +1783,16 @@
-    /* Initialize the sampler view. */
-    util_blitter_default_src_texture(blitter, &src_templ, src, src_level);
-    src_view = pipe->create_sampler_view(pipe, src, &src_templ);
-+
-+   if (!src_view) {
-+      blitter->draw_failed = true;
-+      util_blitter_restore_vertex_states(blitter);
-+      util_blitter_restore_fragment_states(blitter);
-+      util_blitter_restore_textures_internal(blitter, 0);
-+      util_blitter_restore_fb_state(blitter);
-+      util_blitter_restore_render_cond(blitter);
-+      return;
-+   }
- 
-    /* Copy. */
-    util_blitter_blit_generic(blitter, &dst_templ, &dstbox,
-@@ -1971,8 +2001,9 @@
-          util_format_description(src->format);
-    bool src_has_stencil = util_format_has_stencil(src_desc);
- 
--   bool is_scaled = dstbox->width != abs(srcbox->width) ||
--                    dstbox->height != abs(srcbox->height) ||
-+   bool swap_axes = blitter->rotation & 1;
-+   bool is_scaled = dstbox->width != abs(swap_axes ? srcbox->height : srcbox->width) ||
-+                    dstbox->height != abs(swap_axes ? srcbox->width : srcbox->height) ||
-                     dstbox->depth != abs(srcbox->depth);
- 
-    if (src_has_stencil || !is_scaled)
-@@ -2059,14 +2090,16 @@
-       goto out;
-    }
- 
--   bool is_scaled = dstbox->width != abs(srcbox->width) ||
--                    dstbox->height != abs(srcbox->height) ||
-+   bool swap_axes = blitter->rotation & 1;
-+   bool is_scaled = dstbox->width != abs(swap_axes ? srcbox->height : srcbox->width) ||
-+                    dstbox->height != abs(swap_axes ? srcbox->width : srcbox->height) ||
-                     dstbox->depth != abs(srcbox->depth);
- 
-    if (src_has_stencil || !is_scaled)
-       filter = PIPE_TEX_FILTER_NEAREST;
- 
--   bool use_txf = util_blitter_blit_with_txf(blitter, dstbox, src, srcbox,
-+   bool use_txf = !blitter->rotation &&
-+                  util_blitter_blit_with_txf(blitter, dstbox, src, srcbox,
-                                              src_width0, src_height0, filter);
- 
-    /* Check whether the states are properly saved. */
-@@ -2078,6 +2111,14 @@
-    blitter_disable_render_cond(ctx);
- 
-    void *fs = fs_override;
-+
-+   if (blitter->rotation &&
-+       (!ctx->blend[mask & PIPE_MASK_RGBA][alpha_blend] || !ctx->dsa_keep_depth_stencil ||
-+        !ctx->velem_state || !ctx->rs_state[scissor != NULL][dst_samples > 1] ||
-+        !(filter == PIPE_TEX_FILTER_LINEAR ? ctx->sampler_state_linear : ctx->sampler_state))) {
-+      blitter->draw_failed = true;
-+      goto restore;
-+   }
- 
-    /* Blend, DSA, fragment shader. */
-    if (dst_has_depth && dst_has_stencil) {
-@@ -2143,6 +2184,10 @@
-       }
-    }
- 
-+   if (blitter->rotation && !fs) {
-+      blitter->draw_failed = true;
-+      goto restore;
-+   }
-    ctx->bind_fs_state(pipe, fs);
- 
-    /* Set the linear filter only for scaled color non-MSAA blits. */
-@@ -2213,6 +2258,7 @@
-    do_blits(ctx, dst, dstbox, src, src_width0, src_height0,
-             srcbox, dst_has_depth || dst_has_stencil, use_txf, sample0_only,
-             dst_sample);
-+restore:
-    util_blitter_unset_running_flag(blitter);
- out:
-    util_blitter_restore_vertex_states(blitter);
-@@ -2253,6 +2299,16 @@
-       src_templ.swizzle_a = swizzle[3];
-    }
-    src_view = pipe->create_sampler_view(pipe, src, &src_templ);
-+
-+   if (!src_view) {
-+      blitter->draw_failed = true;
-+      util_blitter_restore_vertex_states(blitter);
-+      util_blitter_restore_fragment_states(blitter);
-+      util_blitter_restore_textures_internal(blitter, 0);
-+      util_blitter_restore_fb_state(blitter);
-+      util_blitter_restore_render_cond(blitter);
-+      return;
-+   }
- 
-    /* Copy. */
-    util_blitter_blit_generic(blitter, &dst_templ, &info->dst.box,
-
-diff --git a/src/gallium/auxiliary/util/u_blitter.h b/src/gallium/auxiliary/util/u_blitter.h
---- a/src/gallium/auxiliary/util/u_blitter.h
-+++ b/src/gallium/auxiliary/util/u_blitter.h
-@@ -97,6 +97,12 @@
-    /* Whether the blitter is running. */
-    bool running;
- 
-+   /* Lightning display copies: counter-clockwise quarter turns, scoped by the
-+    * immediate native adapter. Completion describes an actual recorded draw. */
-+   unsigned rotation;
-+   bool draw_completed;
-+   bool draw_failed;
-+
-    bool use_index_buffer;
- 
-    /* Private members, really. */
-
-diff --git a/src/gallium/drivers/zink/zink_program.c b/src/gallium/drivers/zink/zink_program.c
---- a/src/gallium/drivers/zink/zink_program.c
-+++ b/src/gallium/drivers/zink/zink_program.c
-@@ -24,6 +24,7 @@
- #include "zink_program.h"
- 
- #include "zink_compiler.h"
-+#include "../../frontends/d3d10umd/ForcedSamplesPolicy.h"
- #include "zink_context.h"
- #include "zink_descriptors.h"
- #include "zink_helpers.h"
-@@ -565,7 +566,7 @@
- hash_gfx_output_ds3(const void *key)
- {
-    const uint8_t *data = key;
--   return _mesa_hash_data(data, sizeof(uint32_t));
-+   return _mesa_hash_data(data, offsetof(struct zink_gfx_output_key, sample_mask));
- }
- 
- static bool
-@@ -573,7 +574,7 @@
- {
-    const uint8_t *da = a;
-    const uint8_t *db = b;
--   return !memcmp(da, db, sizeof(uint32_t));
-+   return !memcmp(da, db, offsetof(struct zink_gfx_output_key, sample_mask));
- }
- 
- uint32_t
-@@ -2186,11 +2187,21 @@
- {
-    if (!ctx->gfx_stages[MESA_SHADER_FRAGMENT])
-       return;
--   if (zink_shader_uses_samples(ctx->gfx_stages[MESA_SHADER_FRAGMENT])) {
--      bool samples = zink_get_fs_base_key(ctx)->samples;
--      if (samples != (ctx->fb_state.samples > 1))
--         zink_set_fs_base_key(ctx)->samples = ctx->fb_state.samples > 1;
--   }
-+   unsigned forced = ctx->gfx_pipeline_state.lightning_forced_samples;
-+   bool samples = forced || (ctx->fb_state.samples > 1 &&
-+                              zink_shader_uses_samples(ctx->gfx_stages[MESA_SHADER_FRAGMENT]));
-+   if (zink_get_fs_base_key(ctx)->samples != samples)
-+      zink_set_fs_base_key(ctx)->samples = samples;
-+   unsigned tir = 0;
-+   if (forced && ctx->fb_state.nr_cbufs) {
-+      if (forced == 1 && ctx->fb_state.samples > 1)
-+         tir = QLG_TIR_MODE_CENTER_INPUT; /* Center-sampled MSAA output; keep output sample identities. */
-+      else
-+         tir = ctx->gfx_pipeline_state.blend_state &&
-+               ctx->gfx_pipeline_state.blend_state->alpha_to_coverage ? QLG_TIR_MODE_SINGLE_OUTPUT_ALPHA : QLG_TIR_MODE_SINGLE_OUTPUT;
-+   }
-+   if (zink_get_fs_base_key(ctx)->lightning_tir != tir)
-+      zink_set_fs_base_key(ctx)->lightning_tir = tir;
- }
- 
- void zink_update_gs_key_rectangular_line(struct zink_context *ctx)
-@@ -2631,7 +2642,7 @@
-    else
-       _mesa_set_init(&ctx->gfx_outputs, ctx, hash_gfx_output, equals_gfx_output);
-    /* validate struct packing */
--   STATIC_ASSERT(offsetof(struct zink_gfx_output_key, sample_mask) == sizeof(uint32_t));
-+   STATIC_ASSERT(offsetof(struct zink_gfx_output_key, sample_mask) == 2 * sizeof(uint32_t));
-    STATIC_ASSERT(offsetof(struct zink_gfx_pipeline_state, vertex_buffers_enabled_mask) - offsetof(struct zink_gfx_pipeline_state, input) ==
-                  offsetof(struct zink_gfx_input_key, vertex_buffers_enabled_mask) - offsetof(struct zink_gfx_input_key, input));
-    STATIC_ASSERT(offsetof(struct zink_gfx_pipeline_state, vertex_strides) - offsetof(struct zink_gfx_pipeline_state, input) ==
-
-diff --git a/src/gallium/drivers/zink/zink_shader_keys.h b/src/gallium/drivers/zink/zink_shader_keys.h
---- a/src/gallium/drivers/zink/zink_shader_keys.h
-+++ b/src/gallium/drivers/zink/zink_shader_keys.h
-@@ -86,7 +86,7 @@
-    bool force_persample_interp : 1;
-    bool fbfetch_ms : 1;
-    bool shadow_needs_shader_swizzle : 1; //append zink_zs_swizzle_key after the key data
--   uint8_t pad : 2;
-+   uint8_t lightning_tir : 2;
-    uint8_t coord_replace_bits;
- };
- 
-
-diff --git a/src/gallium/drivers/zink/zink_device_info.py b/src/gallium/drivers/zink/zink_device_info.py
---- a/src/gallium/drivers/zink/zink_device_info.py
-+++ b/src/gallium/drivers/zink/zink_device_info.py
-@@ -156,6 +156,7 @@
-               alias="interlock",
-               features=True,
-               conditions=["$feats.fragmentShaderSampleInterlock", "$feats.fragmentShaderPixelInterlock"]),
-+    Extension("VK_NV_framebuffer_mixed_samples"),
-     Extension("VK_EXT_sample_locations",
-               alias="sample_locations",
-               properties=True),
-
-diff --git a/src/gallium/drivers/zink/zink_state.c b/src/gallium/drivers/zink/zink_state.c
---- a/src/gallium/drivers/zink/zink_state.c
-+++ b/src/gallium/drivers/zink/zink_state.c
-@@ -392,6 +392,8 @@
-       }
- 
-    }
-+   zink_update_fs_key_samples(ctx);
-+
- }
- 
- static void
-@@ -732,6 +734,22 @@
-       if (!screen->optimal_keys)
-          zink_update_gs_key_rectangular_line(ctx);
-    }
-+   /* Native utility draws bind their own zero-initialized CSO; restoring the
-+    * application's CSO restores its forced sample count and shader key too. */
-+   unsigned forced = ctx->rast_state ? ctx->rast_state->lightning_forced_samples : 0;
-+   if (ctx->gfx_pipeline_state.lightning_forced_samples != forced) {
-+      ctx->gfx_pipeline_state.lightning_forced_samples = forced;
-+      ctx->blend_state_changed = true;
-+      ctx->ds3_states |= BITFIELD_BIT(ZINK_DS3_BLEND_A2C);
-+      struct pipe_framebuffer_state fb = ctx->fb_state;
-+      if (!fb.nr_cbufs && !fb.zsbuf.texture)
-+         fb.samples = MAX2(forced, 1);
-+      pctx->set_sample_locations(pctx, 0, NULL);
-+      pctx->set_framebuffer_state(pctx, &fb);
-+      ctx->gfx_pipeline_state.dirty = ctx->gfx_pipeline_state.mesh_dirty = true;
-+      zink_update_fs_key_samples(ctx);
-+   }
-+
- }
- 
- static void
 diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink/zink_compiler.c
---- a/src/gallium/drivers/zink/zink_types.h
-+++ b/src/gallium/drivers/zink/zink_types.h
-@@ -79,7 +79,8 @@
- /* number of descriptors to allocate in a pool */
- #define MAX_LAZY_DESCRIPTORS 500
- /* explicit clamping because descriptor caching used to exist */
--#define ZINK_MAX_SHADER_IMAGES 32
-+#define ZINK_MAX_SHADER_IMAGES PIPE_MAX_SHADER_IMAGES
-+#define ZINK_MAX_SHADER_RESOURCES MAX2(PIPE_MAX_SAMPLERS, ZINK_MAX_SHADER_IMAGES)
- /* total number of bindless ids that can be allocated */
- #define ZINK_MAX_BINDLESS_HANDLES 1024
- 
-@@ -1294,7 +1295,7 @@
-       };
-    };
-    uint32_t sampler_binds[MESA_SHADER_MESH_STAGES];
--   uint32_t image_binds[MESA_SHADER_MESH_STAGES];
-+   uint64_t image_binds[MESA_SHADER_MESH_STAGES];
-    uint16_t sampler_bind_count[2]; //gfx, compute
-    uint16_t image_bind_count[2]; //gfx, compute
-    uint16_t write_bind_count[2]; //gfx, compute
-@@ -1927,7 +1928,7 @@
-       /* the current state of the zs swizzle data */
-       struct zink_zs_swizzle_key zs_swizzle[MESA_SHADER_MESH_STAGES];
- 
--      struct zink_resource *descriptor_res[ZINK_DESCRIPTOR_BASE_TYPES][MESA_SHADER_MESH_STAGES][PIPE_MAX_SAMPLERS];
-+      struct zink_resource *descriptor_res[ZINK_DESCRIPTOR_BASE_TYPES][MESA_SHADER_MESH_STAGES][ZINK_MAX_SHADER_RESOURCES];
- 
-       struct {
-          struct util_idalloc tex_slots; //img, buffer
-
---- a/src/gallium/drivers/zink/zink_context.c
-+++ b/src/gallium/drivers/zink/zink_context.c
-@@ -1981,7 +1981,7 @@
- 
-    bool is_buffer = image_view->base.resource->target == PIPE_BUFFER;
-    struct zink_resource *res = zink_resource(image_view->base.resource);
--   res->image_binds[stage] &= ~BITFIELD_BIT(slot);
-+   res->image_binds[stage] &= ~BITFIELD64_BIT(slot);
-    if (!res->write_bind_count[is_compute])
-       res->barrier_access[stage == MESA_SHADER_COMPUTE] &= ~VK_ACCESS_SHADER_WRITE_BIT;
-    
-@@ -2240,9 +2240,9 @@
-             a->base.u.buf.size = MIN2(a->base.u.buf.size / blocksize, screen->info.props.limits.maxTexelBufferElements) * blocksize;
-          }
-          update = true;
--         res->image_binds[shader_type] |= BITFIELD_BIT(start_slot + i);
-+         res->image_binds[shader_type] |= BITFIELD64_BIT(start_slot + i);
-          if (tex2d_from_buf)
--            a->import2d->image_binds[shader_type] |= BITFIELD_BIT(start_slot + i);
-+            a->import2d->image_binds[shader_type] |= BITFIELD64_BIT(start_slot + i);
-       } else if (a->base.resource) {
-          update = true;
-          unbind_shader_image(ctx, shader_type, start_slot + i);
-
---- a/src/gallium/drivers/zink/zink_screen.c
-+++ b/src/gallium/drivers/zink/zink_screen.c
-@@ -329,6 +329,11 @@
-    /* Hash in our debug flags that affect NIR generation as of finalize_nir */
-    unsigned shader_debug_flags = zink_debug & ZINK_DEBUG_COMPACT;
-    _mesa_blake3_update(&ctx, &shader_debug_flags, sizeof(shader_debug_flags));
-+
-+   /* Private descriptor-layout changes must invalidate cached shader bindings
-+    * even on Windows toolchains without an ELF build ID. */
-+   const uint32_t descriptor_limits[] = {ZINK_MAX_SHADER_IMAGES, ZINK_MAX_SHADER_RESOURCES};
-+   _mesa_blake3_update(&ctx, descriptor_limits, sizeof(descriptor_limits));
- 
-    /* add in these shader keys */
-    _mesa_blake3_update(&ctx, &screen->driver_compiler_workarounds, sizeof(screen->driver_compiler_workarounds));
+index 1dd1750..96dedc5 100644
 --- a/src/gallium/drivers/zink/zink_compiler.c
 +++ b/src/gallium/drivers/zink/zink_compiler.c
 @@ -25,6 +25,7 @@
@@ -1145,7 +434,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
  #include "zink_descriptors.h"
  #include "zink_program.h"
  #include "zink_screen.h"
-@@ -1389,6 +1390,19 @@
+@@ -1389,6 +1390,19 @@ zink_screen_init_compiler(struct zink_screen *screen)
     screen->ntv_info.bindless_set_idx = screen->desc_set_id[ZINK_DESCRIPTOR_BINDLESS];
  }
  
@@ -1165,7 +454,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
  struct nir_shader *
  zink_tgsi_to_nir(struct pipe_screen *screen, const struct tgsi_token *tokens)
  {
-@@ -1398,7 +1412,14 @@
+@@ -1398,7 +1412,14 @@ zink_tgsi_to_nir(struct pipe_screen *screen, const struct tgsi_token *tokens)
        fprintf(stderr, "---8<---\n\n");
     }
  
@@ -1181,7 +470,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
  }
  
  
-@@ -1685,7 +1706,9 @@
+@@ -1685,7 +1706,9 @@ lower_txf_lod_robustness_instr(nir_builder *b, nir_tex_instr *txf, void *data)
  
     b->cursor = nir_before_instr(&txf->instr);
     int lod_idx = nir_tex_instr_src_index(txf, nir_tex_src_lod);
@@ -1192,7 +481,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
     nir_src lod_src = txf->src[lod_idx].src;
     if (nir_src_is_const(lod_src) && nir_src_as_const_value(lod_src)->u32 == 0)
        return false;
-@@ -1696,10 +1719,13 @@
+@@ -1696,10 +1719,13 @@ lower_txf_lod_robustness_instr(nir_builder *b, nir_tex_instr *txf, void *data)
     int handle_idx = nir_tex_instr_src_index(txf, nir_tex_src_texture_handle);
     int deref_idx = nir_tex_instr_src_index(txf, nir_tex_src_texture_deref);
     nir_tex_instr *levels = nir_tex_instr_create(b->shader,
@@ -1207,7 +496,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
     if (deref_idx >= 0) {
        levels->src[src_idx].src_type = nir_tex_src_texture_deref;
        levels->src[src_idx++].src = nir_src_for_ssa(txf->src[deref_idx].src.ssa);
-@@ -3914,6 +3940,67 @@
+@@ -3914,6 +3940,67 @@ remove_interpolate_at_sample(struct nir_builder *b, nir_intrinsic_instr *interp,
     return true;
  }
  
@@ -1275,7 +564,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
  struct zink_shader_object
  zink_shader_compile(struct zink_screen *screen, bool can_shobj, struct zink_shader *zs,
                      nir_shader *nir, const struct zink_shader_key *key, const void *extra_data, struct zink_program *pg)
-@@ -4012,6 +4099,8 @@
+@@ -4012,6 +4099,8 @@ zink_shader_compile(struct zink_screen *screen, bool can_shobj, struct zink_shad
              NIR_PASS(need_optimize, nir, lower_txf_lod_robustness);
           break;
        case MESA_SHADER_FRAGMENT:
@@ -1284,7 +573,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
           if (zink_fs_key(key)->lower_line_smooth) {
              NIR_PASS(_, nir, lower_line_smooth_fs,
                         zink_fs_key(key)->lower_line_stipple);
-@@ -4371,7 +4460,28 @@
+@@ -4371,7 +4460,28 @@ create_bindless_texture(nir_shader *nir, nir_tex_instr *tex, unsigned descriptor
     unsigned binding = tex->sampler_dim == GLSL_SAMPLER_DIM_BUF ? 1 : 0;
     nir_variable *var;
  
@@ -1314,7 +603,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
     var = nir_variable_create(nir, nir_var_uniform, glsl_array_type(sampler_type, ZINK_MAX_BINDLESS_HANDLES, 0), "bindless_texture");
     var->data.descriptor_set = descriptor_set;
     var->data.driver_location = var->data.binding = binding;
-@@ -4380,16 +4490,25 @@
+@@ -4380,16 +4490,25 @@ create_bindless_texture(nir_shader *nir, nir_tex_instr *tex, unsigned descriptor
  
  /* this is a "default" bindless image used if the shader has no image variables */
  static nir_variable *
@@ -1343,7 +632,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
     return var;
  }
  
-@@ -4405,18 +4524,20 @@
+@@ -4405,18 +4524,20 @@ lower_bindless_instr(nir_builder *b, nir_instr *in, void *data)
        if (idx == -1)
           return false;
  
@@ -1374,7 +663,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
        nir_src_rewrite(&tex->src[idx].src, &deref->def);
  
        /* bindless sampling uses the variable type directly, which means the tex instr has to exactly
-@@ -4428,9 +4549,9 @@
+@@ -4428,9 +4549,9 @@ lower_bindless_instr(nir_builder *b, nir_instr *in, void *data)
         * - Warhammer 40k: Dawn of War III
         */
        unsigned needed_components = glsl_get_sampler_coordinate_components(glsl_without_array(var->type));
@@ -1387,7 +676,7 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
           nir_def *def = nir_pad_vector(b, tex->src[c].src.ssa, needed_components);
           nir_src_rewrite(&tex->src[c].src, def);
           tex->coord_components = needed_components;
-@@ -4463,9 +4584,10 @@
+@@ -4463,9 +4584,10 @@ lower_bindless_instr(nir_builder *b, nir_instr *in, void *data)
     }
  
     enum glsl_sampler_dim dim = nir_intrinsic_image_dim(instr);
@@ -1401,3 +690,1585 @@ diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink
     instr->intrinsic = op;
     b->cursor = nir_before_instr(in);
     nir_deref_instr *deref = nir_build_deref_var(b, var);
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index 5bc200c..ce29c10 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -729,6 +729,9 @@ update_descriptor_state_ubo_lazy(struct zink_context *ctx, mesa_shader_stage sha
+       ctx->di.t.ubos[shader][slot].buffer = VK_NULL_HANDLE;
+       ctx->di.t.ubos[shader][slot].range = VK_WHOLE_SIZE;
+    }
++   ctx->di.t.dyn_ubos[shader][slot].offset = 0;
++   ctx->di.t.dyn_ubos[shader][slot].buffer = ctx->di.t.ubos[shader][slot].buffer;
++   ctx->di.t.dyn_ubos[shader][slot].range = ctx->di.t.ubos[shader][slot].range;
+    return res;
+ }
+ 
+@@ -1680,22 +1683,24 @@ zink_set_constant_buffer_internal(struct pipe_context *pctx,
+                          bool use_db)
+ {
+    struct zink_context *ctx = zink_context(pctx);
+-   bool update = false;
++   bool res_changed = false;
++   bool offset_changed = false;
+ 
+    struct zink_resource *res = zink_resource(ctx->ubos[shader][index].buffer);
+    if (cb) {
+       struct pipe_resource *buffer = cb->buffer;
++      struct pipe_resource *releasebuf = NULL;
+       unsigned offset = cb->buffer_offset;
+       struct zink_screen *screen = zink_screen(pctx->screen);
+       if (cb->user_buffer) {
+-         u_upload_data_ref(ctx->base.const_uploader, 0, cb->buffer_size,
++         u_upload_data(ctx->base.const_uploader, 0, cb->buffer_size,
+                        screen->info.props.limits.minUniformBufferOffsetAlignment,
+-                       cb->user_buffer, &offset, &buffer);
++                       cb->user_buffer, &offset, &buffer, &releasebuf);
+       }
+       struct zink_resource *new_res = zink_resource(buffer);
+-      update |= ctx->ubos[shader][index].buffer_offset != offset ||
+-                !!res != !!buffer || (res && res->obj->buffer != new_res->obj->buffer) ||
+-                ctx->ubos[shader][index].buffer_size != cb->buffer_size;
++      res_changed = !!res != !!buffer || (res && res->obj->buffer != new_res->obj->buffer) ||
++                    ctx->ubos[shader][index].buffer_size != cb->buffer_size;
++      offset_changed = ctx->ubos[shader][index].buffer_offset != offset;
+       if (new_res) {
+          if (new_res != res) {
+             unbind_ubo(ctx, res, shader, index);
+@@ -1705,9 +1710,18 @@ zink_set_constant_buffer_internal(struct pipe_context *pctx,
+             new_res->barrier_access[shader == MESA_SHADER_COMPUTE] |= VK_ACCESS_UNIFORM_READ_BIT;
+             update_buf_bind_count(ctx, new_res, shader == MESA_SHADER_COMPUTE, false);
+          }
+-         zink_screen(ctx->base.screen)->buffer_barrier(ctx, new_res, VK_ACCESS_UNIFORM_READ_BIT,
+-                                      new_res->gfx_barrier);
+-         zink_batch_resource_usage_set(ctx->bs, new_res, false, true);
++         bool already_ready = new_res == res &&
++                              res->obj->buffer == new_res->obj->buffer &&
++                              !new_res->obj->last_write &&
++                              (new_res->obj->access & VK_ACCESS_UNIFORM_READ_BIT) &&
++                              (new_res->obj->access_stage & new_res->gfx_barrier) == new_res->gfx_barrier &&
++                              new_res->obj->bo->reads.u == &ctx->bs->usage &&
++                              new_res->obj->bo->reads.submit_count == ctx->bs->usage.submit_count;
++         if (!already_ready) {
++            screen->buffer_barrier(ctx, new_res, VK_ACCESS_UNIFORM_READ_BIT,
++                                   new_res->gfx_barrier);
++            zink_batch_resource_usage_set(ctx->bs, new_res, false, true);
++         }
+          if (!ctx->unordered_blitting)
+             new_res->obj->unordered_read = false;
+       }
+@@ -1717,14 +1731,16 @@ zink_set_constant_buffer_internal(struct pipe_context *pctx,
+       ctx->ubos[shader][index].buffer_size = cb->buffer_size;
+       ctx->ubos[shader][index].user_buffer = NULL;
+ 
+-      if (cb->user_buffer)
+-         pipe_resource_reference(&buffer, NULL);
++      if (unlikely(releasebuf))
++         pipe_resource_release(pctx, releasebuf);
+ 
+       if (index + 1 >= ctx->di.num_ubos[shader])
+          ctx->di.num_ubos[shader] = index + 1;
+-      
++
+       if (use_db) {
+          update_descriptor_state_ubo_db(ctx, shader, index, new_res);
++      } else if (!res_changed && offset_changed) {
++         ctx->di.t.ubos[shader][index].offset = offset;
+       } else {
+          update_descriptor_state_ubo_lazy(ctx, shader, index, new_res);
+       }
+@@ -1740,7 +1756,7 @@ zink_set_constant_buffer_internal(struct pipe_context *pctx,
+             update_descriptor_state_ubo_lazy(ctx, shader, index, NULL);
+          }
+       }
+-      update = !!ctx->ubos[shader][index].buffer;
++      res_changed = !!ctx->ubos[shader][index].buffer;
+ 
+       ctx->ubos[shader][index].buffer = NULL;
+       if (ctx->di.num_ubos[shader] == index + 1)
+@@ -1751,8 +1767,14 @@ zink_set_constant_buffer_internal(struct pipe_context *pctx,
+       invalidate_inlined_uniforms(ctx, shader);
+    }
+ 
+-   if (update)
++   if (res_changed) {
+       ctx->invalidate_descriptor_state(ctx, shader, ZINK_DESCRIPTOR_TYPE_UBO, index, 1);
++   } else if (offset_changed) {
++      if (!use_db && (index || !zink_screen(pctx->screen)->info.have_KHR_push_descriptor))
++         zink_context_invalidate_ubo_offset(ctx, shader, index);
++      else
++         ctx->invalidate_descriptor_state(ctx, shader, ZINK_DESCRIPTOR_TYPE_UBO, index, 1);
++   }
+ }
+ 
+ static void
+@@ -1981,7 +2003,7 @@ unbind_shader_image(struct zink_context *ctx, mesa_shader_stage stage, unsigned
+ 
+    bool is_buffer = image_view->base.resource->target == PIPE_BUFFER;
+    struct zink_resource *res = zink_resource(image_view->base.resource);
+-   res->image_binds[stage] &= ~BITFIELD_BIT(slot);
++   res->image_binds[stage] &= ~BITFIELD64_BIT(slot);
+    if (!res->write_bind_count[is_compute])
+       res->barrier_access[stage == MESA_SHADER_COMPUTE] &= ~VK_ACCESS_SHADER_WRITE_BIT;
+    
+@@ -2240,9 +2262,9 @@ zink_set_shader_images(struct pipe_context *pctx,
+             a->base.u.buf.size = MIN2(a->base.u.buf.size / blocksize, screen->info.props.limits.maxTexelBufferElements) * blocksize;
+          }
+          update = true;
+-         res->image_binds[shader_type] |= BITFIELD_BIT(start_slot + i);
++         res->image_binds[shader_type] |= BITFIELD64_BIT(start_slot + i);
+          if (tex2d_from_buf)
+-            a->import2d->image_binds[shader_type] |= BITFIELD_BIT(start_slot + i);
++            a->import2d->image_binds[shader_type] |= BITFIELD64_BIT(start_slot + i);
+       } else if (a->base.resource) {
+          update = true;
+          unbind_shader_image(ctx, shader_type, start_slot + i);
+@@ -2482,13 +2504,14 @@ zink_create_texture_handle(struct pipe_context *pctx, struct pipe_sampler_view *
+    if (!bd)
+       return 0;
+ 
+-   bd->sampler = pctx->create_sampler_state(pctx, state);
+-   if (!bd->sampler) {
+-      free(bd);
+-      return 0;
+-   }
+-
+    bd->ds.is_buffer = res->base.b.target == PIPE_BUFFER;
++   if (!bd->ds.is_buffer) {
++      bd->sampler = pctx->create_sampler_state(pctx, state);
++      if (!bd->sampler) {
++         free(bd);
++         return 0;
++      }
++   }
+    pipe_resource_reference(&bd->pres, view->texture);
+    if (res->base.b.target == PIPE_BUFFER) {
+       bd->ds.db.format = view->format;
+@@ -2502,6 +2525,17 @@ zink_create_texture_handle(struct pipe_context *pctx, struct pipe_sampler_view *
+       bd->last_layer = view->u.tex.last_layer;
+    }
+    uint64_t handle = util_idalloc_alloc(&ctx->di.bindless[bd->ds.is_buffer].tex_slots);
++
++   /* The allocator may grow, but each Vulkan descriptor array is fixed-size.
++    * Retired IDs remain deferred until their GPU batch completes. */
++   if (handle >= ZINK_MAX_BINDLESS_HANDLES) {
++      util_idalloc_free(&ctx->di.bindless[bd->ds.is_buffer].tex_slots, handle);
++      pipe_resource_reference(&bd->pres, NULL);
++      if (bd->sampler)
++         pctx->delete_sampler_state(pctx, bd->sampler);
++      free(bd);
++      return 0;
++   }
+    if (bd->ds.is_buffer)
+       handle += ZINK_MAX_BINDLESS_HANDLES;
+    bd->handle = handle;
+@@ -4164,6 +4198,8 @@ zink_set_framebuffer_state(struct pipe_context *pctx,
+       res->fb_binds |= BITFIELD_BIT(PIPE_MAX_COLOR_BUFS);
+    }
+ 
++   if (ctx->gfx_pipeline_state.lightning_forced_samples > 1)
++      samples = ctx->gfx_pipeline_state.lightning_forced_samples;
+    ctx->fb_state.samples = MAX2(samples, 1);
+    if (ctx->fb_state.width != w || ctx->fb_state.height != h)
+       ctx->scissor_changed = true;
+@@ -4178,6 +4214,10 @@ zink_set_framebuffer_state(struct pipe_context *pctx,
+          ctx->gfx_pipeline_state.dirty = ctx->gfx_pipeline_state.mesh_dirty = true;
+    }
+    ctx->gfx_pipeline_state.rast_samples = rast_samples;
++   if (ctx->gfx_pipeline_state.lightning_forced_samples) {
++      ctx->blend_state_changed = true;
++      ctx->ds3_states |= BITFIELD_BIT(ZINK_DS3_BLEND_A2C);
++   }
+ 
+    /* this is an ideal time to oom flush since it won't split a renderpass */
+    if (ctx->oom_flush && !ctx->unordered_blitting)
+@@ -4247,8 +4287,9 @@ zink_flush(struct pipe_context *pctx,
+    struct zink_screen *screen = zink_screen(ctx->base.screen);
+    VkSemaphore export_sem = VK_NULL_HANDLE;
+ 
+-   /* triggering clears will force state->has_work */
+-   if (!deferred && ctx->clears_enabled) {
++   /* A deferred fence must include clears recorded before its checkpoint.
++    * Encode them without submitting the batch so no-flush polls remain passive. */
++   if (ctx->clears_enabled && (!deferred || pfence)) {
+       /* if fbfetch outputs are active, disable them when flushing clears */
+       unsigned fbfetch_outputs = ctx->fbfetch_outputs;
+       if (fbfetch_outputs) {
+@@ -4577,7 +4618,50 @@ zink_flush_resource(struct pipe_context *pctx,
+          zink_resource_reference(&ctx->needs_present, res);
+       }
+       ctx->swapchain = res;
+-   } else if (res->dmabuf)
++   }
++#ifdef _WIN32
++   else if ((pres->bind & PIPE_BIND_SCANOUT) && res->obj->image) {
++      /* Lightning display imports a completed linear image through EGL. */
++      zink_batch_no_rp(ctx);
++      struct zink_screen *screen = zink_screen(pctx->screen);
++      screen->image_barrier(ctx, res, VK_IMAGE_LAYOUT_GENERAL,
++                            VK_ACCESS_MEMORY_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
++      VkImageMemoryBarrier barrier;
++      zink_resource_image_barrier_init(&barrier, res, VK_IMAGE_LAYOUT_GENERAL,
++                                       0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
++      barrier.srcQueueFamilyIndex = screen->gfx_queue;
++      barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
++      VKCTX(CmdPipelineBarrier)(ctx->bs->cmdbuf, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++                                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
++                                0, NULL, 0, NULL, 1, &barrier);
++      res->queue = VK_QUEUE_FAMILY_FOREIGN_EXT;
++      zink_batch_reference_resource_rw(ctx, res, false);
++      ctx->bs->has_work = true;
++   }
++#endif
++#ifdef _WIN32
++   else if ((pres->bind & PIPE_BIND_SHARED) && res->obj->image) {
++      if (res->queue == VK_QUEUE_FAMILY_EXTERNAL)
++         return; /* Already released; do not acquire just to release again. */
++      zink_batch_no_rp(ctx);
++      struct zink_screen *screen = zink_screen(pctx->screen);
++      screen->image_barrier(ctx, res, VK_IMAGE_LAYOUT_GENERAL,
++                            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
++                            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
++      VkImageMemoryBarrier barrier;
++      zink_resource_image_barrier_init(&barrier, res, VK_IMAGE_LAYOUT_GENERAL,
++                                       0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
++      barrier.srcQueueFamilyIndex = screen->gfx_queue;
++      barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
++      VKCTX(CmdPipelineBarrier)(ctx->bs->cmdbuf, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++                                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
++                                0, NULL, 0, NULL, 1, &barrier);
++      res->queue = VK_QUEUE_FAMILY_EXTERNAL;
++      zink_batch_reference_resource_rw(ctx, res, false);
++      ctx->bs->has_work = true;
++   }
++#endif
++   else if (res->dmabuf)
+       res->queue = VK_QUEUE_FAMILY_FOREIGN_EXT;
+ }
+ 
+@@ -4688,7 +4772,7 @@ rebind_ubo(struct zink_context *ctx, mesa_shader_stage shader, unsigned slot)
+    if (res) {
+       res->obj->unordered_read = false;
+       res->obj->access |= VK_ACCESS_SHADER_READ_BIT;
+-      res->obj->access_stage |= mesa_to_vk_shader_stage(shader);
++      res->obj->access_stage |= zink_pipeline_flags_from_pipe_stage(shader);
+    }
+    ctx->invalidate_descriptor_state(ctx, shader, ZINK_DESCRIPTOR_TYPE_UBO, slot, 1);
+    return res;
+@@ -4711,7 +4795,7 @@ rebind_ssbo(struct zink_context *ctx, mesa_shader_stage shader, unsigned slot)
+    if (res) {
+       res->obj->unordered_read = false;
+       res->obj->access |= VK_ACCESS_SHADER_READ_BIT;
+-      res->obj->access_stage |= mesa_to_vk_shader_stage(shader);
++      res->obj->access_stage |= zink_pipeline_flags_from_pipe_stage(shader);
+       if (ctx->writable_ssbos[shader] & BITFIELD_BIT(slot)) {
+          res->obj->unordered_write = false;
+          res->obj->access |= VK_ACCESS_SHADER_WRITE_BIT;
+@@ -4735,7 +4819,7 @@ rebind_tbo(struct zink_context *ctx, mesa_shader_stage shader, unsigned slot)
+    if (res) {
+       res->obj->unordered_read = false;
+       res->obj->access |= VK_ACCESS_SHADER_READ_BIT;
+-      res->obj->access_stage |= mesa_to_vk_shader_stage(shader);
++      res->obj->access_stage |= zink_pipeline_flags_from_pipe_stage(shader);
+    }
+    ctx->invalidate_descriptor_state(ctx, shader, ZINK_DESCRIPTOR_TYPE_SAMPLER_VIEW, slot, 1);
+    return res;
+@@ -4758,7 +4842,7 @@ rebind_ibo(struct zink_context *ctx, mesa_shader_stage shader, unsigned slot)
+    if (res) {
+       res->obj->unordered_read = false;
+       res->obj->access |= VK_ACCESS_SHADER_READ_BIT;
+-      res->obj->access_stage |= mesa_to_vk_shader_stage(shader);
++      res->obj->access_stage |= zink_pipeline_flags_from_pipe_stage(shader);
+       if (image_view->base.access & PIPE_IMAGE_ACCESS_WRITE) {
+          res->obj->unordered_write = false;
+          res->obj->access |= VK_ACCESS_SHADER_WRITE_BIT;
+@@ -4910,6 +4994,12 @@ zink_copy_buffer(struct zink_context *ctx, struct zink_resource *dst, struct zin
+                                      can_unorder ? ctx->bs->reordered_cmdbuf : zink_get_cmdbuf(ctx, src, dst);
+    ctx->bs->has_reordered_work |= can_unorder;
+    ctx->bs->has_unsync |= unsync;
++   /* A renamed, bound buffer can already carry this batch's usage without
++    * its current object being retained. Keep both copy objects alive until
++    * the batch completes, including unsynchronized uploads.
++    */
++   zink_batch_reference_resource(ctx, src);
++   zink_batch_reference_resource(ctx, dst);
+    zink_batch_reference_resource_rw(ctx, src, false);
+    zink_batch_reference_resource_rw(ctx, dst, true);
+    if (unlikely(zink_debug & ZINK_DEBUG_SYNC)) {
+@@ -5377,6 +5467,12 @@ zink_resource_rebind(struct zink_context *ctx, struct zink_resource *res)
+    if (res->base.b.target == PIPE_BUFFER) {
+       /* force counter buffer reset */
+       res->so_valid = false;
++
++      /* A discard replaces storage without changing the resource pointer. */
++      if (ctx->index_buffer == &res->base.b) {
++         ctx->index_buffer = NULL;
++         ctx->lightning_index_vk_buffer = VK_NULL_HANDLE;
++      }
+       return rebind_buffer(ctx, res, 0, 0) == res->bind_count[0] + res->bind_count[1];
+    }
+    rebind_image(ctx, res);
+@@ -5718,7 +5814,8 @@ zink_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
+    slab_create_child(&ctx->transfer_pool_unsync, &screen->transfer_pool);
+ 
+    ctx->base.stream_uploader = u_upload_create_default(&ctx->base);
+-   ctx->base.const_uploader = u_upload_create_default(&ctx->base);
++   ctx->base.const_uploader = u_upload_create(&ctx->base, 32 * 1024 * 1024,
++                                              PIPE_BIND_CONSTANT_BUFFER, PIPE_USAGE_STREAM, 0);
+    for (int i = 0; i < ARRAY_SIZE(ctx->fb_clears); i++)
+       util_dynarray_init(&ctx->fb_clears[i].clears, ctx);
+ 
+diff --git a/src/gallium/drivers/zink/zink_descriptors.c b/src/gallium/drivers/zink/zink_descriptors.c
+index eae3385..8d05074 100644
+--- a/src/gallium/drivers/zink/zink_descriptors.c
++++ b/src/gallium/drivers/zink/zink_descriptors.c
+@@ -235,7 +235,8 @@ static VkDescriptorType
+ get_push_types(struct zink_screen *screen, enum zink_descriptor_type *dsl_type)
+ {
+    *dsl_type = screen->info.have_KHR_push_descriptor ? ZINK_DESCRIPTOR_TYPE_UNIFORMS : ZINK_DESCRIPTOR_TYPE_UBO;
+-   return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
++   return (screen->info.have_KHR_push_descriptor || zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB) ?
++          VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+ }
+ 
+ static struct zink_descriptor_layout *
+@@ -383,14 +384,17 @@ init_db_template_entry(struct zink_screen *screen, struct zink_shader *shader, e
+ 
+ static void
+ init_template_entry(struct zink_shader *shader, enum zink_descriptor_type type,
+-                    unsigned idx, VkDescriptorUpdateTemplateEntry *entry, unsigned *entry_idx)
++                    unsigned idx, VkDescriptorUpdateTemplateEntry *entry, unsigned *entry_idx,
++                    bool dyn_ubo_set1)
+ {
+     int index = shader->bindings[type][idx].index;
+     mesa_shader_stage stage = clamp_stage(&shader->info);
+     entry->dstArrayElement = 0;
+     entry->dstBinding = shader->bindings[type][idx].binding;
+     entry->descriptorCount = shader->bindings[type][idx].size;
+-    if (shader->bindings[type][idx].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
++    if (type == ZINK_DESCRIPTOR_TYPE_UBO && dyn_ubo_set1)
++       entry->descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
++    else if (shader->bindings[type][idx].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+        /* filter out DYNAMIC type here since this is just the uniform set */
+        entry->descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+     else
+@@ -398,7 +402,9 @@ init_template_entry(struct zink_shader *shader, enum zink_descriptor_type type,
+     switch (shader->bindings[type][idx].type) {
+     case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+     case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+-       entry->offset = offsetof(struct zink_context, di.t.ubos[stage][index]);
++       entry->offset = (type == ZINK_DESCRIPTOR_TYPE_UBO && dyn_ubo_set1) ?
++                       offsetof(struct zink_context, di.t.dyn_ubos[stage][index]) :
++                       offsetof(struct zink_context, di.t.ubos[stage][index]);
+        entry->stride = sizeof(VkDescriptorBufferInfo);
+        break;
+     case VK_DESCRIPTOR_TYPE_SAMPLER:
+@@ -528,6 +534,22 @@ zink_descriptor_program_init(struct zink_context *ctx, struct zink_program *pg)
+    struct zink_gfx_program *prog;
+    unsigned num_shaders = pg->is_compute ? 1 : ARRAY_SIZE(prog->shaders);
+    bool have_push = screen->info.have_KHR_push_descriptor;
++   bool dyn_ubo_set1 = false;
++   if (!have_push && zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_LAZY) {
++      unsigned total_set1_ubos = 0;
++      for (int i = 0; i < num_shaders; i++) {
++         if (!stages[i])
++            continue;
++         for (int k = 0; k < stages[i]->num_bindings[ZINK_DESCRIPTOR_TYPE_UBO]; k++)
++            total_set1_ubos += stages[i]->bindings[ZINK_DESCRIPTOR_TYPE_UBO][k].size;
++      }
++      unsigned push_dyn_ubos = pg->is_compute ? 1 : ZINK_GFX_SHADER_COUNT;
++      if (total_set1_ubos &&
++          push_dyn_ubos + total_set1_ubos <= screen->info.props.limits.maxDescriptorSetUniformBuffersDynamic) {
++         dyn_ubo_set1 = true;
++         pg->dd.dyn_ubo_set1 = true;
++      }
++   }
+    /* iterate over the shaders and generate binding/layout/template structs */
+    for (int i = 0; i < num_shaders; i++) {
+       struct zink_shader *shader = stages[i];
+@@ -545,21 +567,26 @@ zink_descriptor_program_init(struct zink_context *ctx, struct zink_program *pg)
+          unsigned desc_type = screen->desc_set_id[j] - 1;
+          for (int k = 0; k < shader->num_bindings[j]; k++) {
+             assert(num_bindings[desc_type] < ARRAY_SIZE(bindings[desc_type]));
++            VkDescriptorType btype = (j == ZINK_DESCRIPTOR_TYPE_UBO && dyn_ubo_set1) ?
++                                     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC :
++                                     shader->bindings[j][k].type;
++            if (j == ZINK_DESCRIPTOR_TYPE_UBO && dyn_ubo_set1)
++               pg->dd.dyn_ubo_stage_count[stage] = shader->bindings[j][k].size;
+             VkDescriptorSetLayoutBinding *binding = &bindings[desc_type][num_bindings[desc_type]];
+             binding->binding = shader->bindings[j][k].binding;
+-            binding->descriptorType = shader->bindings[j][k].type;
++            binding->descriptorType = btype;
+             binding->descriptorCount = shader->bindings[j][k].size;
+             binding->stageFlags = stage_flags;
+             binding->pImmutableSamplers = NULL;
+ 
+-            unsigned idx = screen->compact_descriptors ? zink_vktype_to_size_idx_comp(shader->bindings[j][k].type) :
+-                                                         zink_vktype_to_size_idx(shader->bindings[j][k].type);
++            unsigned idx = screen->compact_descriptors ? zink_vktype_to_size_idx_comp(btype) :
++                                                         zink_vktype_to_size_idx(btype);
+             sizes[idx].descriptorCount += shader->bindings[j][k].size;
+-            sizes[idx].type = shader->bindings[j][k].type;
++            sizes[idx].type = btype;
+             if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB)
+                init_db_template_entry(screen, shader, j, k, &pg->dd.db_template[desc_type][entry_idx[desc_type]], &entry_idx[desc_type]);
+             else
+-               init_template_entry(shader, j, k, &entries[desc_type][entry_idx[desc_type]], &entry_idx[desc_type]);
++               init_template_entry(shader, j, k, &entries[desc_type][entry_idx[desc_type]], &entry_idx[desc_type], dyn_ubo_set1);
+             num_bindings[desc_type]++;
+             has_bindings |= BITFIELD_BIT(desc_type);
+          }
+@@ -982,7 +1009,8 @@ create_push_pool(struct zink_screen *screen, struct zink_batch_state *bs, bool i
+ {
+    struct zink_descriptor_pool *pool = CALLOC_STRUCT(zink_descriptor_pool);
+    VkDescriptorPoolSize sizes[2];
+-   sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
++   sizes[0].type = (screen->info.have_KHR_push_descriptor || zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB) ?
++                   VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+    if (is_compute)
+       sizes[0].descriptorCount = MAX_LAZY_DESCRIPTORS;
+    else {
+@@ -1248,6 +1276,50 @@ zink_descriptors_update_masked_buffer(struct zink_context *ctx, enum zink_pipeli
+    }
+ }
+ 
++static unsigned
++gather_push_dynamic_offsets(const struct zink_context *ctx, enum zink_pipeline_idx pidx, uint32_t *offsets)
++{
++   if (pidx == ZINK_PIPELINE_COMPUTE) {
++      offsets[0] = ctx->di.t.dyn_ubos[MESA_SHADER_COMPUTE][0].buffer ?
++                   ctx->ubos[MESA_SHADER_COMPUTE][0].buffer_offset : 0;
++      return 1;
++   }
++   bool is_mesh = pidx == ZINK_PIPELINE_MESH;
++   for (unsigned i = 0; i < ZINK_GFX_SHADER_COUNT; i++) {
++      enum mesa_shader_stage stage = is_mesh && i <= MESA_SHADER_TESS_CTRL ? i + MESA_SHADER_TASK : i;
++      offsets[i] = ctx->di.t.dyn_ubos[stage][0].buffer ?
++                   ctx->ubos[stage][0].buffer_offset : 0;
++   }
++   return ZINK_GFX_SHADER_COUNT;
++}
++
++static unsigned
++gather_set1_dynamic_offsets(const struct zink_context *ctx, const struct zink_program *pg,
++                            enum zink_pipeline_idx pidx, uint32_t *offsets)
++{
++   if (!pg->dd.dyn_ubo_set1)
++      return 0;
++   unsigned count = 0;
++   if (pidx == ZINK_PIPELINE_COMPUTE) {
++      unsigned n = pg->dd.dyn_ubo_stage_count[MESA_SHADER_COMPUTE];
++      for (unsigned slot = 1; slot <= n; slot++) {
++         offsets[count++] = ctx->di.t.dyn_ubos[MESA_SHADER_COMPUTE][slot].buffer ?
++                            ctx->ubos[MESA_SHADER_COMPUTE][slot].buffer_offset : 0;
++      }
++      return count;
++   }
++   bool is_mesh = pidx == ZINK_PIPELINE_MESH;
++   for (unsigned i = 0; i < ZINK_GFX_SHADER_COUNT; i++) {
++      enum mesa_shader_stage stage = is_mesh && i <= MESA_SHADER_TESS_CTRL ? i + MESA_SHADER_TASK : i;
++      unsigned n = pg->dd.dyn_ubo_stage_count[stage];
++      for (unsigned slot = 1; slot <= n; slot++) {
++         offsets[count++] = ctx->di.t.dyn_ubos[stage][slot].buffer ?
++                            ctx->ubos[stage][slot].buffer_offset : 0;
++      }
++   }
++   return count;
++}
++
+ /* updates the mask of changed_sets and binds the mask of bind_sets */
+ static void
+ zink_descriptors_update_masked(struct zink_context *ctx, enum zink_pipeline_idx pidx, uint8_t changed_sets, uint8_t bind_sets)
+@@ -1273,6 +1345,9 @@ zink_descriptors_update_masked(struct zink_context *ctx, enum zink_pipeline_idx
+    u_foreach_bit(type, changed_sets) {
+       assert(type + 1 < pg->num_dsl);
+       if (pg->dd.pool_key[type]) {
++         uint32_t dyn_offsets[PIPE_MAX_CONSTANT_BUFFERS * ZINK_GFX_SHADER_COUNT];
++         unsigned dyn_count = type == ZINK_DESCRIPTOR_TYPE_UBO ?
++                              gather_set1_dynamic_offsets(ctx, pg, pidx, dyn_offsets) : 0;
+          /* templates are indexed by the set id, so increment type by 1
+           * (this is effectively an optimization of indirecting through screen->desc_set_id)
+           */
+@@ -1281,23 +1356,26 @@ zink_descriptors_update_masked(struct zink_context *ctx, enum zink_pipeline_idx
+                                  is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  /* same set indexing as above */
+                                  pg->layout, type + 1, 1, &desc_sets[type],
+-                                 0, NULL);
++                                 dyn_count, dyn_count ? dyn_offsets : NULL);
+          bs->dd.sets[pidx][type + 1] = desc_sets[type];
+       }
+    }
+    /* these are the unchanged sets being rebound across pipeline changes when compat_id changes but the set is the same
+-    * also handles binding null sets
++    * also handles binding null sets and offset-only dynamic UBO rebinds
+     */
+    u_foreach_bit(type, bind_sets & ~changed_sets) {
+       if (!pg->dd.pool_key[type])
+          continue;
++      uint32_t dyn_offsets[PIPE_MAX_CONSTANT_BUFFERS * ZINK_GFX_SHADER_COUNT];
++      unsigned dyn_count = type == ZINK_DESCRIPTOR_TYPE_UBO ?
++                           gather_set1_dynamic_offsets(ctx, pg, pidx, dyn_offsets) : 0;
+       /* same set indexing as above */
+       assert(bs->dd.sets[pidx][type + 1]);
+       VKSCR(CmdBindDescriptorSets)(bs->cmdbuf,
+                               is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS,
+                               /* same set indexing as above */
+                               pg->layout, type + 1, 1, &bs->dd.sets[pidx][type + 1],
+-                              0, NULL);
++                              dyn_count, dyn_count ? dyn_offsets : NULL);
+    }
+ }
+ 
+@@ -1337,6 +1415,8 @@ zink_descriptors_update(struct zink_context *ctx, enum zink_pipeline_idx pidx)
+       /* update all sets and bind null sets */
+       ctx->dd.state_changed[pidx] = pg->dd.binding_usage & BITFIELD_MASK(ZINK_DESCRIPTOR_TYPE_UNIFORMS);
+       ctx->dd.push_state_changed[pidx] = !!pg->dd.push_usage || ctx->dd.has_fbfetch != bs->dd.has_fbfetch;
++      ctx->dd.push_offset_changed[pidx] = false;
++      ctx->dd.ubo_offset_changed[pidx] = false;
+    }
+ 
+    if (!is_compute) {
+@@ -1345,6 +1425,8 @@ zink_descriptors_update(struct zink_context *ctx, enum zink_pipeline_idx pidx)
+          /* force all descriptors update on next pass: separables use different layouts */
+          ctx->dd.state_changed[pidx] = BITFIELD_MASK(ZINK_DESCRIPTOR_TYPE_UNIFORMS);
+          ctx->dd.push_state_changed[pidx] = true;
++         ctx->dd.push_offset_changed[pidx] = false;
++         ctx->dd.ubo_offset_changed[pidx] = false;
+          update_separable(ctx, pg);
+          if (pg->dd.bindless)
+             bind_bindless_db(ctx, pg);
+@@ -1368,6 +1450,12 @@ zink_descriptors_update(struct zink_context *ctx, enum zink_pipeline_idx pidx)
+        bs->dd.push_usage[pidx] = pg->dd.push_usage;
+    }
+ 
++   if (ctx->dd.ubo_offset_changed[pidx] && (pg->dd.binding_usage & BITFIELD_BIT(ZINK_DESCRIPTOR_TYPE_UBO))) {
++      if (!pg->dd.dyn_ubo_set1 || zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB ||
++          !bs->dd.sets[pidx][ZINK_DESCRIPTOR_TYPE_UBO + 1])
++         ctx->dd.state_changed[pidx] |= BITFIELD_BIT(ZINK_DESCRIPTOR_TYPE_UBO);
++   }
++
+    uint8_t changed_sets = pg->dd.binding_usage & ctx->dd.state_changed[pidx];
+    /*
+     * when binding a pipeline, the pipeline can correctly access any previously bound
+@@ -1375,6 +1463,14 @@ zink_descriptors_update(struct zink_context *ctx, enum zink_pipeline_idx pidx)
+     * VK 14.2.2
+     */
+    uint8_t bind_sets = bs->dd.pg[pidx] && bs->dd.compat_id[pidx] == pg->compat_id ? 0 : pg->dd.binding_usage;
++   if (ctx->dd.ubo_offset_changed[pidx] && pg->dd.dyn_ubo_set1 &&
++       zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_LAZY &&
++       (pg->dd.binding_usage & BITFIELD_BIT(ZINK_DESCRIPTOR_TYPE_UBO))) {
++      bind_sets |= BITFIELD_BIT(ZINK_DESCRIPTOR_TYPE_UBO);
++      ctx->dd.ubo_offset_changed[pidx] = false;
++   } else if (changed_sets & BITFIELD_BIT(ZINK_DESCRIPTOR_TYPE_UBO)) {
++      ctx->dd.ubo_offset_changed[pidx] = false;
++   }
+ 
+    if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB) {
+       size_t check_size = 0;
+@@ -1395,7 +1491,10 @@ zink_descriptors_update(struct zink_context *ctx, enum zink_pipeline_idx pidx)
+          zink_batch_bind_db(ctx);
+    }
+ 
+-   if (pg->dd.push_usage && (ctx->dd.push_state_changed[pidx] || bind_sets)) {
++   bool push_offset_dirty = !have_KHR_push_descriptor &&
++                            zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_LAZY &&
++                            ctx->dd.push_offset_changed[pidx];
++   if (pg->dd.push_usage && (ctx->dd.push_state_changed[pidx] || push_offset_dirty || bind_sets)) {
+       if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB) {
+          uint32_t index = 0;
+          uint64_t offset = ctx->dd.push_state_changed[pidx] ?
+@@ -1446,7 +1545,7 @@ zink_descriptors_update(struct zink_context *ctx, enum zink_pipeline_idx pidx)
+                VKCTX(CmdPushDescriptorSetWithTemplateKHR)(bs->cmdbuf, pg->dd.templates[0],
+                                                          pg->layout, 0, ctx);
+          } else {
+-            if (ctx->dd.push_state_changed[pidx]) {
++            if (ctx->dd.push_state_changed[pidx] || !bs->dd.sets[pidx][0]) {
+                struct zink_descriptor_pool *pool = check_push_pool_alloc(ctx, &bs->dd.push_pool[is_compute], bs, is_compute);
+                VkDescriptorSet push_set = get_descriptor_set(pool);
+                if (!push_set)
+@@ -1455,13 +1554,18 @@ zink_descriptors_update(struct zink_context *ctx, enum zink_pipeline_idx pidx)
+                bs->dd.sets[pidx][0] = push_set;
+             }
+             assert(bs->dd.sets[pidx][0]);
++            uint32_t dyn_offsets[ZINK_GFX_SHADER_COUNT];
++            unsigned dyn_count = gather_push_dynamic_offsets(ctx, pidx, dyn_offsets);
+             VKCTX(CmdBindDescriptorSets)(bs->cmdbuf,
+                                     is_compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                     pg->layout, 0, 1, &bs->dd.sets[pidx][0],
+-                                    0, NULL);
++                                    dyn_count, dyn_offsets);
+          }
+       }
++      ctx->dd.push_offset_changed[pidx] = false;
+    }
++   if (ctx->dd.push_state_changed[pidx])
++      ctx->dd.push_offset_changed[pidx] = false;
+    ctx->dd.push_state_changed[pidx] = false;
+    if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB)
+       zink_descriptors_update_masked_buffer(ctx, pidx, changed_sets, bind_sets);
+@@ -1538,6 +1642,20 @@ zink_context_invalidate_descriptor_state_compact(struct zink_context *ctx, mesa_
+    }
+ }
+ 
++void
++zink_context_invalidate_ubo_offset(struct zink_context *ctx, mesa_shader_stage shader, unsigned start)
++{
++   bool *target = !start ? ctx->dd.push_offset_changed : ctx->dd.ubo_offset_changed;
++   if (shader == MESA_SHADER_COMPUTE)
++      target[ZINK_PIPELINE_COMPUTE] = true;
++   else if (shader < MESA_SHADER_FRAGMENT)
++      target[ZINK_PIPELINE_GFX] = true;
++   else if (shader > MESA_SHADER_FRAGMENT)
++      target[ZINK_PIPELINE_MESH] = true;
++   else
++      target[ZINK_PIPELINE_GFX] = target[ZINK_PIPELINE_MESH] = true;
++}
++
+ /* called during batch state destroy */
+ void
+ zink_batch_descriptor_deinit(struct zink_screen *screen, struct zink_batch_state *bs)
+@@ -1630,6 +1748,10 @@ zink_batch_descriptor_reset(struct zink_screen *screen, struct zink_batch_state
+       }
+    }
+    memset(bs->dd.pg, 0, sizeof(bs->dd.pg));
++   memset(bs->dd.sets, 0, sizeof(bs->dd.sets));
++   memset(bs->dd.dsl, 0, sizeof(bs->dd.dsl));
++   memset(bs->dd.push_usage, 0, sizeof(bs->dd.push_usage));
++   memset(bs->dd.compat_id, 0, sizeof(bs->dd.compat_id));
+ }
+ 
+ /* called on batch state creation */
+@@ -1660,12 +1782,14 @@ zink_batch_descriptor_init(struct zink_screen *screen, struct zink_batch_state *
+ }
+ 
+ static void
+-init_push_template_entry(VkDescriptorUpdateTemplateEntry *entry, unsigned binding, enum mesa_shader_stage pstage)
++init_push_template_entry(VkDescriptorUpdateTemplateEntry *entry, unsigned binding, enum mesa_shader_stage pstage, bool use_dyn)
+ {
+    entry->dstBinding = binding;
+    entry->descriptorCount = 1;
+-   entry->descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+-   entry->offset = offsetof(struct zink_context, di.t.ubos[pstage][0]);
++   entry->descriptorType = use_dyn ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
++   entry->offset = use_dyn ?
++                   offsetof(struct zink_context, di.t.dyn_ubos[pstage][0]) :
++                   offsetof(struct zink_context, di.t.ubos[pstage][0]);
+    entry->stride = sizeof(VkDescriptorBufferInfo);
+ }
+ 
+@@ -1674,18 +1798,19 @@ bool
+ zink_descriptors_init(struct zink_context *ctx)
+ {
+    struct zink_screen *screen = zink_screen(ctx->base.screen);
++   bool use_dyn = !screen->info.have_KHR_push_descriptor && zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_LAZY;
+    for (unsigned i = 0; i < ZINK_GFX_SHADER_COUNT; i++) {
+       VkDescriptorUpdateTemplateEntry *entry = &ctx->dd.push_entries[i];
+-      init_push_template_entry(entry, i, i);
++      init_push_template_entry(entry, i, i, use_dyn);
+    }
+    /* task+mesh occupy vs+tcs */
+-   init_push_template_entry(&ctx->dd.mesh_push_entries[0], zink_descriptor_stage_idx(MESA_SHADER_TASK), MESA_SHADER_TASK);
+-   init_push_template_entry(&ctx->dd.mesh_push_entries[1], zink_descriptor_stage_idx(MESA_SHADER_MESH), MESA_SHADER_MESH);
++   init_push_template_entry(&ctx->dd.mesh_push_entries[0], zink_descriptor_stage_idx(MESA_SHADER_TASK), MESA_SHADER_TASK, use_dyn);
++   init_push_template_entry(&ctx->dd.mesh_push_entries[1], zink_descriptor_stage_idx(MESA_SHADER_MESH), MESA_SHADER_MESH, use_dyn);
+    for (unsigned i = MESA_SHADER_TESS_EVAL; i < ZINK_GFX_SHADER_COUNT; i++) {
+       VkDescriptorUpdateTemplateEntry *entry = &ctx->dd.mesh_push_entries[i];
+-      init_push_template_entry(entry, i, i);
++      init_push_template_entry(entry, i, i, use_dyn);
+    }
+-   init_push_template_entry(&ctx->dd.compute_push_entry, MESA_SHADER_COMPUTE, MESA_SHADER_COMPUTE);
++   init_push_template_entry(&ctx->dd.compute_push_entry, MESA_SHADER_COMPUTE, MESA_SHADER_COMPUTE, use_dyn);
+    VkDescriptorUpdateTemplateEntry *entry = &ctx->dd.push_entries[ZINK_GFX_SHADER_COUNT]; //fbfetch
+    entry->dstBinding = ZINK_FBFETCH_BINDING;
+    entry->descriptorCount = 1;
+diff --git a/src/gallium/drivers/zink/zink_descriptors.h b/src/gallium/drivers/zink/zink_descriptors.h
+index 62cb5dd..5d0c9e5 100644
+--- a/src/gallium/drivers/zink/zink_descriptors.h
++++ b/src/gallium/drivers/zink/zink_descriptors.h
+@@ -186,6 +186,8 @@ void
+ zink_context_invalidate_descriptor_state(struct zink_context *ctx, mesa_shader_stage shader, enum zink_descriptor_type type, unsigned, unsigned);
+ void
+ zink_context_invalidate_descriptor_state_compact(struct zink_context *ctx, mesa_shader_stage shader, enum zink_descriptor_type type, unsigned, unsigned);
++void
++zink_context_invalidate_ubo_offset(struct zink_context *ctx, mesa_shader_stage shader, unsigned start);
+ 
+ void
+ zink_batch_descriptor_deinit(struct zink_screen *screen, struct zink_batch_state *bs);
+diff --git a/src/gallium/drivers/zink/zink_device_info.py b/src/gallium/drivers/zink/zink_device_info.py
+index cbd3fef..20ad095 100644
+--- a/src/gallium/drivers/zink/zink_device_info.py
++++ b/src/gallium/drivers/zink/zink_device_info.py
+@@ -156,6 +156,7 @@ EXTENSIONS = [
+               alias="interlock",
+               features=True,
+               conditions=["$feats.fragmentShaderSampleInterlock", "$feats.fragmentShaderPixelInterlock"]),
++    Extension("VK_NV_framebuffer_mixed_samples"),
+     Extension("VK_EXT_sample_locations",
+               alias="sample_locations",
+               properties=True),
+diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/zink_draw.cpp
+index 2bcbba8..49fb23b 100644
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -469,6 +469,8 @@ emit_dynamic_state(struct zink_context *ctx, bool pipeline_changed, unsigned num
+    }
+ 
+    if (BATCH_CHANGED || ctx->rast_state_changed) {
++      if (zink_dynamic_rasterization_stream(screen))
++         VKCTX(CmdSetRasterizationStreamEXT)(bs->cmdbuf, rast_state->hw_state.rasterization_stream);
+       if (DYNAMIC_STATE != ZINK_NO_DYNAMIC_STATE) {
+          VKCTX(CmdSetFrontFace)(bs->cmdbuf, (VkFrontFace)ctx->gfx_pipeline_state.dyn_state1.front_face);
+          VKCTX(CmdSetCullMode)(bs->cmdbuf, ctx->gfx_pipeline_state.dyn_state1.cull_mode);
+@@ -507,6 +509,8 @@ emit_dynamic_state(struct zink_context *ctx, bool pipeline_changed, unsigned num
+       if (ctx->gfx_pipeline_state.blend_state) {
+          if (ctx->ds3_states & BITFIELD_BIT(ZINK_DS3_BLEND_A2C))
+             VKCTX(CmdSetAlphaToCoverageEnableEXT)(bs->cmdbuf, ctx->gfx_pipeline_state.blend_state->alpha_to_coverage &&
++               !(ctx->gfx_pipeline_state.lightning_forced_samples && ctx->fb_state.nr_cbufs &&
++                 ctx->fb_state.samples == ctx->gfx_pipeline_state.lightning_forced_samples) &&
+                                                                         ctx->gfx_stages[MESA_SHADER_FRAGMENT]->info.outputs_written & BITFIELD_BIT(FRAG_RESULT_DATA0));
+          if (ctx->ds3_states & BITFIELD_BIT(ZINK_DS3_BLEND_A21))
+             VKCTX(CmdSetAlphaToOneEnableEXT)(bs->cmdbuf, ctx->gfx_pipeline_state.blend_state->alpha_to_one);
+@@ -574,7 +578,7 @@ zink_draw(struct pipe_context *pctx,
+       zink_rebind_all_images(ctx);
+    }
+ 
+-   unsigned index_offset = 0;
++   unsigned index_offset = ctx->lightning_index_buffer_offset;
+    unsigned index_size = dinfo->index_size;
+    struct pipe_resource *index_buffer = NULL;
+    if (index_size > 0) {
+@@ -588,15 +592,24 @@ zink_draw(struct pipe_context *pctx,
+             zink_batch_reference_resource_move(ctx, zink_resource(index_buffer));
+          else
+             zink_batch_reference_resource(ctx, zink_resource(index_buffer));
+-      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource || ctx->index_size != dinfo->index_size) {
++      } else if (BATCH_CHANGED || ctx->index_buffer != dinfo->index.resource ||
++                 ctx->lightning_index_vk_buffer != zink_resource(dinfo->index.resource)->obj->buffer ||
++                 ctx->index_size != dinfo->index_size) {
+          ctx->index_buffer = index_buffer = dinfo->index.resource;
++         ctx->lightning_index_vk_buffer = zink_resource(index_buffer)->obj->buffer;
+          ctx->index_size = dinfo->index_size;
++         /* Usage tracking alone does not own the current Vulkan buffer. An
++          * application may discard or release its index buffer before this
++          * batch is submitted, including when barrier emission is skipped.
++          */
++         zink_batch_reference_resource(ctx, zink_resource(index_buffer));
+          zink_batch_resource_usage_set(ctx->bs, zink_resource(index_buffer), false, true);
+       }
+       assert(index_size <= 4 && index_size != 3);
+       assert(index_size != 1 || screen->info.have_EXT_index_type_uint8);
+    } else {
+       ctx->index_buffer = NULL;
++      ctx->lightning_index_vk_buffer = VK_NULL_HANDLE;
+    }
+ 
+    ctx->was_line_loop = dinfo->was_line_loop;
+@@ -779,7 +792,7 @@ zink_draw(struct pipe_context *pctx,
+       ctx->primitive_restart = dinfo->primitive_restart;
+    }
+ 
+-   if (zink_program_has_descriptors(&ctx->curr_program->base) && (BATCH_CHANGED || ctx->dd.push_state_changed[0] || ctx->dd.state_changed[0] || pipeline_changed))
++   if (zink_program_has_descriptors(&ctx->curr_program->base) && (BATCH_CHANGED || ctx->dd.push_state_changed[0] || ctx->dd.push_offset_changed[0] || ctx->dd.state_changed[0] || ctx->dd.ubo_offset_changed[0] || pipeline_changed))
+       zink_descriptors_update(ctx, ZINK_PIPELINE_GFX);
+ 
+    if (ctx->di.any_bindless_dirty &&
+@@ -790,9 +803,12 @@ zink_draw(struct pipe_context *pctx,
+ 
+    if (reads_basevertex) {
+       unsigned draw_mode_is_indexed = index_size > 0;
+-      VKCTX(CmdPushConstants)(bs->cmdbuf, ctx->curr_program->base.layout, VK_SHADER_STAGE_ALL_GRAPHICS,
+-                        offsetof(struct zink_gfx_push_constant, draw_mode_is_indexed), sizeof(unsigned),
+-                        &draw_mode_is_indexed);
++      if (BATCH_CHANGED || pipeline_changed || bs->last_draw_mode_is_indexed != (int8_t)draw_mode_is_indexed) {
++         VKCTX(CmdPushConstants)(bs->cmdbuf, ctx->curr_program->base.layout, VK_SHADER_STAGE_ALL_GRAPHICS,
++                           offsetof(struct zink_gfx_push_constant, draw_mode_is_indexed), sizeof(unsigned),
++                           &draw_mode_is_indexed);
++         bs->last_draw_mode_is_indexed = (int8_t)draw_mode_is_indexed;
++      }
+    }
+    if (ctx->curr_program->shaders[MESA_SHADER_TESS_CTRL] &&
+        ctx->curr_program->shaders[MESA_SHADER_TESS_CTRL]->non_fs.is_generated) {
+@@ -967,7 +983,7 @@ zink_draw(struct pipe_context *pctx,
+       zink_select_draw_mesh_tasks(ctx);
+    }
+    /* flush if there's >100k draws */
+-   if (!ctx->unordered_blitting && (unlikely(work_count >= 30000) || ctx->oom_flush))
++   if (!ctx->unordered_blitting && (unlikely(work_count >= 100000) || ctx->oom_flush))
+       pctx->flush(pctx, NULL, 0);
+ }
+ 
+@@ -1091,7 +1107,7 @@ zink_draw_mesh_tasks(struct pipe_context *pctx, const struct pipe_grid_info *inf
+    ctx->was_using_depth_bias = using_depth_bias;
+    ctx->depth_bias_changed = false;
+ 
+-   if (zink_program_has_descriptors(&ctx->mesh_program->base) && (BATCH_CHANGED || ctx->dd.push_state_changed[ZINK_PIPELINE_MESH] || ctx->dd.state_changed[ZINK_PIPELINE_MESH] || pipeline_changed))
++   if (zink_program_has_descriptors(&ctx->mesh_program->base) && (BATCH_CHANGED || ctx->dd.push_state_changed[ZINK_PIPELINE_MESH] || ctx->dd.push_offset_changed[ZINK_PIPELINE_MESH] || ctx->dd.state_changed[ZINK_PIPELINE_MESH] || ctx->dd.ubo_offset_changed[ZINK_PIPELINE_MESH] || pipeline_changed))
+       zink_descriptors_update(ctx, ZINK_PIPELINE_MESH);
+ 
+    if (ctx->di.any_bindless_dirty &&
+@@ -1138,7 +1154,7 @@ zink_draw_mesh_tasks(struct pipe_context *pctx, const struct pipe_grid_info *inf
+       zink_select_draw_vbo(ctx);
+    }
+    /* flush if there's >100k draws */
+-   if (!ctx->unordered_blitting && (unlikely(work_count >= 30000) || ctx->oom_flush))
++   if (!ctx->unordered_blitting && (unlikely(work_count >= 100000) || ctx->oom_flush))
+       pctx->flush(pctx, NULL, 0);
+ }
+ 
+@@ -1317,7 +1333,7 @@ zink_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+       zink_select_launch_grid(ctx);
+    }
+ 
+-   if (zink_program_has_descriptors(&ctx->curr_compute->base) && (BATCH_CHANGED || ctx->dd.push_state_changed[1] || ctx->dd.state_changed[1] || pipeline_changed))
++   if (zink_program_has_descriptors(&ctx->curr_compute->base) && (BATCH_CHANGED || ctx->dd.push_state_changed[1] || ctx->dd.push_offset_changed[1] || ctx->dd.state_changed[1] || ctx->dd.ubo_offset_changed[1] || pipeline_changed))
+       zink_descriptors_update(ctx, ZINK_PIPELINE_COMPUTE);
+    if (ctx->di.any_bindless_dirty && ctx->curr_compute->base.dd.bindless)
+       zink_descriptors_update_bindless(ctx);
+@@ -1334,7 +1350,7 @@ zink_launch_grid(struct pipe_context *pctx, const struct pipe_grid_info *info)
+    bs->has_work = true;
+    ctx->last_work_was_compute = true;
+    /* flush if there's >100k computes */
+-   if (!ctx->unordered_blitting && (unlikely(ctx->work_count >= 30000) || ctx->oom_flush))
++   if (!ctx->unordered_blitting && (unlikely(ctx->work_count >= 100000) || ctx->oom_flush))
+       pctx->flush(pctx, NULL, 0);
+ }
+ 
+diff --git a/src/gallium/drivers/zink/zink_fence.c b/src/gallium/drivers/zink/zink_fence.c
+index 2fb2372..9273444 100644
+--- a/src/gallium/drivers/zink/zink_fence.c
++++ b/src/gallium/drivers/zink/zink_fence.c
+@@ -200,6 +200,12 @@ zink_fence_finish(struct zink_screen *screen, struct pipe_context *pctx, struct
+        (!fence->submitted && submit_diff))
+       return true;
+ 
++   /* A deferred fence can still name the current, unsubmitted batch.
++    * A zero-timeout observation must not turn timeline value zero into
++    * completion, or wait for a submission that the caller forbids flushing. */
++   if (!timeout_ns && !fence->submitted && !submit_diff)
++      return false;
++
+    return fence_wait(screen, fence, timeout_ns);
+ }
+ 
+diff --git a/src/gallium/drivers/zink/zink_pipeline.c b/src/gallium/drivers/zink/zink_pipeline.c
+index a5363a9..c616062 100644
+--- a/src/gallium/drivers/zink/zink_pipeline.c
++++ b/src/gallium/drivers/zink/zink_pipeline.c
+@@ -38,6 +38,24 @@
+ 
+ #define GFX_INPUT_MESH 32
+ 
++/* Rust/native policy accepts only single-sample attachments in mixed mode.
++ * Both monolithic and output-library pipelines carry the actual attachment
++ * sample count instead of assuming it equals the rasterization sample count. */
++static void
++lightning_attachment_samples(const struct zink_gfx_pipeline_state *state,
++                            VkAttachmentSampleCountInfoNV *info,
++                            VkSampleCountFlagBits *colors)
++{
++   memset(info, 0, sizeof(*info));
++   info->sType = VK_STRUCTURE_TYPE_ATTACHMENT_SAMPLE_COUNT_INFO_NV;
++   info->pNext = &state->rendering_info;
++   info->colorAttachmentCount = state->rendering_info.colorAttachmentCount;
++   info->pColorAttachmentSamples = colors;
++   info->depthStencilAttachmentSamples = VK_SAMPLE_COUNT_1_BIT;
++   for (unsigned slot = 0; slot < info->colorAttachmentCount; ++slot)
++      colors[slot] = VK_SAMPLE_COUNT_1_BIT;
++}
++
+ VkPipeline
+ zink_create_gfx_pipeline(struct zink_screen *screen,
+                          struct zink_gfx_program *prog,
+@@ -117,7 +135,9 @@ zink_create_gfx_pipeline(struct zink_screen *screen,
+    ms_state.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    ms_state.rasterizationSamples = state->rast_samples + 1;
+    if (state->blend_state) {
+-      ms_state.alphaToCoverageEnable = state->blend_state->alpha_to_coverage;
++      ms_state.alphaToCoverageEnable = state->blend_state->alpha_to_coverage &&
++            !(state->lightning_forced_samples && state->rendering_info.colorAttachmentCount &&
++              state->rast_samples + 1 == state->lightning_forced_samples);
+       if (state->blend_state->alpha_to_one && !screen->info.feats.features.alphaToOne) {
+          static bool warned = false;
+          warn_missing_feature(warned, "alphaToOne");
+@@ -214,6 +234,8 @@ zink_create_gfx_pipeline(struct zink_screen *screen,
+       VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+    };
+    unsigned state_count = 4;
++   if (zink_dynamic_rasterization_stream(screen))
++      dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_RASTERIZATION_STREAM_EXT;
+    if (state->custom_sample_locations) {
+       dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_EXT;
+       ms_state.pNext = &pslsci;
+@@ -369,6 +391,12 @@ zink_create_gfx_pipeline(struct zink_screen *screen,
+       pci.flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
+    pci.layout = prog->base.layout;
+    pci.pNext = &state->rendering_info;
++   VkAttachmentSampleCountInfoNV mixed_samples;
++   VkSampleCountFlagBits color_samples[PIPE_MAX_COLOR_BUFS];
++   if (state->lightning_forced_samples > 1 && state->rendering_info.colorAttachmentCount) {
++      lightning_attachment_samples(state, &mixed_samples, color_samples);
++      pci.pNext = &mixed_samples;
++   }
+    if (!is_mesh) {
+       if (needs_vi)
+          pci.pVertexInputState = &vertex_input_state;
+@@ -515,6 +543,13 @@ zink_create_gfx_pipeline_output(struct zink_screen *screen, struct zink_gfx_pipe
+       VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT,
+    };
+ 
++   VkAttachmentSampleCountInfoNV mixed_samples;
++   VkSampleCountFlagBits color_samples[PIPE_MAX_COLOR_BUFS];
++   if (state->lightning_forced_samples > 1 && state->rendering_info.colorAttachmentCount) {
++      lightning_attachment_samples(state, &mixed_samples, color_samples);
++      gplci.pNext = &mixed_samples;
++   }
++
+    VkPipelineColorBlendStateCreateInfo blend_state = {0};
+    blend_state.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    if (state->rast_attachment_order)
+@@ -522,6 +557,7 @@ zink_create_gfx_pipeline_output(struct zink_screen *screen, struct zink_gfx_pipe
+ 
+    VkPipelineMultisampleStateCreateInfo ms_state = {0};
+    ms_state.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
++   ms_state.rasterizationSamples = state->rast_samples + 1;
+    if (state->force_persample_interp) {
+       ms_state.sampleShadingEnable = VK_TRUE;
+       ms_state.minSampleShading = 1.0;
+@@ -569,7 +605,9 @@ zink_create_gfx_pipeline_output(struct zink_screen *screen, struct zink_gfx_pipe
+          blend_state.logicOpEnable = state->blend_state->logicop_enable;
+          blend_state.logicOp = state->blend_state->logicop_func;
+ 
+-         ms_state.alphaToCoverageEnable = state->blend_state->alpha_to_coverage;
++         ms_state.alphaToCoverageEnable = state->blend_state->alpha_to_coverage &&
++            !(state->lightning_forced_samples && state->rendering_info.colorAttachmentCount &&
++              state->rast_samples + 1 == state->lightning_forced_samples);
+          if (state->blend_state->alpha_to_one && !screen->info.feats.features.alphaToOne) {
+             static bool warned = false;
+             warn_missing_feature(warned, "alphaToOne");
+@@ -781,6 +819,8 @@ create_gfx_pipeline_library(struct zink_screen *screen, struct zink_shader_objec
+       VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+    };
+    unsigned state_count = 3;
++   if (zink_dynamic_rasterization_stream(screen))
++      dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_RASTERIZATION_STREAM_EXT;
+    dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT;
+    dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT;
+    dynamicStateEnables[state_count++] = VK_DYNAMIC_STATE_DEPTH_BOUNDS;
+@@ -987,7 +1027,7 @@ zink_find_or_create_output_ds3(struct zink_context *ctx)
+    struct set_entry *he = _mesa_set_search_pre_hashed(&ctx->gfx_outputs, hash, &ctx->gfx_pipeline_state);
+    if (!he) {
+       struct zink_gfx_output_key *okey = rzalloc(ctx, struct zink_gfx_output_key);
+-      memcpy(okey, &ctx->gfx_pipeline_state, sizeof(uint32_t));
++      memcpy(okey, &ctx->gfx_pipeline_state, offsetof(struct zink_gfx_output_key, sample_mask));
+       okey->pipeline = zink_create_gfx_pipeline_output(zink_screen(ctx->base.screen), &ctx->gfx_pipeline_state);
+       he = _mesa_set_add_pre_hashed(&ctx->gfx_outputs, hash, okey);
+    }
+diff --git a/src/gallium/drivers/zink/zink_program.c b/src/gallium/drivers/zink/zink_program.c
+index ca4a6f9..7363e57 100644
+--- a/src/gallium/drivers/zink/zink_program.c
++++ b/src/gallium/drivers/zink/zink_program.c
+@@ -24,6 +24,7 @@
+ #include "zink_program.h"
+ 
+ #include "zink_compiler.h"
++#include "../../frontends/d3d10umd/ForcedSamplesPolicy.h"
+ #include "zink_context.h"
+ #include "zink_descriptors.h"
+ #include "zink_helpers.h"
+@@ -565,7 +566,7 @@ uint32_t
+ hash_gfx_output_ds3(const void *key)
+ {
+    const uint8_t *data = key;
+-   return _mesa_hash_data(data, sizeof(uint32_t));
++   return _mesa_hash_data(data, offsetof(struct zink_gfx_output_key, sample_mask));
+ }
+ 
+ static bool
+@@ -573,7 +574,7 @@ equals_gfx_output_ds3(const void *a, const void *b)
+ {
+    const uint8_t *da = a;
+    const uint8_t *db = b;
+-   return !memcmp(da, db, sizeof(uint32_t));
++   return !memcmp(da, db, offsetof(struct zink_gfx_output_key, sample_mask));
+ }
+ 
+ uint32_t
+@@ -2186,11 +2187,21 @@ zink_update_fs_key_samples(struct zink_context *ctx)
+ {
+    if (!ctx->gfx_stages[MESA_SHADER_FRAGMENT])
+       return;
+-   if (zink_shader_uses_samples(ctx->gfx_stages[MESA_SHADER_FRAGMENT])) {
+-      bool samples = zink_get_fs_base_key(ctx)->samples;
+-      if (samples != (ctx->fb_state.samples > 1))
+-         zink_set_fs_base_key(ctx)->samples = ctx->fb_state.samples > 1;
++   unsigned forced = ctx->gfx_pipeline_state.lightning_forced_samples;
++   bool samples = forced || (ctx->fb_state.samples > 1 &&
++                              zink_shader_uses_samples(ctx->gfx_stages[MESA_SHADER_FRAGMENT]));
++   if (zink_get_fs_base_key(ctx)->samples != samples)
++      zink_set_fs_base_key(ctx)->samples = samples;
++   unsigned tir = 0;
++   if (forced && ctx->fb_state.nr_cbufs) {
++      if (forced == 1 && ctx->fb_state.samples > 1)
++         tir = QLG_TIR_MODE_CENTER_INPUT; /* Center-sampled MSAA output; keep output sample identities. */
++      else
++         tir = ctx->gfx_pipeline_state.blend_state &&
++               ctx->gfx_pipeline_state.blend_state->alpha_to_coverage ? QLG_TIR_MODE_SINGLE_OUTPUT_ALPHA : QLG_TIR_MODE_SINGLE_OUTPUT;
+    }
++   if (zink_get_fs_base_key(ctx)->lightning_tir != tir)
++      zink_set_fs_base_key(ctx)->lightning_tir = tir;
+ }
+ 
+ void zink_update_gs_key_rectangular_line(struct zink_context *ctx)
+@@ -2631,7 +2642,7 @@ zink_program_init(struct zink_context *ctx)
+    else
+       _mesa_set_init(&ctx->gfx_outputs, ctx, hash_gfx_output, equals_gfx_output);
+    /* validate struct packing */
+-   STATIC_ASSERT(offsetof(struct zink_gfx_output_key, sample_mask) == sizeof(uint32_t));
++   STATIC_ASSERT(offsetof(struct zink_gfx_output_key, sample_mask) == 2 * sizeof(uint32_t));
+    STATIC_ASSERT(offsetof(struct zink_gfx_pipeline_state, vertex_buffers_enabled_mask) - offsetof(struct zink_gfx_pipeline_state, input) ==
+                  offsetof(struct zink_gfx_input_key, vertex_buffers_enabled_mask) - offsetof(struct zink_gfx_input_key, input));
+    STATIC_ASSERT(offsetof(struct zink_gfx_pipeline_state, vertex_strides) - offsetof(struct zink_gfx_pipeline_state, input) ==
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index 404dd0e..d48c1c5 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -914,6 +914,13 @@ get_export_flags(struct zink_screen *screen, const struct pipe_resource *templ,
+          UNREACHABLE("unknown handle type");
+    }
+    if (needs_export) {
++#ifdef _WIN32
++      /* Qemu Lightning: Windows imports are opaque Win32 handles. */
++      if (alloc_info->whandle) {
++         alloc_info->external = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
++         alloc_info->export_types |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
++      } else
++#endif
+       if (alloc_info->whandle && alloc_info->whandle->type == ZINK_EXTERNAL_MEMORY_HANDLE) {
+          alloc_info->external = ZINK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_BIT;
+       } else if (screen->info.have_EXT_external_memory_dma_buf) {
+@@ -931,6 +938,11 @@ get_export_flags(struct zink_screen *screen, const struct pipe_resource *templ,
+    /* we may export WINSYS_HANDLE_TYPE_FD handle which is dma-buf */
+    if (templ->bind & PIPE_BIND_SHARED && screen->info.have_EXT_external_memory_dma_buf)
+       alloc_info->export_types |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++#ifdef _WIN32
++   /* Qemu Lightning: shared resources export Win32 opaque handles. */
++   if (templ->bind & PIPE_BIND_SHARED && screen->info.have_KHR_external_memory_win32)
++      alloc_info->export_types |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
++#endif
+    return true;
+ }
+ 
+@@ -1007,15 +1019,9 @@ allocate_bo(struct zink_screen *screen, const struct pipe_resource *templ,
+    };
+ 
+    if (alloc_info->whandle) {
+-      HANDLE source_target = GetCurrentProcess();
+-      HANDLE out_handle;
+-
+-      bool result = DuplicateHandle(source_target, alloc_info->whandle->handle, source_target, &out_handle, 0, false, DUPLICATE_SAME_ACCESS);
+-
+-      if (!result || !out_handle) {
+-         mesa_loge("ZINK: failed to DuplicateHandle with winerr: %08x\n", (int)GetLastError());
+-         return roc_fail_and_cleanup_object;
+-      }
++      /* Qemu Lightning: the handle is a host renderer id the Venus driver
++       * resolves, not a kernel object, so it is not duplicated. */
++      HANDLE out_handle = alloc_info->whandle->handle;
+ 
+       imfi.pNext = NULL;
+       imfi.handleType = alloc_info->external;
+@@ -1367,7 +1373,9 @@ create_image(struct zink_screen *screen, struct zink_resource_object *obj,
+          idfmlci.drmFormatModifierCount = modifiers_count;
+          idfmlci.pDrmFormatModifiers = modifiers;
+          ici.pNext = &idfmlci;
+-      } else if (ici.tiling == VK_IMAGE_TILING_OPTIMAL) {
++      } else if (ici.tiling == VK_IMAGE_TILING_OPTIMAL &&
++                 !(alloc_info->export_types & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT)) {
++         /* Opaque handles (Qemu Lightning) do support optimal tiling. */
+          alloc_info->shared = false;
+       }
+    } else if (alloc_info->user_mem) {
+@@ -2035,6 +2043,23 @@ zink_resource_from_handle(struct pipe_screen *pscreen,
+                  struct winsys_handle *whandle,
+                  unsigned usage)
+ {
++#ifdef _WIN32
++   /* Qemu Lightning: opaque Win32 imports keep the exporter's tiling; the
++    * template must match the exporter's image exactly. */
++   struct pipe_resource *imported = resource_create(pscreen, templ, whandle, usage,
++                                                    NULL, 0, NULL, NULL);
++   if (imported && imported->target != PIPE_BUFFER) {
++      struct zink_resource *res = zink_resource(imported);
++      /* The opaque image was released in GENERAL by the exporting device.
++       * Treating it as a DMA-BUF/PREINITIALIZED image loses tiled contents. */
++      res->dmabuf = false;
++      res->layout = VK_IMAGE_LAYOUT_GENERAL;
++      res->queue = VK_QUEUE_FAMILY_EXTERNAL;
++      res->valid = true;
++      res->obj->immutable_handle = true;
++   }
++   return imported;
++#endif
+ #ifdef ZINK_USE_DMABUF
+    if (whandle->modifier != DRM_FORMAT_MOD_INVALID &&
+        !zink_screen(pscreen)->info.have_EXT_image_drm_format_modifier)
+@@ -2420,6 +2445,8 @@ zink_buffer_map(struct pipe_context *pctx,
+                         (struct pipe_resource **)&trans->staging_res, (void **)&ptr);
+             trans->offset = offset;
+          }
++         if (!trans->staging_res)
++            goto fail;
+          res = zink_resource(trans->staging_res);
+          usage |= PIPE_MAP_UNSYNCHRONIZED;
+          map_offset = trans->offset;
+@@ -2430,12 +2457,16 @@ zink_buffer_map(struct pipe_context *pctx,
+       }
+    } else if (usage & ZINK_MAP_QBO) {
+       usage |= PIPE_MAP_UNSYNCHRONIZED;
+-   } else if (usage & PIPE_MAP_DONTBLOCK) {
+-      /* sparse/device-local will always need to wait since it has to copy */
+-      if (!res->obj->host_visible)
+-         goto success;
+-      if (!zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_WRITE))
+-         goto success;
++   } else if ((usage & PIPE_MAP_DONTBLOCK) &&
++              !zink_resource_usage_check_completion(screen, res,
++                  usage & PIPE_MAP_WRITE ? ZINK_RESOURCE_ACCESS_RW :
++                                           ZINK_RESOURCE_ACCESS_WRITE)) {
++      /* Qemu Lightning: fail only while the GPU still uses the buffer. An
++       * idle buffer that is not host-visible maps through staging below;
++       * failing it as well would make D3D DO_NOT_WAIT polls spin forever.
++       * Destroy the transfer: returning it with no mapping leaks it. */
++      goto fail;
++   } else if ((usage & PIPE_MAP_DONTBLOCK) && res->obj->host_visible) {
+       usage |= PIPE_MAP_UNSYNCHRONIZED;
+    } else if ((usage & PIPE_MAP_READ) && !(usage & PIPE_MAP_PERSISTENT) && !host_mem_type_check) {
+       /* any read, non-HV write, or unmappable that reaches this point needs staging */
+@@ -2548,6 +2579,13 @@ zink_image_map(struct pipe_context *pctx,
+    struct zink_resource *res = zink_resource(pres);
+    if (res->unflushed_transient)
+       res = res->transient;
++   /* Qemu Lightning: a nonblocking map of an image the GPU still uses fails
++    * instead of waiting (D3D DO_NOT_WAIT). */
++   if ((usage & PIPE_MAP_DONTBLOCK) && !(usage & PIPE_MAP_UNSYNCHRONIZED) &&
++       !zink_resource_usage_check_completion(screen, res,
++           usage & PIPE_MAP_WRITE ? ZINK_RESOURCE_ACCESS_RW :
++                                    ZINK_RESOURCE_ACCESS_WRITE))
++      return NULL;
+    struct zink_transfer *trans = create_transfer(ctx, pres, usage, box);
+    if (!trans)
+       return NULL;
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index 732bdcd..32e76e0 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -330,6 +330,11 @@ disk_cache_init(struct zink_screen *screen)
+    unsigned shader_debug_flags = zink_debug & ZINK_DEBUG_COMPACT;
+    _mesa_blake3_update(&ctx, &shader_debug_flags, sizeof(shader_debug_flags));
+ 
++   /* Private descriptor-layout changes must invalidate cached shader bindings
++    * even on Windows toolchains without an ELF build ID. */
++   const uint32_t descriptor_limits[] = {ZINK_MAX_SHADER_IMAGES, ZINK_MAX_SHADER_RESOURCES};
++   _mesa_blake3_update(&ctx, descriptor_limits, sizeof(descriptor_limits));
++
+    /* add in these shader keys */
+    _mesa_blake3_update(&ctx, &screen->driver_compiler_workarounds, sizeof(screen->driver_compiler_workarounds));
+ 
+@@ -3108,6 +3113,8 @@ init_driver_workarounds(struct zink_screen *screen)
+    default:
+       break;
+    }
++   if (zink_driver_is_venus(screen))
++      screen->info.have_KHR_push_descriptor = false;
+ 
+    screen->driver_workarounds.can_2d_view_sparse = true;
+    switch (zink_driverid(screen)) {
+@@ -3365,7 +3372,12 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+ 
+    u_trace_state_init();
+ 
++#if defined(_WIN32) && defined(QEMU_LIGHTNING_D3D_LOADER)
++   extern struct util_dl_library *qlg_d3d_load_vulkan(void);
++   screen->loader_lib = qlg_d3d_load_vulkan();
++#else
+    screen->loader_lib = util_dl_open(VK_LIBNAME);
++#endif
+    if (!screen->loader_lib) {
+       if (!screen->driver_name_is_inferred)
+          mesa_loge("ZINK: failed to load "VK_LIBNAME);
+diff --git a/src/gallium/drivers/zink/zink_screen.h b/src/gallium/drivers/zink/zink_screen.h
+index 7e6ce00..d781d45 100644
+--- a/src/gallium/drivers/zink/zink_screen.h
++++ b/src/gallium/drivers/zink/zink_screen.h
+@@ -37,6 +37,17 @@ void
+ zink_init_screen_pipeline_libs(struct zink_screen *screen);
+ 
+ 
++/* Qemu Lightning: only enabled features permit recording this dynamic state.
++ * Static pipelines, pipeline libraries and command replay use the same gate. */
++static inline bool
++zink_dynamic_rasterization_stream(const struct zink_screen *screen)
++{
++   return screen->info.have_EXT_transform_feedback &&
++          screen->info.tf_feats.transformFeedback && screen->info.tf_feats.geometryStreams &&
++          screen->info.have_EXT_extended_dynamic_state3 &&
++          screen->info.dynamic_state3_feats.extendedDynamicState3RasterizationStream;
++}
++
+ /* update last_finished to account for batch_id wrapping */
+ static inline void
+ zink_screen_update_last_finished(struct zink_screen *screen, uint64_t batch_id)
+diff --git a/src/gallium/drivers/zink/zink_shader_keys.h b/src/gallium/drivers/zink/zink_shader_keys.h
+index ea88300..6010c8c 100644
+--- a/src/gallium/drivers/zink/zink_shader_keys.h
++++ b/src/gallium/drivers/zink/zink_shader_keys.h
+@@ -86,7 +86,7 @@ struct zink_fs_key_base {
+    bool force_persample_interp : 1;
+    bool fbfetch_ms : 1;
+    bool shadow_needs_shader_swizzle : 1; //append zink_zs_swizzle_key after the key data
+-   uint8_t pad : 2;
++   uint8_t lightning_tir : 2;
+    uint8_t coord_replace_bits;
+ };
+ 
+diff --git a/src/gallium/drivers/zink/zink_state.c b/src/gallium/drivers/zink/zink_state.c
+index e1d1d65..3c8256c 100644
+--- a/src/gallium/drivers/zink/zink_state.c
++++ b/src/gallium/drivers/zink/zink_state.c
+@@ -392,6 +392,8 @@ zink_bind_blend_state(struct pipe_context *pctx, void *cso)
+       }
+ 
+    }
++   zink_update_fs_key_samples(ctx);
++
+ }
+ 
+ static void
+@@ -732,6 +734,22 @@ zink_bind_rasterizer_state(struct pipe_context *pctx, void *cso)
+       if (!screen->optimal_keys)
+          zink_update_gs_key_rectangular_line(ctx);
+    }
++   /* Native utility draws bind their own zero-initialized CSO; restoring the
++    * application's CSO restores its forced sample count and shader key too. */
++   unsigned forced = ctx->rast_state ? ctx->rast_state->lightning_forced_samples : 0;
++   if (ctx->gfx_pipeline_state.lightning_forced_samples != forced) {
++      ctx->gfx_pipeline_state.lightning_forced_samples = forced;
++      ctx->blend_state_changed = true;
++      ctx->ds3_states |= BITFIELD_BIT(ZINK_DS3_BLEND_A2C);
++      struct pipe_framebuffer_state fb = ctx->fb_state;
++      if (!fb.nr_cbufs && !fb.zsbuf.texture)
++         fb.samples = MAX2(forced, 1);
++      pctx->set_sample_locations(pctx, 0, NULL);
++      pctx->set_framebuffer_state(pctx, &fb);
++      ctx->gfx_pipeline_state.dirty = ctx->gfx_pipeline_state.mesh_dirty = true;
++      zink_update_fs_key_samples(ctx);
++   }
++
+ }
+ 
+ static void
+diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
+index f948c46..57f838a 100644
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -79,7 +79,8 @@
+ /* number of descriptors to allocate in a pool */
+ #define MAX_LAZY_DESCRIPTORS 500
+ /* explicit clamping because descriptor caching used to exist */
+-#define ZINK_MAX_SHADER_IMAGES 32
++#define ZINK_MAX_SHADER_IMAGES PIPE_MAX_SHADER_IMAGES
++#define ZINK_MAX_SHADER_RESOURCES MAX2(PIPE_MAX_SAMPLERS, ZINK_MAX_SHADER_IMAGES)
+ /* total number of bindless ids that can be allocated */
+ #define ZINK_MAX_BINDLESS_HANDLES 1024
+ 
+@@ -347,9 +348,11 @@ struct zink_rasterizer_hw_state {
+    unsigned pv_last:1;
+    unsigned line_stipple_enable:1;
+    unsigned clip_halfz:1;
++   unsigned rasterization_stream:2;
+ };
+ 
+ struct zink_rasterizer_state {
++   uint32_t lightning_forced_samples;
+    struct pipe_rasterizer_state base;
+    bool offset_fill;
+    float offset_units, offset_clamp, offset_scale;
+@@ -438,6 +441,8 @@ struct zink_descriptor_data {
+    bool bindless_init;
+    bool has_fbfetch;
+    bool push_state_changed[ZINK_PIPELINE_MAX]; //gfx, compute, mesh
++   bool push_offset_changed[ZINK_PIPELINE_MAX]; //gfx, compute, mesh
++   bool ubo_offset_changed[ZINK_PIPELINE_MAX]; //gfx, compute, mesh
+    uint8_t state_changed[ZINK_PIPELINE_MAX]; //gfx, compute, mesh
+    struct zink_descriptor_layout_key *push_layout_keys[ZINK_PIPELINE_MAX]; //gfx, compute
+    struct zink_descriptor_layout *push_dsl[ZINK_PIPELINE_MAX]; //gfx, compute
+@@ -477,6 +482,8 @@ struct zink_descriptor_data {
+ struct zink_program_descriptor_data {
+    bool bindless;
+    bool fbfetch;
++   bool dyn_ubo_set1;
++   uint8_t dyn_ubo_stage_count[MESA_SHADER_MESH_STAGES];
+    /* bitmask of ubo0 usage for stages */
+    uint8_t push_usage;
+    /* bitmask of which sets are used by the program */
+@@ -677,6 +684,7 @@ struct zink_batch_state {
+    bool has_work;
+    bool has_reordered_work;
+    bool has_unsync;
++   int8_t last_draw_mode_is_indexed;
+ };
+ 
+ static inline struct zink_batch_state *
+@@ -878,6 +886,7 @@ struct zink_gfx_pipeline_state {
+    uint32_t rast_attachment_order : 1;
+    uint32_t custom_sample_locations : 1;
+    uint32_t rp_state : 16;
++   uint32_t lightning_forced_samples;
+    VkSampleMask sample_mask;
+    uint32_t blend_id;
+ 
+@@ -1068,6 +1077,7 @@ struct zink_gfx_output_key {
+    };
+ 
+    /* TODO: compress these */
++   uint32_t lightning_forced_samples;
+    VkSampleMask sample_mask;
+    uint32_t blend_id;
+    VkPipeline pipeline;
+@@ -1290,7 +1300,7 @@ struct zink_resource {
+       };
+    };
+    uint32_t sampler_binds[MESA_SHADER_MESH_STAGES];
+-   uint32_t image_binds[MESA_SHADER_MESH_STAGES];
++   uint64_t image_binds[MESA_SHADER_MESH_STAGES];
+    uint16_t sampler_bind_count[2]; //gfx, compute
+    uint16_t image_bind_count[2]; //gfx, compute
+    uint16_t write_bind_count[2]; //gfx, compute
+@@ -1905,6 +1915,7 @@ struct zink_context {
+       union {
+          struct {
+             VkDescriptorBufferInfo ubos[MESA_SHADER_MESH_STAGES][PIPE_MAX_CONSTANT_BUFFERS];
++            VkDescriptorBufferInfo dyn_ubos[MESA_SHADER_MESH_STAGES][PIPE_MAX_CONSTANT_BUFFERS];
+             VkDescriptorBufferInfo ssbos[MESA_SHADER_MESH_STAGES][PIPE_MAX_SHADER_BUFFERS];
+             VkBufferView tbos[MESA_SHADER_MESH_STAGES][PIPE_MAX_SAMPLERS];
+             VkBufferView texel_images[MESA_SHADER_MESH_STAGES][ZINK_MAX_SHADER_IMAGES];
+@@ -1923,7 +1934,7 @@ struct zink_context {
+       /* the current state of the zs swizzle data */
+       struct zink_zs_swizzle_key zs_swizzle[MESA_SHADER_MESH_STAGES];
+ 
+-      struct zink_resource *descriptor_res[ZINK_DESCRIPTOR_BASE_TYPES][MESA_SHADER_MESH_STAGES][PIPE_MAX_SAMPLERS];
++      struct zink_resource *descriptor_res[ZINK_DESCRIPTOR_BASE_TYPES][MESA_SHADER_MESH_STAGES][ZINK_MAX_SHADER_RESOURCES];
+ 
+       struct {
+          struct util_idalloc tex_slots; //img, buffer
+@@ -1988,6 +1999,11 @@ struct zink_context {
+    bool rasterizer_discard_changed : 1;
+    bool rp_tc_info_updated : 1;
+    bool last_work_was_compute : 1;
++
++   /* Lightning: immediate D3D indexed-indirect binding offset. The target
++    * scopes this to one draw and invalidates the index binding cache. */
++   unsigned lightning_index_buffer_offset;
++   VkBuffer lightning_index_vk_buffer;
+ };
+ 
+ static inline struct zink_context *
+diff --git a/src/gallium/targets/d3d10umd/d3d10_gdi.c b/src/gallium/targets/d3d10umd/d3d10_gdi.c
+index cafc790..2ee9b59 100644
+--- a/src/gallium/targets/d3d10umd/d3d10_gdi.c
++++ b/src/gallium/targets/d3d10umd/d3d10_gdi.c
+@@ -29,11 +29,17 @@
+ 
+ #include "util/u_debug.h"
+ #include "target-helpers/inline_debug_helper.h"
+-#include "llvmpipe/lp_public.h"
+-#include "softpipe/sp_public.h"
++#include "zink/zink_public.h"
+ #include "sw/gdi/gdi_sw_winsys.h"
+ 
+ #include "winddk_compat.h"
++#include "util/u_dl.h"
++#include <stdint.h>
++
++struct util_dl_library *qlg_d3d_load_vulkan(void);
++#include <stdio.h>
++#include <stdlib.h>
++#include <wchar.h>
+ #include <d3dkmthk.h>
+ 
+ extern struct pipe_screen *
+@@ -55,45 +61,87 @@ d3d10_gdi_release_hdc(void *winsys_drawable_handle, HDC hDC) {
+    ReleaseDC(hWnd, hDC);
+ }
+ 
+-struct pipe_screen *
+-d3d10_create_screen(void)
+-{
+-   const char *default_driver;
+-   const char *driver;
+-   struct pipe_screen *screen = NULL;
+-   struct sw_winsys *winsys;
++/* Driver-local loader paths support the Windows extended path limit. */
++#define LIGHTNING_PATH_CHARACTERS 32768
+ 
+-   winsys = gdi_create_sw_winsys(d3d10_gdi_acquire_hdc, d3d10_gdi_release_hdc);
+-   if(!winsys)
+-      goto no_winsys;
++/* Shell and packaged processes have no standard error, so Mesa and Vulkan
++ * loader errors would vanish. Only there, send them to a per-process log in
++ * the process's own temp folder, with loader errors and driver discovery. */
++static void
++d3d10_capture_diagnostics(void)
++{
++   HANDLE error = GetStdHandle(STD_ERROR_HANDLE);
++   WCHAR path[MAX_PATH];
++   DWORD length;
++   /* Crashing processes must not lose their last lines. */
++   setvbuf(stderr, NULL, _IONBF, 0);
++   if (error && error != INVALID_HANDLE_VALUE)
++      return;
++   length = GetTempPathW(MAX_PATH, path);
++   if (!length || length >= MAX_PATH - 48)
++      return;
++   swprintf(path + length, MAX_PATH - length, L"QemuLightningD3D10-%lu.log", GetCurrentProcessId());
++   if (_wfreopen(path, L"a", stderr)) {
++      setvbuf(stderr, NULL, _IONBF, 0);
++      if (!getenv("VK_LOADER_DEBUG"))
++         _putenv_s("VK_LOADER_DEBUG", "error,warn,driver");
++      fprintf(stderr, "QemuLightningD3D10: opening adapter\n");
++      fflush(stderr);
++   }
++}
+ 
+-#ifdef GALLIUM_LLVMPIPE
+-   default_driver = "llvmpipe";
++/* Resolve the loader from the signed driver-store package. The process DLL
++ * search order and any application-local Vulkan loader do not select it. */
++struct util_dl_library *
++qlg_d3d_load_vulkan(void)
++{
++   HMODULE module = NULL;
++   WCHAR path[LIGHTNING_PATH_CHARACTERS];
++   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                          GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                          (LPCWSTR)(uintptr_t)&qlg_d3d_load_vulkan, &module))
++      return NULL;
++   DWORD length = GetModuleFileNameW(module, path, LIGHTNING_PATH_CHARACTERS);
++   if (!length || length >= LIGHTNING_PATH_CHARACTERS)
++      return NULL;
++#ifdef _WIN64
++   static const WCHAR loader_name[] = L"vulkan-1.dll";
+ #else
+-   default_driver = "softpipe";
++   /* WOW64 loads beside the x64 payload, so it needs a distinct filename. */
++   static const WCHAR loader_name[] = L"vulkan-1-x86.dll";
+ #endif
++   WCHAR *name = wcsrchr(path, L'\\');
++   if (!name || (size_t)(name + 1 - path) +
++       sizeof(loader_name) / sizeof(loader_name[0]) > LIGHTNING_PATH_CHARACTERS)
++      return NULL;
++   wcscpy(name + 1, loader_name);
++   return (struct util_dl_library *)LoadLibraryExW(path, NULL,
++      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
++}
+ 
+-   driver = debug_get_option("GALLIUM_DRIVER", default_driver);
+-
+-#ifdef GALLIUM_LLVMPIPE
+-   if (strcmp(driver, "llvmpipe") == 0) {
+-      screen = llvmpipe_create_screen( winsys );
+-   }
+-#else
+-   (void)driver;
+-#endif
+ 
+-   if (screen == NULL) {
+-      screen = softpipe_create_screen( winsys );
+-   }
++/* Qemu Lightning: render through Zink on the Venus Vulkan ICD. A missing
++ * Vulkan device fails adapter open; no software rasterizer is substituted. */
++struct pipe_screen *
++d3d10_create_screen(void)
++{
++   struct sw_winsys *winsys;
++   struct pipe_screen *screen;
+ 
+-   if (screen == NULL)
+-      goto no_screen;
++   d3d10_capture_diagnostics();
+ 
+-   return debug_screen_wrap( screen );
++   winsys = gdi_create_sw_winsys(d3d10_gdi_acquire_hdc, d3d10_gdi_release_hdc);
++   if (!winsys)
++      return NULL;
++
++   screen = zink_create_screen(winsys, NULL);
++   if (!screen) {
++      fprintf(stderr, "QemuLightningD3D10: zink_create_screen failed\n");
++      fflush(stderr);
++      winsys->destroy(winsys);
++      return NULL;
++   }
+ 
+-no_screen:
+-   winsys->destroy(winsys);
+-no_winsys:
+-   return NULL;
++   return debug_screen_wrap(screen);
+ }
++
+diff --git a/src/gallium/targets/d3d10umd/meson.build b/src/gallium/targets/d3d10umd/meson.build
+index ab1cf05..787a111 100644
+--- a/src/gallium/targets/d3d10umd/meson.build
++++ b/src/gallium/targets/d3d10umd/meson.build
+@@ -12,17 +12,22 @@ libgallium_d3d10_def = custom_target(
+ gallium_d3d10_name = get_option('gallium-d3d10-dll-name')
+ libgallium_d3d10 = shared_library(
+   gallium_d3d10_name,
+-  ['d3d10_gdi.c'],
++  ['d3d10_gdi.c', 'd3d10_staging.c', 'd3d10_buffer_rtv.c', 'd3d10_context.c', 'd3d10_device_loss.c', 'd3d10_indexed_indirect.c', 'd3d10_rasterized_stream.c', 'd3d10_forced_samples.c', 'd3d10_resource_hazard.c', 'd3d10_rotated_blit.c', zink_device_info[0], zink_instance[0]],
+   vs_module_defs : libgallium_d3d10_def,
+   include_directories : [
+-    inc_include, inc_src, inc_gallium, inc_gallium_aux, inc_d3d10umd, inc_gallium_winsys, inc_gallium_winsys_sw, inc_gallium_drivers, inc_winddk
++    inc_include, inc_src, inc_gallium, inc_gallium_aux, inc_d3d10umd, inc_gallium_winsys, inc_gallium_winsys_sw, inc_gallium_drivers, inc_winddk,
++    inc_vulkan_util, include_directories('../../drivers/zink')
+   ],
+   link_whole : [libd3d10umd],
++  # Rust owns native command recording allocation, snapshots and list lifetime.
++  link_args : [join_paths(meson.project_source_root(),
++                         'src/virtio/vulkan/lightning/windows-transport.lib')],
+   link_with : [
+     libgallium, libwsgdi
+   ],
+   dependencies : [
+-    dep_ws2_32, idep_nir, driver_swrast, idep_mesautil
++    dep_ws2_32, idep_nir, driver_zink, idep_xmlconfig, idep_mesautil,
++    idep_vulkan_util_headers
+   ],
+   name_prefix: '',
+   install : true,
+diff --git a/src/util/u_queue.c b/src/util/u_queue.c
+index 1ccf4af..47f096b 100644
+--- a/src/util/u_queue.c
++++ b/src/util/u_queue.c
+@@ -519,8 +519,7 @@ static void
+ util_queue_finish_execute(void *data, void *gdata, int num_thread)
+ {
+    util_barrier *barrier = data;
+-   if (util_barrier_wait(barrier))
+-      util_barrier_destroy(barrier);
++   util_barrier_wait(barrier);
+ }
+ 
+ void
+@@ -724,6 +723,10 @@ util_queue_finish(struct util_queue *queue)
+       util_queue_fence_destroy(&fences[i]);
+    }
+ 
++   /* Every worker has returned from the barrier before its fence signals.
++    * The queue owner can now destroy the Windows mutex and condition variable.
++    */
++   util_barrier_destroy(&barrier);
+    free(fences);
+ }
+ 

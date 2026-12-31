@@ -209,7 +209,7 @@ DestroyDefaultStates(Device *pDevice)
    if (pDevice->default_rasterizer)
       DeleteRasterizerStateObjects(pipe, pDevice->default_rasterizer);
    if (pDevice->default_blend && pDevice->default_blend->handle)
-      pipe->delete_blend_state(pipe, pDevice->default_blend->handle);
+      DeleteBlendStateObjects(pipe, pDevice->default_blend);
    if (pDevice->default_depth_stencil && pDevice->default_depth_stencil->handle)
       DeleteDepthStencilStateObjects(pipe, pDevice->default_depth_stencil);
    free(pDevice->default_rasterizer);
@@ -770,19 +770,23 @@ IsShaderOnlyDepthView(DXGI_FORMAT format)
 
 static void
 AddFormatSupport11_1(D3D10DDI_HDEVICE hDevice, struct pipe_screen *screen,
-                     enum pipe_format format, UINT *pFormatCaps)
+                     DXGI_FORMAT dxgi_format, enum pipe_format format, UINT *pFormatCaps)
 {
    /* Qemu Lightning: the D3D11.1 interface also asks for vertex buffers,
     * typed buffer views, typed UAV writes, gather and logic ops (on
-    * unsigned-integer targets, as D3D11.1 defines them). No video bits. */
+    * unsigned-integer targets, as D3D11.1 defines them). No video bits.
+    * DXGI_FORMAT_A8_UNORM is backed by R8_UNORM for RTV/SRV; exclude IA vertex
+    * buffers, VkBufferView (no component swizzle), and UAV image writes. */
    if (!SUPPORT_D3D11_1 || !CastDevice(hDevice)->ddi_11_1)
       return;
-   if (screen->is_format_supported(screen, format, PIPE_BUFFER, 0, 0, PIPE_BIND_VERTEX_BUFFER))
-      *pFormatCaps |= D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER;
-   if (screen->is_format_supported(screen, format, PIPE_BUFFER, 0, 0, PIPE_BIND_SAMPLER_VIEW))
-      *pFormatCaps |= D3D11_1DDI_FORMAT_SUPPORT_BUFFER;
-   if (screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 0, 0, PIPE_BIND_SHADER_IMAGE))
-      *pFormatCaps |= D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES;
+   if (dxgi_format != DXGI_FORMAT_A8_UNORM) {
+      if (screen->is_format_supported(screen, format, PIPE_BUFFER, 0, 0, PIPE_BIND_VERTEX_BUFFER))
+         *pFormatCaps |= D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER;
+      if (screen->is_format_supported(screen, format, PIPE_BUFFER, 0, 0, PIPE_BIND_SAMPLER_VIEW))
+         *pFormatCaps |= D3D11_1DDI_FORMAT_SUPPORT_BUFFER;
+      if (screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 0, 0, PIPE_BIND_SHADER_IMAGE))
+         *pFormatCaps |= D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES;
+   }
    if (*pFormatCaps & D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE)
       *pFormatCaps |= D3D11_1DDI_FORMAT_SUPPORT_SHADER_GATHER;
    if ((*pFormatCaps & D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET) && util_format_is_pure_uint(format))
@@ -847,7 +851,7 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
 
    /* A depth plane can be loaded in shaders without being a depth target. */
    if (IsShaderOnlyDepthView(Format)) {
-      AddFormatSupport11_1(hDevice, screen, format, pFormatCaps);
+      AddFormatSupport11_1(hDevice, screen, Format, format, pFormatCaps);
       return;
    }
 
@@ -858,7 +862,7 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
    if (screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 4, 4, render_bind))
       *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET;
 
-   AddFormatSupport11_1(hDevice, screen, format, pFormatCaps);
+   AddFormatSupport11_1(hDevice, screen, Format, format, pFormatCaps);
 }
 
 

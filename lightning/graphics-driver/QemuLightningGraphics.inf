@@ -1,14 +1,14 @@
 ; Module: lightning.graphics_driver.private_installation
 ; Purpose: Describe the x64 Venus display adapter with Vulkan and Direct3D 10/11/12 UMDs.
 ; Created: 2026-10-09
-; Architecture: QemuLightningDriverInstall.exe (pure Rust) signs the SYS, ICD and catalog with a
-; development certificate on the target and submits this INF to PnP.
+; Architecture: Build-time signed flat driver package (`QemuLightningGraphics.cat`, `.sys`, UMDs)
+; installed directly by `QemuGuestSetup.exe` via Windows PnP.
 [Version]
 Signature="$WINDOWS NT$"
 Class=Display
 ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/31/2026,0.4.0.6
+DriverVer=12/31/2026,0.4.0.8
 CatalogFile=QemuLightningGraphics.cat
 PnpLockdown=1
 

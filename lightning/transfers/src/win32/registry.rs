@@ -11,6 +11,7 @@ use std::{io, ptr};
 const KEY_READ: u32 = 0x20019;
 const KEY_READ_WRITE: u32 = 0x2001f;
 const REG_SZ: u32 = 1;
+const REG_DWORD: u32 = 4;
 const MAX_REGISTRY_BYTES: usize = 32768;
 
 fn check_status(code: i32) -> io::Result<()> {
@@ -42,6 +43,25 @@ impl RegistryKey {
                 path_w.as_ptr(),
                 0,
                 KEY_READ,
+                &mut key,
+            )
+        };
+        if code == 0 && !key.is_null() {
+            Some(Self(key))
+        } else {
+            None
+        }
+    }
+
+    pub fn open_write_hklm(path: &str) -> Option<Self> {
+        let mut key = ptr::null_mut();
+        let path_w = wide(path);
+        let code = unsafe {
+            ffi::RegOpenKeyExW(
+                ffi::HKEY_LOCAL_MACHINE,
+                path_w.as_ptr(),
+                0,
+                KEY_READ_WRITE,
                 &mut key,
             )
         };
@@ -165,5 +185,17 @@ impl RegistryKey {
     pub fn set_string(&self, name: &str, value: &str) -> io::Result<()> {
         let bytes = wide(value).into_iter().flat_map(u16::to_le_bytes).collect();
         self.restore(name, &Some((REG_SZ, bytes)))
+    }
+
+    pub fn read_dword(&self, name: &str) -> Option<u32> {
+        let (kind, bytes) = self.read_raw(name).ok()??;
+        if kind != REG_DWORD || bytes.len() != 4 {
+            return None;
+        }
+        Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    pub fn set_dword(&self, name: &str, value: u32) -> io::Result<()> {
+        self.restore(name, &Some((REG_DWORD, value.to_le_bytes().to_vec())))
     }
 }

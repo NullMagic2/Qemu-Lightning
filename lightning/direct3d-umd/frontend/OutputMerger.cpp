@@ -205,6 +205,7 @@ CreateRenderTargetView(
    if (!desc.texture)
       pipe_resource_reference(&desc.texture, resource);
    pRTView->surface = desc;
+   pRTView->is_a8_unorm = pCreateRenderTargetView->Format == DXGI_FORMAT_A8_UNORM;
    pRTView->hRTRenderTargetView = hRTRenderTargetView;
    pRTView->owner = CastResource(pCreateRenderTargetView->hDrvResource);
    pRTView->next = pRTView->owner->render_views;
@@ -335,7 +336,8 @@ ClearRenderTargetView(D3D10DDI_HDEVICE hDevice,                      // IN
 
    RenderTargetView *view = CastRenderTargetView(hRenderTargetView);
    SyncBufferRenderTarget(pipe, view, false);
-   RenderTargetClearColor(surface->format, pColorRGBA, &clear_color);
+   const FLOAT a8_rgba[4] = {pColorRGBA[3], 0.0f, 0.0f, 0.0f};
+   RenderTargetClearColor(surface->format, view && view->is_a8_unorm ? a8_rgba : pColorRGBA, &clear_color);
 
    pipe->clear_render_target(pipe,
                              surface,
@@ -363,7 +365,8 @@ ClearRenderTargetViewRects(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRENDERTARGETVIEW 
 
    RenderTargetView *view = CastRenderTargetView(hRenderTargetView);
    SyncBufferRenderTarget(pipe, view, false);
-   RenderTargetClearColor(surface->format, pColorRGBA, &clear_color);
+   const FLOAT a8_rgba[4] = {pColorRGBA[3], 0.0f, 0.0f, 0.0f};
+   RenderTargetClearColor(surface->format, view && view->is_a8_unorm ? a8_rgba : pColorRGBA, &clear_color);
    if (!pRects || !NumRects) {
       pipe->clear_render_target(pipe, surface, &clear_color, 0, 0, width, height, true);
       SyncBufferRenderTarget(pipe, view, true);
@@ -750,7 +753,9 @@ CreateBlendState(D3D10DDI_HDEVICE hDevice,                     // IN
    }
 
    state.alpha_to_coverage = pBlendDesc->AlphaToCoverageEnable;
+   state.max_rt = MIN2(PIPE_MAX_COLOR_BUFS, D3D10_DDI_SIMULTANEOUS_RENDER_TARGET_COUNT) - 1;
 
+   memset(pBlendState, 0, sizeof *pBlendState);
    pBlendState->state = state;
    pBlendState->handle = pipe->create_blend_state(pipe, &state);
 }
@@ -825,9 +830,92 @@ CreateBlendStateLogicOp(D3D10DDI_HDEVICE hDevice, const D3D10_1_DDI_BLEND_DESC *
 
    state.logicop_enable = LogicOpEnable;
    state.logicop_func = LogicOpFunc;
+   state.max_rt = MIN2(PIPE_MAX_COLOR_BUFS, D3D10_DDI_SIMULTANEOUS_RENDER_TARGET_COUNT) - 1;
 
+   memset(pBlendState, 0, sizeof *pBlendState);
    pBlendState->state = state;
    pBlendState->handle = pipe->create_blend_state(pipe, &state);
+}
+
+
+static unsigned
+remapA8BlendFactor(unsigned factor)
+{
+   switch (factor) {
+   case PIPE_BLENDFACTOR_DST_ALPHA:
+      return PIPE_BLENDFACTOR_DST_COLOR;
+   case PIPE_BLENDFACTOR_INV_DST_ALPHA:
+      return PIPE_BLENDFACTOR_INV_DST_COLOR;
+   case PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE:
+      return PIPE_BLENDFACTOR_ONE;
+   case PIPE_BLENDFACTOR_CONST_COLOR:
+      return PIPE_BLENDFACTOR_CONST_ALPHA;
+   case PIPE_BLENDFACTOR_INV_CONST_COLOR:
+      return PIPE_BLENDFACTOR_INV_CONST_ALPHA;
+   case PIPE_BLENDFACTOR_SRC1_COLOR:
+      return PIPE_BLENDFACTOR_SRC1_ALPHA;
+   case PIPE_BLENDFACTOR_INV_SRC1_COLOR:
+      return PIPE_BLENDFACTOR_INV_SRC1_ALPHA;
+   default:
+      return factor;
+   }
+}
+
+
+void
+DeleteBlendStateObjects(struct pipe_context *pipe, BlendState *pState)
+{
+   if (pState->a8_handle) {
+      pipe->delete_blend_state(pipe, pState->a8_handle);
+      pState->a8_handle = NULL;
+      pState->a8_mask = 0;
+   }
+   pipe->delete_blend_state(pipe, pState->handle);
+   pState->handle = NULL;
+}
+
+
+void
+BindBlendState(Device *pDevice)
+{
+   struct pipe_context *pipe = pDevice->pipe;
+   BlendState *blend = pDevice->bound_blend ? pDevice->bound_blend : pDevice->default_blend;
+   const uint8_t mask = pDevice->a8_rtv_mask;
+
+   pDevice->bound_blend = blend;
+   if (!mask) {
+      pipe->bind_blend_state(pipe, blend->handle);
+      return;
+   }
+
+   if (blend->a8_mask != mask || !blend->a8_handle) {
+      if (blend->a8_handle) {
+         pipe->bind_blend_state(pipe, blend->handle);
+         pipe->delete_blend_state(pipe, blend->a8_handle);
+         blend->a8_handle = NULL;
+         blend->a8_mask = 0;
+      }
+      struct pipe_blend_state state = blend->state;
+      const unsigned max_rts = MIN2(PIPE_MAX_COLOR_BUFS, D3D10_DDI_SIMULTANEOUS_RENDER_TARGET_COUNT);
+      if (mask != ((1u << max_rts) - 1u))
+         state.independent_blend_enable = 1;
+      state.max_rt = max_rts - 1;
+      for (unsigned i = 0; i < max_rts; ++i) {
+         if (!(mask & (1u << i)))
+            continue;
+         state.rt[i].colormask = (state.rt[i].colormask & PIPE_MASK_A) ? PIPE_MASK_R : 0;
+         state.rt[i].rgb_func = state.rt[i].alpha_func;
+         state.rt[i].rgb_src_factor = remapA8BlendFactor(state.rt[i].alpha_src_factor);
+         state.rt[i].rgb_dst_factor = remapA8BlendFactor(state.rt[i].alpha_dst_factor);
+      }
+      blend->a8_handle = pipe->create_blend_state(pipe, &state);
+      if (!blend->a8_handle) {
+         pipe->bind_blend_state(pipe, blend->handle);
+         return;
+      }
+      blend->a8_mask = mask;
+   }
+   pipe->bind_blend_state(pipe, blend->a8_handle);
 }
 
 
@@ -856,9 +944,9 @@ DestroyBlendState(D3D10DDI_HDEVICE hDevice,           // IN
    /* Qemu Lightning: never delete a bound CSO; the default takes over. */
    if (pDevice->bound_blend == pBlendState) {
       pDevice->bound_blend = pDevice->default_blend;
-      pipe->bind_blend_state(pipe, pDevice->bound_blend->handle);
+      BindBlendState(pDevice);
    }
-   pipe->delete_blend_state(pipe, pBlendState->handle);
+   DeleteBlendStateObjects(pipe, pBlendState);
 }
 
 
@@ -886,7 +974,7 @@ SetBlendState(D3D10DDI_HDEVICE hDevice,      // IN
 
    /* Qemu Lightning: NULL selects the D3D default state. */
    pDevice->bound_blend = pBlendState ? pBlendState : pDevice->default_blend;
-   pipe->bind_blend_state(pipe, pDevice->bound_blend->handle);
+   BindBlendState(pDevice);
 
    /* The runtime substitutes {1, 1, 1, 1} for a NULL factor; do the same
     * should a NULL pointer ever reach the driver. */
@@ -933,6 +1021,7 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
 
    pDevice->has_buffer_targets = false;
    pDevice->fb.nr_cbufs = 0;
+   uint8_t a8_mask = 0;
    for (unsigned i = 0; i < RTargets; ++i) {
       RenderTargetView *view = CastRenderTargetView(phRenderTargetView[i]);
       pDevice->buffer_render_targets[i] = view && view->buffer ? view : NULL;
@@ -944,6 +1033,8 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
          pDevice->fb.nr_cbufs = i + 1;
          pDevice->fb.cbufs[i] = *psurf;
          pDevice->fb.cbufs[i].texture = old;
+         if (view && view->is_a8_unorm && i < 8)
+            a8_mask |= (uint8_t)(1u << i);
       }
       AssignPipeResource(pDevice->pipe, &pDevice->fb.cbufs[i].texture, next);
    }
@@ -951,6 +1042,10 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
    for (unsigned i = RTargets; i < PIPE_MAX_COLOR_BUFS; ++i) {
       pDevice->buffer_render_targets[i] = NULL;
       ReleasePipeResource(pDevice->pipe, &pDevice->fb.cbufs[i].texture);
+   }
+   if (a8_mask != pDevice->a8_rtv_mask) {
+      pDevice->a8_rtv_mask = a8_mask;
+      BindBlendState(pDevice);
    }
 
    struct pipe_surface *zsbuf = CastPipeDepthStencilView(hDepthStencilView);

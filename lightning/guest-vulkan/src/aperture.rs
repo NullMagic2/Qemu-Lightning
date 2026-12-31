@@ -81,6 +81,9 @@ impl Aperture {
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
+    pub fn has_mapping(&self, resource: u64) -> bool {
+        self.mappings.contains_key(&resource)
+    }
     /// The receiver must install the real descriptor-backed region before
     /// returning success to the Windows process. A reservation alone is not a
     /// successful map, and any receiver failure must revoke before releasing it.

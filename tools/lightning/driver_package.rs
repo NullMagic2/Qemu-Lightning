@@ -1,48 +1,43 @@
 //! Module: lightning.tools.driver_package
-//! Purpose: Assemble the Windows driver package and emit self-extracting setup.exe in pure Rust.
+//! Purpose: Assemble and sign the flat Windows graphics driver package for QemuGuestSetup.exe.
 //! Created: 2026-10-09
-//! Architecture: Collects the miniport image, INF, ICD, the native 64-bit Rust setup engine
-//! (`QemuLightningDriverInstall.exe`) and optional loader/Direct3D bridge DLLs, then packs them
-//! into a single self-extracting `setup.exe` (`QLPKG001` footer) with zero NSIS/PowerShell dependency.
+//! Architecture: Publishes only signed driver data/binaries (`INF`, `CAT`, `CER`, `SYS`, `DLL`,
+//! `JSON`) into `share/qemu-lightning/driver/`. No decoupled graphics setup executable or
+//! PE-overlay self-extractor is emitted; `QemuGuestSetup.exe` installs everything directly.
+
 use crate::{
     build::publish,
     layout::{reject_symlink, Layout},
+    pe_sign::{
+        CatalogEntry, CatalogMemberKind, CodeSigner, CAT_FILENAME, CERT_FILENAME, HARDWARE_ID,
+        INF2CAT_OS_TARGETS,
+    },
 };
-use std::{
-    env, fs,
-    io::{self, Write},
-    path::Path,
-};
-
-const PACKAGE_NAME: &str = "qemu-lightning-driver";
-const SETUP_NAME: &str = "setup.exe";
-const SFX_MAGIC: &[u8; 8] = b"QLPKG001";
+use std::{env, fs, io, path::Path};
 
 fn present(path: &Path) -> bool {
     path.is_file() && path.metadata().map(|m| m.len() > 0).unwrap_or(false)
 }
 
-fn pack_sfx(stub_exe: &Path, files: &[(&Path, &str)], output_exe: &Path) -> io::Result<()> {
-    let stub = fs::read(stub_exe)?;
-    let archive_offset = stub.len() as u64;
-    let mut out = fs::File::create(output_exe)?;
-    out.write_all(&stub)?;
-    out.write_all(&(files.len() as u32).to_le_bytes())?;
-    for (src, rel) in files {
-        let data = fs::read(src)?;
-        let rel_bytes = rel.as_bytes();
-        out.write_all(&(rel_bytes.len() as u32).to_le_bytes())?;
-        out.write_all(rel_bytes)?;
-        out.write_all(&(data.len() as u64).to_le_bytes())?;
-        out.write_all(&data)?;
+fn strip_missing_wow64_lines(inf_text: &str) -> String {
+    let mut out = String::with_capacity(inf_text.len());
+    for line in inf_text.lines() {
+        let trimmed = line.trim();
+        let is_wow = trimmed.contains("-x86.dll")
+            || trimmed.contains("-x86.json")
+            || trimmed.starts_with("HKR,,UserModeDriverNameWow,")
+            || trimmed.starts_with("HKR,,VulkanDriverNameWow,");
+        if !is_wow {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
     }
-    out.write_all(&archive_offset.to_le_bytes())?;
-    out.write_all(SFX_MAGIC)?;
-    out.flush()
+    out
 }
 
 pub fn build(layout: &Layout) -> io::Result<()> {
     layout.prepare()?;
+    let signer = CodeSigner::load_or_create(layout)?;
     let source = layout.source.join("lightning/graphics-driver");
     let graphics = layout
         .binaries
@@ -50,50 +45,49 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     let inf_output = layout.scratch.join("driver-package-inf");
     fs::create_dir_all(&inf_output)?;
     let wddm = env::var("QLG_WDDM").unwrap_or_else(|_| "1_3".to_owned());
-    let inf = crate::graphics_driver::package_inf(&source, &inf_output, &wddm)?;
-    let installer_stub = graphics.join("QemuLightningDriverInstall.exe");
+    let inf_source = crate::graphics_driver::package_inf(&source, &inf_output, &wddm)?;
+
     let required = [
-        (
-            graphics.join("QemuLightningSingleDisplay.exe"),
-            "QemuLightningSingleDisplay.exe",
-        ),
-        (installer_stub.clone(), "QemuLightningDriverInstall.exe"),
         (
             layout
                 .scratch
                 .join("graphics-driver/QemuLightningGraphics.sys"),
             "QemuLightningGraphics.sys",
+            true,
         ),
-        (inf, "QemuLightningGraphics.inf"),
-        (source.join("driver-package.json"), "driver-package.json"),
         (
             graphics.join("vulkan/QemuLightningVulkan.dll"),
             "QemuLightningVulkan.dll",
+            true,
         ),
         (
             graphics.join("vulkan/QemuLightningVulkan.json"),
             "QemuLightningVulkan.json",
+            false,
         ),
         (
             graphics.join("vulkan/QemuLightningD3D10.dll"),
             "QemuLightningD3D10.dll",
+            true,
         ),
         (
             graphics.join("native-d3d12/QemuLightningD3D12Bootstrap.dll"),
             "QemuLightningD3D12Bootstrap.dll",
+            true,
         ),
         (
             graphics.join("native-d3d12/QemuLightningShader.dll"),
             "QemuLightningShader.dll",
+            true,
         ),
         (
-            graphics.join("native-d3d12/QemuLightningD3D12Probe.exe"),
-            "QemuLightningD3D12Probe.exe",
+            graphics.join("vulkan-loader/vulkan-1.dll"),
+            "vulkan-1.dll",
+            true,
         ),
-        (graphics.join("vulkan-loader/vulkan-1.dll"), "vulkan-1.dll"),
     ];
 
-    for (path, _) in &required {
+    for (path, _, _) in &required {
         if !present(path) {
             return Err(io::Error::other(format!(
                 "Missing {}; run ./build.sh --graphics-driver --guest-vulkan --native-d3d12 first",
@@ -101,78 +95,122 @@ pub fn build(layout: &Layout) -> io::Result<()> {
             )));
         }
     }
-    let package = layout.scratch.join(PACKAGE_NAME);
-    reject_symlink(&package)?;
-    if package.exists() {
-        fs::remove_dir_all(&package)?;
-    }
-    fs::create_dir_all(package.join("direct3d"))?;
-    let mut bundle: Vec<(std::path::PathBuf, &'static str)> = Vec::new();
-    for (path, name) in &required {
-        publish(path, &package, name)?;
-        bundle.push((path.clone(), *name));
-    }
-    let optional = [
+
+    let wow64 = [
         (
             graphics.join("vulkan/QemuLightningD3D10-x86.dll"),
             "QemuLightningD3D10-x86.dll",
+            true,
         ),
         (
             graphics.join("vulkan/QemuLightningVulkan-x86.dll"),
             "QemuLightningVulkan-x86.dll",
+            true,
         ),
         (
             graphics.join("vulkan/QemuLightningVulkan-x86.json"),
             "QemuLightningVulkan-x86.json",
+            false,
         ),
         (
             graphics.join("vulkan-loader/vulkan-1-x86.dll"),
             "vulkan-1-x86.dll",
-        ),
-        (
-            graphics.join("direct3d-bridge/d3d11.dll"),
-            "direct3d/d3d11.dll",
-        ),
-        (
-            graphics.join("direct3d-bridge/dxgi.dll"),
-            "direct3d/dxgi.dll",
+            true,
         ),
     ];
+    let include_wow64 = wow64.iter().all(|(path, _, _)| present(path));
 
-    for (path, name) in &optional {
-        if present(path) {
-            let target = package.join(name);
-            publish(
-                path,
-                target.parent().unwrap(),
-                target.file_name().unwrap().to_str().unwrap(),
-            )?;
-            bundle.push((path.clone(), *name));
+    let staging = layout.scratch.join("qemu-lightning-driver");
+    reject_symlink(&staging)?;
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    fs::create_dir_all(&staging)?;
+
+    let raw_inf = fs::read_to_string(&inf_source)?;
+    let final_inf = if include_wow64 {
+        raw_inf
+    } else {
+        strip_missing_wow64_lines(&raw_inf)
+    };
+    let staged_inf = staging.join("QemuLightningGraphics.inf");
+    fs::write(&staged_inf, final_inf.as_bytes())?;
+
+    let mut catalog_entries = Vec::new();
+    let (inf_sha1, inf_sha256) = CodeSigner::hash_flat_file(&staged_inf)?;
+    catalog_entries.push(CatalogEntry {
+        filename: "QemuLightningGraphics.inf".to_owned(),
+        kind: CatalogMemberKind::Flat {
+            sha1: inf_sha1,
+            sha256: inf_sha256,
+        },
+    });
+
+    for (src, name, is_pe) in required
+        .iter()
+        .chain(if include_wow64 { &wow64[..] } else { &[] })
+    {
+        publish(src, &staging, name)?;
+        let staged = staging.join(name);
+        let kind = if *is_pe {
+            let (sha1, sha256) = signer.sign_pe_file(&staged)?;
+            CatalogMemberKind::Pe { sha1, sha256 }
         } else {
-            println!("Optional {} not built; the installer skips it.", name);
+            let (sha1, sha256) = CodeSigner::hash_flat_file(&staged)?;
+            CatalogMemberKind::Flat { sha1, sha256 }
+        };
+        catalog_entries.push(CatalogEntry {
+            filename: (*name).to_owned(),
+            kind,
+        });
+    }
+
+    let staged_cat = staging.join(CAT_FILENAME);
+    signer.build_signed_catalog(
+        &catalog_entries,
+        INF2CAT_OS_TARGETS,
+        HARDWARE_ID,
+        &staged_cat,
+    )?;
+    publish(signer.cert_path(), &staging, CERT_FILENAME)?;
+    publish(
+        &source.join("driver-package.json"),
+        &staging,
+        "driver-package.json",
+    )?;
+
+    let share = layout.binaries.join("share/qemu-lightning");
+    for legacy in ["setup.exe", "QemuGraphicsSetup.exe", "graphics.version"] {
+        let stale = share.join(legacy);
+        reject_symlink(&stale)?;
+        if stale.is_file() {
+            fs::remove_file(&stale)?;
         }
     }
-    let inf_text = fs::read_to_string(package.join("QemuLightningGraphics.inf"))?;
-    let driver_version = inf_text
-        .lines()
-        .find_map(|line| {
-            let rest = line.trim().strip_prefix("DriverVer")?.trim_start().strip_prefix('=')?;
-            let (_, ver) = rest.split_once(',')?;
-            Some(ver.split(';').next().unwrap_or("").trim().to_owned())
-        })
-        .ok_or_else(|| io::Error::other("QemuLightningGraphics.inf missing DriverVer"))?;
-    let setup = layout.scratch.join(SETUP_NAME);
-    let refs: Vec<(&Path, &str)> = bundle.iter().map(|(p, n)| (p.as_path(), *n)).collect();
-    pack_sfx(&installer_stub, &refs, &setup)?;
-    let destination = layout.binaries.join("share/qemu-lightning");
-    publish(&setup, &destination, SETUP_NAME)?;
-    publish(&setup, &destination, "QemuGraphicsSetup.exe")?;
-    let version_file = layout.scratch.join("graphics.version");
-    fs::write(&version_file, format!("{driver_version}\n"))?;
-    publish(&version_file, &destination, "graphics.version")?;
+    let destination = share.join("driver");
+    reject_symlink(&destination)?;
+    if destination.exists() {
+        fs::remove_dir_all(&destination)?;
+    }
+    fs::create_dir_all(&destination)?;
+    for entry in fs::read_dir(&staging)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            let name = entry.file_name();
+            let name_str = name
+                .to_str()
+                .ok_or_else(|| io::Error::other("Invalid driver package filename"))?;
+            if name_str.to_ascii_lowercase().ends_with(".exe") {
+                return Err(io::Error::other(
+                    "Driver directory must never contain decoupled .exe installers",
+                ));
+            }
+            publish(&entry.path(), &destination, name_str)?;
+        }
+    }
     println!(
-        "Pure-Rust 64-bit Windows installer published to {}. Run it inside the guest.",
-        destination.join(SETUP_NAME).display()
+        "Signed flat Windows graphics driver package published to {} (installed by QemuGuestSetup.exe).",
+        destination.display()
     );
     Ok(())
 }

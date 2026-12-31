@@ -16,9 +16,21 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     fs::create_dir_all(&output)?;
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
 
-    for (arch, rust_target, windres) in [
-        ("i386", "i686-pc-windows-gnu", "i686-w64-mingw32-windres"),
-        ("amd64", "x86_64-pc-windows-gnu", "x86_64-w64-mingw32-windres"),
+    let signer = crate::pe_sign::CodeSigner::load_or_create(layout)?;
+
+    for (arch, rust_target, windres, pe_flags) in [
+        (
+            "i386",
+            "i686-pc-windows-gnu",
+            "i686-w64-mingw32-windres",
+            "-Wl,--nxcompat,--dynamicbase,--tsaware",
+        ),
+        (
+            "amd64",
+            "x86_64-pc-windows-gnu",
+            "x86_64-w64-mingw32-windres",
+            "-Wl,--nxcompat,--dynamicbase,--high-entropy-va,--tsaware",
+        ),
     ] {
         let resource = output.join(format!("setup-{arch}.obj"));
         checked(
@@ -33,7 +45,10 @@ pub fn build(layout: &Layout) -> io::Result<()> {
                 .env("CARGO_TARGET_DIR", &guest_target)
                 .env(
                     "RUSTFLAGS",
-                    format!("-C link-arg={}", resource.display()),
+                    format!(
+                        "-C link-arg={} -C link-arg={pe_flags}",
+                        resource.display()
+                    ),
                 )
                 .args([
                     "build",
@@ -49,6 +64,7 @@ pub fn build(layout: &Layout) -> io::Result<()> {
                 .arg(source.join("Cargo.toml")),
         )?;
         let binary = guest_target.join(format!("{rust_target}/release/guest_package_setup.exe"));
+        signer.sign_pe_file(&binary)?;
         publish(
             &binary,
             &layout.binaries.join("share/qemu-lightning"),

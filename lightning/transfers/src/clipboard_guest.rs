@@ -28,7 +28,7 @@ use std::{
 #[cfg(test)]
 use std::fs;
 
-const POLL_READY: Duration = Duration::from_millis(200);
+const POLL_READY: Duration = Duration::from_millis(500);
 const POLL_DISABLED: Duration = Duration::from_secs(2);
 
 struct Formats {

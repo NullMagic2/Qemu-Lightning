@@ -101,20 +101,32 @@ fn run() -> anyhow::Result<()> {
 }
 
 /// Set a 14-char Linux comm name (`qemu-lightning`) so `ps`, `killall`, and `pkill` never see a
-/// truncated `qemu-lightning-` (Linux caps `TASK_COMM_LEN` at 15 chars + NUL).
+/// truncated `qemu-lightning-` (Linux caps `TASK_COMM_LEN` at 15 chars + NUL), and raise soft
+/// `RLIMIT_NOFILE` from desktop launchers' 1024 default so QEMU (9pfs + 1024 Venus mappings) and
+/// `lightning-venus-host` (4096 blobs + 1024 mappings) never hit `EMFILE`.
 #[cfg(target_os = "linux")]
-fn set_process_name() {
-    // SAFETY: `PR_SET_NAME` takes a NUL-terminated <=15-byte name string.
+fn init_linux_process() {
     unsafe {
         libc::prctl(libc::PR_SET_NAME, c"qemu-lightning".as_ptr(), 0, 0, 0);
+        let mut rlim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) == 0 {
+            let target = rlim.rlim_max.min(524_288).max(rlim.rlim_cur);
+            if target > rlim.rlim_cur {
+                rlim.rlim_cur = target;
+                let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &rlim);
+            }
+        }
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn set_process_name() {}
+fn init_linux_process() {}
 
 fn main() {
-    set_process_name();
+    init_linux_process();
     if let Err(error) = run() {
         eprintln!("Qemu: {error:#}");
         std::process::exit(1);

@@ -70,6 +70,8 @@ struct Inner {
     draw_paused: Cell<bool>,
     /// Whether the background display thread itself is paused.
     engine_covered: Cell<bool>,
+    /// Whether the Display tab is currently visible in the shell.
+    visible: Cell<bool>,
     // Preserve keysyms for key-up on VNC servers without scan codes.
     held: RefCell<BTreeMap<u32, u32>>,
     buttons: Cell<u32>,
@@ -101,6 +103,7 @@ impl Screen {
             covered: Cell::new(false),
             draw_paused: Cell::new(false),
             engine_covered: Cell::new(false),
+            visible: Cell::new(false),
             held: RefCell::default(),
             buttons: Cell::new(0),
             released: Cell::new(true),
@@ -364,6 +367,9 @@ impl Screen {
     }
 
     pub fn set_visible(&self, visible: bool) {
+        if self.0.visible.replace(visible) == visible {
+            return;
+        }
         if !visible {
             self.disarm();
         }

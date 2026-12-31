@@ -218,7 +218,7 @@ mod window {
     pub(super) const WM_CLIPBOARD_OP: u32 = 0x8001;
     pub(super) const WM_DRAG_STATE: u32 = 0x8002;
     const TIMER_ID: usize = 1;
-    const TIMER_MS: u32 = 50;
+    const TIMER_MS: u32 = 100;
 
     struct State {
         clipboard: super::clipboard_guest::Sync,
@@ -284,6 +284,7 @@ mod window {
 
     pub fn run(client: Client) -> io::Result<()> {
         w32::set_thread_dpi_aware_per_monitor_v2();
+        let _ = w32::retire_firmware_basic_display();
         let hwnd = event_target()?;
         let drag = super::ole_drag::Desktop::open(client.clone(), hwnd)?;
         let sharing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));

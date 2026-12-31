@@ -16,7 +16,7 @@ pub use crate::tree::{
 };
 
 pub const MAGIC: [u8; 4] = *b"QLF1";
-pub const GUEST_TOOLS_VERSION: &str = "0.4.0.11";
+pub const GUEST_TOOLS_VERSION: &str = "0.4.0.12";
 pub const TOKEN_BYTES: usize = 32;
 /// Unbounded practical transfer limit (u64::MAX / 2 avoids signed-offset overflow).
 pub const MAX_FILE_BYTES: u64 = u64::MAX / 2;

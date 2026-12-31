@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn describe(hwnd: Hwnd) -> Option<wire::AppWindow> {
+fn describe(hwnd: Hwnd, pid_names: &mut HashMap<u32, Option<String>>) -> Option<wire::AppWindow> {
     if !window::is_window_visible(hwnd)
         || window::is_hung_app_window(hwnd) || Some(hwnd) == window::shell_window()
         || hwnd == window::desktop_window()
@@ -39,7 +39,10 @@ fn describe(hwnd: Hwnd) -> Option<wire::AppWindow> {
     if pid == process::current_process_id() || popup(hwnd, &title) {
         return None;
     }
-    let application = process::query_process_image_name_lossy(pid, 1024)?;
+    let application = pid_names
+        .entry(pid)
+        .or_insert_with(|| process::query_process_image_name_lossy(pid, 1024))
+        .clone()?;
     let minimized = window::is_iconic(hwnd);
     let (x, y, width, height, dpi) = if minimized {
         (0, 0, 0, 0, window::window_dpi(hwnd))
@@ -137,10 +140,14 @@ fn is_unobstructed(hwnd: Hwnd, visible: window::Rect) -> bool {
 
 fn windows(previous: &[u64]) -> Vec<wire::AppWindow> {
     let mut list = Vec::new();
+    let mut pid_names = HashMap::new();
     window::enum_top_level_windows(|hwnd| {
-        if let Some(mut info) = describe(hwnd) {
-            if !info.minimized || previous.contains(&info.id) {
-                if !info.minimized && info.width > 0 && info.height > 0 {
+        if let Some(mut info) = describe(hwnd, &mut pid_names) {
+            let shared = previous.contains(&info.id);
+            if !info.minimized || shared {
+                // Only shared windows are ever DMA-BUF cropped on the host; avoid O(N^2)
+                // desktop-wide occlusion checks across unshared windows.
+                if shared && !info.minimized && info.width > 0 && info.height > 0 {
                     let visible = window::Rect {
                         left: info.x,
                         top: info.y,
@@ -296,7 +303,8 @@ fn guest_point(hwnd: Hwnd, a: u32, b: u32) -> Option<window::Point> {
 /// window drop to the Windows desktop or an unrelated foreground window.
 pub(super) fn drop_point(id: u64, app: &str, x: u32, y: u32) -> Option<window::Point> {
     let hwnd = Hwnd::from_u64(id);
-    let current = describe(hwnd)?;
+    let mut pid_names = HashMap::new();
+    let current = describe(hwnd, &mut pid_names)?;
     if current.minimized || current.application != app { return None; }
     if window::foreground_window() != hwnd { window::set_foreground_window(hwnd); }
     let point = guest_point(hwnd, x, y)?;
@@ -351,6 +359,7 @@ pub fn capture_worker() -> io::Result<()> {
     let mut output = BufWriter::new(std::io::stdout().lock());
     let mut cache = super::app_capture::FrameCache::default();
     let mut dib: Option<DibSurface> = None;
+    let mut pid_names: HashMap<u32, Option<String>> = HashMap::new();
 
     loop {
         let id = match wire::identity(&mut input) {
@@ -359,8 +368,11 @@ pub fn capture_worker() -> io::Result<()> {
             Err(error) => return Err(error),
         };
         let force = wire::number(&mut input)? != 0;
+        if pid_names.len() > 256 {
+            pid_names.clear();
+        }
         // Check only the requested HWND. Suppress duplicates before the private pipe.
-        let frame = describe(Hwnd::from_u64(id))
+        let frame = describe(Hwnd::from_u64(id), &mut pid_names)
             .and_then(|_| capture(id, cache.buffer(), &mut dib).ok())
             .and_then(|frame| cache.update(frame, force));
         wire::put(&mut output, u32::from(frame.is_some()))?;

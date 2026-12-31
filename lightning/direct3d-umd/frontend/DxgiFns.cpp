@@ -490,14 +490,14 @@ _PresentMultiplaneOverlay(DXGI_DDI_ARG_PRESENTMULTIPLANEOVERLAY *pPresent)
 void
 FillDxgi1_2Functions(DXGI1_2_DDI_BASE_FUNCTIONS *pFunctions, BOOL MultiplaneOverlay)
 {
-   pFunctions->pfnBlt1 = QLG_DEVICE_CALL(_Blt1);
-   pFunctions->pfnOfferResources = QLG_DEVICE_CALL(_OfferResources);
-   pFunctions->pfnReclaimResources = QLG_DEVICE_CALL(_ReclaimResources);
+   pFunctions->pfnBlt1 = QLG_SERIALIZE(QLG_DEVICE_CALL(_Blt1));
+   pFunctions->pfnOfferResources = QLG_SERIALIZE(QLG_DEVICE_CALL(_OfferResources));
+   pFunctions->pfnReclaimResources = QLG_SERIALIZE(QLG_DEVICE_CALL(_ReclaimResources));
    if (MultiplaneOverlay) {
-      pFunctions->pfnGetMultiplaneOverlayCaps = QLG_DEVICE_CALL(_GetMultiplaneOverlayCaps);
-      pFunctions->pfnGetMultiplaneOverlayFilterRange = _GetMultiplaneOverlayFilterRange;
-      pFunctions->pfnCheckMultiplaneOverlaySupport = QLG_DEVICE_CALL(_CheckMultiplaneOverlaySupport);
-      pFunctions->pfnPresentMultiplaneOverlay = QLG_DEVICE_CALL(_PresentMultiplaneOverlay);
+      pFunctions->pfnGetMultiplaneOverlayCaps = QLG_SERIALIZE(QLG_DEVICE_CALL(_GetMultiplaneOverlayCaps));
+      pFunctions->pfnGetMultiplaneOverlayFilterRange = QLG_SERIALIZE(_GetMultiplaneOverlayFilterRange);
+      pFunctions->pfnCheckMultiplaneOverlaySupport = QLG_SERIALIZE(QLG_DEVICE_CALL(_CheckMultiplaneOverlaySupport));
+      pFunctions->pfnPresentMultiplaneOverlay = QLG_SERIALIZE(QLG_DEVICE_CALL(_PresentMultiplaneOverlay));
    }
 }
 #endif

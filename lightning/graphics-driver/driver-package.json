@@ -1,9 +1,8 @@
 {
-  "schema": 3,
-  "version": "0.1.0.928",
+  "schema": 4,
+  "version": "0.4.0.8",
   "hardware_id": "PCI\\VEN_1234&DEV_11F1",
-  "installer": "setup.exe",
-  "setup_engine": "QemuLightningDriverInstall.exe",
+  "installer": "QemuGuestSetup.exe",
   "files": [
     "QemuLightningGraphics.sys",
     "QemuLightningGraphics.inf",
@@ -24,7 +23,7 @@
     "QemuLightningVulkan-x86.json",
     "vulkan-1-x86.dll"
   ],
-  "signing": "Development signing on the target: the installer creates a self-signed code-signing certificate, trusts it on that machine, signs the files and catalog with the WDK signtool and Inf2Cat, and requires test signing to be enabled. No production signature is claimed.",
+  "signing": "Build-time Authenticode PE and Microsoft Security Catalog V2 signing: the host build signs every PE binary and QemuLightningGraphics.cat with QemuGuestTools.cer, and QemuGuestSetup.exe trusts the certificate and installs the driver via Windows PnP when test signing is enabled. No production signature is claimed.",
   "scope": "Native Windows WDDM display adapter with a driver-local Vulkan loader, Venus ICD and Direct3D 10/11 UMD. The native D3D12 DLL is registered in the DX12 loader slot and negotiates R0; full feature-level support and public D3D12 device acceptance remain unfinished.",
   "singleDisplayHandoff": "Keep firmware BASICDISPLAY enabled through driver updates. Detach only its desktop path after healthy Lightning activation; never persistently disable the fallback device.",
   "startupRepair": "Keep the firmware fallback available during installation. WDDM 2.2 publishes the CPU-visible local segment and a cache-coherent system-memory aperture. Scanout primaries use local memory; CPU-lockable images use the aperture."

@@ -6218,3 +6218,32 @@ Shader_nir_clone_for_images(const struct nir_shader *source,
     return nir;
 }
 
+struct nir_shader *
+Shader_nir_clone_for_a8_targets(const struct nir_shader *source, unsigned a8_mask)
+{
+    if (!source || source->info.stage != MESA_SHADER_FRAGMENT)
+        return NULL;
+    nir_shader *nir = nir_shader_clone(NULL, source);
+    if (!nir || !a8_mask)
+        return nir;
+    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+    nir_lower_io_vars_to_temporaries(nir, impl, nir_var_shader_out);
+    nir_builder b = nir_builder_at(nir_after_block(nir_impl_last_block(impl)));
+    nir_foreach_shader_out_variable(var, nir) {
+        if (var->data.location >= FRAG_RESULT_DATA0 &&
+            var->data.location < FRAG_RESULT_DATA0 + PIPE_MAX_COLOR_BUFS &&
+            var->data.index < 2) {
+            unsigned slot = var->data.location - FRAG_RESULT_DATA0;
+            if ((a8_mask & (1u << slot)) && glsl_get_vector_elements(var->type) >= 4) {
+                nir_def *val = nir_load_var(&b, var);
+                nir_def *alpha = nir_channel(&b, val, 3);
+                nir_store_var(&b, var, nir_vector_insert_imm(&b, val, alpha, 0), 0xf);
+            }
+        }
+    }
+    NIR_PASS(_, nir, nir_lower_global_vars_to_local);
+    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
+    nir_shader_gather_info(nir, impl);
+    return nir;
+}
+

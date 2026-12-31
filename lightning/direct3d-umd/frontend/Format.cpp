@@ -130,7 +130,11 @@ FormatTranslate(DXGI_FORMAT Format, BOOL depth)
    case DXGI_FORMAT_R8_SINT:
       return PIPE_FORMAT_R8_SINT;
    case DXGI_FORMAT_A8_UNORM:
-      return PIPE_FORMAT_A8_UNORM;
+      /* Vulkan/Zink strips COLOR_ATTACHMENT_BIT from VK_FORMAT_A8_UNORM_KHR,
+       * while D3D11 FL 11_0+ requires renderable/blendable/shareable A8_UNORM
+       * (Direct2D & WinUI 3 Explorer masks). Map 1-byte/texel A8_UNORM onto
+       * R8_UNORM and swizzle SRV/RTV/clear/blend/PS alpha <-> red. */
+      return PIPE_FORMAT_R8_UNORM;
    case DXGI_FORMAT_BC1_UNORM:
       return PIPE_FORMAT_DXT1_RGBA;
    case DXGI_FORMAT_BC1_UNORM_SRGB:

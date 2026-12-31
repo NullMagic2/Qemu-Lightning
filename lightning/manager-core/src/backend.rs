@@ -615,7 +615,7 @@ impl Backend {
                     "Guest setup CD ready for startup\n\nStart Windows, then open the QEMU_TRANSFERS drive in File Explorer."
                 }
                 .to_owned();
-                message.push_str("\n\nRun QemuGuestSetup.exe to install or update the per-user sharing tools. Graphics drivers are installed separately.");
+                message.push_str("\n\nRun QemuGuestSetup.exe to install or update Qemu Guest Tools and the Qemu-Lightning Graphics Driver.");
                 if running {
                     message.push_str("\n\nIf file sharing was disabled when the VM started, shut down and start the VM again to enable it.");
                 }

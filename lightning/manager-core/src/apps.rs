@@ -312,9 +312,9 @@ fn exchange_frames(
         } else if streaming && state.idle >= 8 {
             let activity = state.activity.clone();
             (state, _) = activity
-                .wait_timeout(state, Duration::from_millis(33))
+                .wait_timeout(state, Duration::from_millis(50))
                 .map_err(|_| anyhow::anyhow!("Application state unavailable"))?;
-            if !state.inputs.is_empty() {
+            if !state.inputs.is_empty() || !state.drops.is_empty() {
                 state.idle = 0;
             }
         }

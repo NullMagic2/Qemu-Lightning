@@ -307,37 +307,18 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
    templat.nr_storage_samples = pCreateResource->SampleDesc.Count;
    templat.bind       = WddmSharedBind(screen, pCreateResource, templat.format, templat.target,
                                        translate_resource_flags(pCreateResource->BindFlags));
-#if SUPPORT_D3D11_1
-   /* Storage-capable single-sample targets can use ordered native image ROPs.
-    * Keep shared resources on WddmSharedBind's exact flags so exporter and
-    * importer construct identical opaque Vulkan images (matching RADV DCC/tiling). */
-   if (!(templat.bind & PIPE_BIND_SHARED) &&
-       (templat.bind & PIPE_BIND_RENDER_TARGET) && templat.nr_samples <= 1 &&
-       screen->is_format_supported(screen, util_format_linear(templat.format), templat.target,
-                                   templat.nr_samples, templat.nr_storage_samples,
-                                   templat.bind | PIPE_BIND_SHADER_IMAGE))
-      templat.bind |= PIPE_BIND_SHADER_IMAGE;
-#endif
    /* Qemu Lightning: D3D11 indirect draw and dispatch arguments. */
    if (pCreateResource->MiscFlags & D3D11_DDI_RESOURCE_MISC_DRAWINDIRECT_ARGS)
       templat.bind |= PIPE_BIND_COMMAND_ARGS_BUFFER;
    templat.usage      = translate_resource_usage(pCreateResource->Usage);
 
    if (templat.target != PIPE_BUFFER) {
-      unsigned checked_bind = templat.bind;
-#if SUPPORT_D3D11_1
-      /* sRGB storage uses its compatible linear view. Validate the public
-       * format's requested usage; Zink supplies extended mutable image usage. */
-      if (util_format_is_srgb(templat.format) &&
-          !(pCreateResource->BindFlags & D3D11_DDI_BIND_UNORDERED_ACCESS))
-         checked_bind &= ~PIPE_BIND_SHADER_IMAGE;
-#endif
       if (!screen->is_format_supported(screen,
                                        templat.format,
                                        templat.target,
                                        templat.nr_samples,
                                        templat.nr_storage_samples,
-                                       checked_bind)) {
+                                       templat.bind)) {
          debug_printf("%s: unsupported format %s\n",
                      __func__, util_format_name(templat.format));
          SetError(hDevice, E_OUTOFMEMORY);
@@ -353,18 +334,18 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
    }
 
    pResource->NumSubResources = pCreateResource->MipLevels * pCreateResource->ArraySize;
-   /* Pure constant buffers (up to 1 MiB for DYNAMIC Map/Discard/NoOverwrite
-    * ring buffers with D3D11.1 SetConstantBuffers1, and up to 64 KiB for
-    * DEFAULT UpdateSubresourceUP) stream directly from CPU RAM instead of
-    * reallocating or staging host Vulkan/Venus blobs on every update. */
-   const unsigned max_stream_bytes =
-      pCreateResource->Usage == D3D10_DDI_USAGE_DYNAMIC ? 1048576u : 65536u;
+   /* Small constant buffers (<= 4 KiB) stream from CPU RAM into const_uploader;
+    * larger dynamic ring buffers stay persistently mapped on their own host-coherent
+    * GPU buffer so they never thrash const_uploader BO allocations or Venus BAR mappings. */
+   const unsigned max_stream_bytes = 4096u;
    const bool stream = pResource->buffer && pResource->NumSubResources == 1 &&
                        (pCreateResource->Usage == D3D10_DDI_USAGE_DYNAMIC ||
                         pCreateResource->Usage == D3D10_DDI_USAGE_DEFAULT) &&
                        pCreateResource->BindFlags == D3D10_DDI_BIND_CONSTANT_BUFFER &&
                        !pCreateResource->MiscFlags && templat.width0 &&
                        templat.width0 <= max_stream_bytes;
+   pResource->dynamic_buffer = pResource->buffer && pResource->NumSubResources == 1 &&
+                               pCreateResource->Usage == D3D10_DDI_USAGE_DYNAMIC && !stream;
    const size_t extra = stream ? templat.width0 + 15 : 0;
    pResource->transfers = (struct pipe_transfer **)calloc(pResource->NumSubResources,
                                                           sizeof *pResource->transfers + extra);
@@ -487,6 +468,18 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
  */
 
 
+static inline void
+ReleasePersistentMap(struct pipe_context *pipe, Resource *pResource)
+{
+   if (pResource->persistent_transfer) {
+      pipe_buffer_unmap(pipe, pResource->persistent_transfer);
+      pResource->persistent_transfer = NULL;
+      pResource->persistent_map = NULL;
+      pResource->persistent_user_mapped = false;
+   }
+}
+
+
 void APIENTRY
 DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
                 D3D10DDI_HRESOURCE hResource)   // IN
@@ -499,6 +492,8 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
    if (pResource->so_target) {
       pipe_so_target_reference(&pResource->so_target, NULL);
    }
+
+   ReleasePersistentMap(pipe, pResource);
 
    for (UINT SubResource = 0; SubResource < pResource->NumSubResources; ++SubResource) {
       if (pResource->transfers[SubResource]) {
@@ -566,6 +561,41 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
          return;
       }
       MaterializeConstants(CastDevice(hDevice), pResource);
+   }
+
+   if (pResource->dynamic_buffer && SubResource == 0) {
+      if (DDIMap == D3D10_DDI_MAP_WRITE_NOOVERWRITE && pResource->persistent_map) {
+         assert(!pResource->persistent_user_mapped);
+         pResource->persistent_user_mapped = true;
+         pMappedSubResource->pData = pResource->persistent_map;
+         pMappedSubResource->RowPitch = resource->width0;
+         pMappedSubResource->DepthPitch = resource->width0;
+         return;
+      }
+      if (DDIMap == D3D10_DDI_MAP_WRITE_DISCARD || DDIMap == D3D10_DDI_MAP_WRITE_NOOVERWRITE) {
+         ReleasePersistentMap(pipe, pResource);
+         unsigned persist_usage = PIPE_MAP_WRITE | PIPE_MAP_PERSISTENT | PIPE_MAP_COHERENT |
+                                  (DDIMap == D3D10_DDI_MAP_WRITE_DISCARD
+                                      ? PIPE_MAP_DISCARD_WHOLE_RESOURCE
+                                      : PIPE_MAP_UNSYNCHRONIZED);
+         unsigned level;
+         struct pipe_box box;
+         subResourceBox(resource, 0, &level, &box);
+         void *map = pipe->buffer_map(pipe, resource, level, persist_usage, &box,
+                                      &pResource->persistent_transfer);
+         if (!map) {
+            pResource->persistent_transfer = NULL;
+            SetError(hDevice, DeviceRemoved(CastDevice(hDevice)) ? D3DDDIERR_DEVICEREMOVED : E_FAIL);
+            return;
+         }
+         pResource->persistent_map = map;
+         pResource->persistent_user_mapped = true;
+         pMappedSubResource->pData = map;
+         pMappedSubResource->RowPitch = resource->width0;
+         pMappedSubResource->DepthPitch = resource->width0;
+         return;
+      }
+      ReleasePersistentMap(pipe, pResource);
    }
 
    unsigned usage;
@@ -693,6 +723,10 @@ ResourceUnmap(D3D10DDI_HDEVICE hDevice,      // IN
          RefreshConstantRanges(CastDevice(hDevice), pResource);
       return;
    }
+   if (pResource->persistent_user_mapped) {
+      pResource->persistent_user_mapped = false;
+      return;
+   }
    if (pResource->transfers[SubResource]) {
       if (pResource->buffer) {
          pipe_buffer_unmap(pipe, pResource->transfers[SubResource]);
@@ -785,8 +819,10 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
    struct pipe_context *pipe = pDevice->pipe;
    Resource *pDstResource = CastResource(hDstResource);
    Resource *pSrcResource = CastResource(hSrcResource);
+   ReleasePersistentMap(pipe, pDstResource);
    MaterializeConstants(pDevice, pSrcResource);
    MaterializeConstants(pDevice, pDstResource);
+   ReleasePersistentMap(pipe, pDstResource);
    struct pipe_resource *dst_resource = pDstResource->resource;
    struct pipe_resource *src_resource = pSrcResource->resource;
    bool compatible;
@@ -861,8 +897,10 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
    struct pipe_context *pipe = pDevice->pipe;
    Resource *pDstResource = CastResource(hDstResource);
    Resource *pSrcResource = CastResource(hSrcResource);
+   ReleasePersistentMap(pipe, pDstResource);
    MaterializeConstants(pDevice, pSrcResource);
    MaterializeConstants(pDevice, pDstResource);
+   ReleasePersistentMap(pipe, pDstResource);
    struct pipe_resource *dst_resource = pDstResource->resource;
    struct pipe_resource *src_resource = pSrcResource->resource;
 
@@ -1083,6 +1121,7 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
       }
    }
    MaterializeConstants(pDevice, pDstResource);
+   ReleasePersistentMap(pipe, pDstResource);
    struct pipe_resource *dst_resource = pDstResource->resource;
 
    unsigned level;

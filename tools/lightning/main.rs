@@ -16,6 +16,7 @@ mod gui;
 mod layout;
 mod network;
 mod paired_virgl;
+mod pe_sign;
 mod venus_host;
 use std::{env, io, path::Path};
 

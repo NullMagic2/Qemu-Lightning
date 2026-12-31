@@ -358,6 +358,67 @@ pub struct DisplayConfigSourceDpiScaleSet {
     pub scale_rel: i32,
 }
 
+#[repr(C)]
+pub struct DisplayDeviceW {
+    pub size: u32,
+    pub name: [u16; 32],
+    pub description: [u16; 128],
+    pub flags: u32,
+    pub id: [u16; 128],
+    pub key: [u16; 128],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PositionMode {
+    pub x: i32,
+    pub y: i32,
+    pub orientation: u32,
+    pub fixed_output: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DevModeW {
+    pub device: [u16; 32],
+    pub spec: u16,
+    pub version: u16,
+    pub size: u16,
+    pub extra: u16,
+    pub fields: u32,
+    pub position: PositionMode,
+    pub color: i16,
+    pub duplex: i16,
+    pub y_resolution: i16,
+    pub tt_option: i16,
+    pub collate: i16,
+    pub form: [u16; 32],
+    pub log_pixels: u16,
+    pub bits: u32,
+    pub width: u32,
+    pub height: u32,
+    pub flags: u32,
+    pub frequency: u32,
+    pub icm_method: u32,
+    pub icm_intent: u32,
+    pub media: u32,
+    pub dither: u32,
+    pub reserved_one: u32,
+    pub reserved_two: u32,
+    pub panning_width: u32,
+    pub panning_height: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<DisplayDeviceW>() == 840);
+const _: () = assert!(std::mem::size_of::<DevModeW>() == 220);
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SystemCodeIntegrityInfo {
+    pub length: u32,
+    pub options: u32,
+}
+
 #[link(name = "dwmapi")]
 extern "system" {
     pub fn DwmGetWindowAttribute(window: Handle, attr: u32, value: Handle, size: u32) -> Hr;
@@ -485,6 +546,25 @@ extern "system" {
     ) -> i32;
     pub fn DisplayConfigGetDeviceInfo(request_packet: *mut DisplayConfigDeviceInfoHeader) -> i32;
     pub fn DisplayConfigSetDeviceInfo(set_packet: *const DisplayConfigDeviceInfoHeader) -> i32;
+    pub fn EnumDisplayDevicesW(
+        device: *const u16,
+        index: u32,
+        info: *mut DisplayDeviceW,
+        flags: u32,
+    ) -> i32;
+    pub fn EnumDisplaySettingsExW(
+        device: *const u16,
+        index: u32,
+        mode: *mut DevModeW,
+        flags: u32,
+    ) -> i32;
+    pub fn ChangeDisplaySettingsExW(
+        device: *const u16,
+        mode: *const DevModeW,
+        window: Handle,
+        flags: u32,
+        data: Handle,
+    ) -> i32;
     pub fn GetAsyncKeyState(key: i32) -> i16;
     pub fn SendInput(count: u32, input: *const InputEvent, size: i32) -> u32;
     pub fn SetThreadDpiAwarenessContext(context: Handle) -> Handle;
@@ -570,6 +650,44 @@ extern "system" {
         last_write: Handle,
     ) -> i32;
     pub fn RegCloseKey(key: Handle) -> i32;
+    pub fn OpenProcessToken(process: Handle, desired_access: u32, token: *mut Handle) -> i32;
+    pub fn GetTokenInformation(
+        token: Handle,
+        class: u32,
+        info: Handle,
+        info_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    pub fn NtQuerySystemInformation(
+        class: i32,
+        info: *mut SystemCodeIntegrityInfo,
+        info_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+#[link(name = "crypt32")]
+extern "system" {
+    pub fn CertOpenStore(
+        store_provider: *const u8,
+        encoding: u32,
+        crypt_prov: usize,
+        flags: u32,
+        para: *const c_void,
+    ) -> Handle;
+    pub fn CertAddEncodedCertificateToStore(
+        store: Handle,
+        cert_encoding: u32,
+        cert_encoded: *const u8,
+        cert_len: u32,
+        add_disposition: u32,
+        cert_context: *mut Handle,
+    ) -> i32;
+    pub fn CertCloseStore(store: Handle, flags: u32) -> i32;
 }
 
 pub const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;

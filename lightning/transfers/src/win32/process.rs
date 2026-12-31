@@ -227,3 +227,89 @@ pub fn receive_guard(endpoint: &str) -> io::Result<ReceiveGuard> {
         )),
     }
 }
+
+pub fn is_elevated() -> bool {
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION_CLASS: u32 = 20;
+    let mut raw_token: ffi::Handle = ptr::null_mut();
+    if unsafe { ffi::OpenProcessToken(ffi::GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) } == 0 {
+        return false;
+    }
+    let Some(token) = OwnedHandle::try_from_raw(raw_token) else {
+        return false;
+    };
+    let mut elevated = 0u32;
+    let mut ret_len = 0u32;
+    let ok = unsafe {
+        ffi::GetTokenInformation(
+            token.as_raw(),
+            TOKEN_ELEVATION_CLASS,
+            (&mut elevated as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+            &mut ret_len,
+        )
+    };
+    ok != 0 && elevated != 0
+}
+
+pub fn is_test_signing_enabled_nt() -> bool {
+    const SYSTEM_CODEINTEGRITY_INFORMATION_CLASS: i32 = 103;
+    const CODEINTEGRITY_OPTION_TESTSIGN: u32 = 0x0000_0002;
+    let mut info = ffi::SystemCodeIntegrityInfo {
+        length: std::mem::size_of::<ffi::SystemCodeIntegrityInfo>() as u32,
+        options: 0,
+    };
+    let mut ret = 0u32;
+    let status = unsafe {
+        ffi::NtQuerySystemInformation(
+            SYSTEM_CODEINTEGRITY_INFORMATION_CLASS,
+            &mut info,
+            info.length,
+            &mut ret,
+        )
+    };
+    status == 0 && (info.options & CODEINTEGRITY_OPTION_TESTSIGN) != 0
+}
+
+/// Import an X.509 DER certificate into `LocalMachine\ROOT` and `LocalMachine\TrustedPublisher`
+/// directly through Win32 `crypt32.dll` (zero PowerShell or certutil subprocesses).
+pub fn trust_local_machine_certificate(cert_der: &[u8]) -> io::Result<()> {
+    const CERT_STORE_PROV_SYSTEM_W: *const u8 = 10usize as *const u8;
+    const ENCODING: u32 = 0x0001_0001; // X509_ASN_ENCODING | PKCS_7_ASN_ENCODING
+    const CERT_SYSTEM_STORE_LOCAL_MACHINE: u32 = 0x0002_0000;
+    const CERT_STORE_ADD_REPLACE_EXISTING: u32 = 3;
+
+    for store_name in ["ROOT", "TrustedPublisher"] {
+        let name_w = wide(store_name);
+        let store = unsafe {
+            ffi::CertOpenStore(
+                CERT_STORE_PROV_SYSTEM_W,
+                0,
+                0,
+                CERT_SYSTEM_STORE_LOCAL_MACHINE,
+                name_w.as_ptr().cast(),
+            )
+        };
+        if store.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let ok = unsafe {
+            ffi::CertAddEncodedCertificateToStore(
+                store,
+                ENCODING,
+                cert_der.as_ptr(),
+                cert_der.len() as u32,
+                CERT_STORE_ADD_REPLACE_EXISTING,
+                ptr::null_mut(),
+            )
+        };
+        let err = io::Error::last_os_error();
+        unsafe {
+            ffi::CertCloseStore(store, 0);
+        }
+        if ok == 0 {
+            return Err(err);
+        }
+    }
+    Ok(())
+}

@@ -1,7 +1,41 @@
 //! Build per-VM guest tools media from the current runtime, independently of the TCP listener.
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use lightning_protocol::sha256::digest_reader_hex;
 use std::{fs, path::Path, process::Command};
+
+fn collect_driver_files(
+    dir: &Path,
+    rel_prefix: &str,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<()> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("Failed reading {}", dir.display()))? {
+        let entry = entry?;
+        entries.push(entry.path());
+    }
+    entries.sort();
+    for path in entries {
+        let meta = fs::symlink_metadata(&path)?;
+        ensure!(!meta.file_type().is_symlink(), "Refusing symlink in driver media: {}", path.display());
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("Non-UTF-8 driver package filename")?;
+        let rel = format!("{rel_prefix}/{name}");
+        if meta.is_dir() {
+            collect_driver_files(&path, &rel, out)?;
+        } else if meta.is_file() {
+            if name.to_ascii_lowercase().ends_with(".exe") {
+                bail!("Refusing decoupled executable in driver media: {rel}");
+            }
+            out.push((
+                rel,
+                fs::read(&path).with_context(|| format!("Failed reading {}", path.display()))?,
+            ));
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn prepare(tools: &Path, root: &Path, configuration: String, force: bool) -> Result<()> {
     let mut files: Vec<(String, Vec<u8>)> = vec![
@@ -17,17 +51,9 @@ pub(crate) fn prepare(tools: &Path, root: &Path, configuration: String, force: b
         ),
         ("transfer.conf".to_owned(), configuration.into_bytes()),
     ];
-    let graphics_setup = tools.join("QemuGraphicsSetup.exe");
-    let graphics_version = tools.join("graphics.version");
-    if graphics_setup.is_file() && graphics_version.is_file() {
-        files.push((
-            "QemuGraphicsSetup.exe".to_owned(),
-            fs::read(&graphics_setup).context("Failed reading QemuGraphicsSetup.exe")?,
-        ));
-        files.push((
-            "graphics.version".to_owned(),
-            fs::read(&graphics_version).context("Failed reading graphics.version")?,
-        ));
+    let driver_dir = tools.join("driver");
+    if driver_dir.join("QemuLightningGraphics.inf").is_file() {
+        collect_driver_files(&driver_dir, "driver", &mut files)?;
     }
     // No AutoRun or version trigger for legacy helpers. Only the user can start setup.
     let mut digest = lightning_protocol::sha256::Sha256::new();
@@ -96,7 +122,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tools_cd_tracks_both_binaries_and_repairs_stale_images() {
+    fn tools_cd_tracks_binaries_and_signed_driver_folder_without_decoupled_exes() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let setup = root.join("QemuGuestSetup.exe");
@@ -115,8 +141,15 @@ mod tests {
         make(false).unwrap();
         let third = fs::read(&iso).unwrap();
         assert_ne!(second, third);
-        fs::write(&iso, first).unwrap();
+
+        let driver = root.join("driver");
+        fs::create_dir(&driver).unwrap();
+        fs::write(driver.join("QemuLightningGraphics.inf"), b"[Version]\r\nDriverVer=12/31/2026,0.4.0.7\r\n").unwrap();
+        fs::write(driver.join("QemuLightningGraphics.cat"), b"catalog-bytes").unwrap();
         make(false).unwrap();
+        let fourth = fs::read(&iso).unwrap();
+        assert_ne!(third, fourth);
+
         let out = root.join("extracted");
         assert!(Command::new("xorriso")
             .args(["-osirrox", "on", "-indev"])
@@ -133,8 +166,15 @@ mod tests {
                 fs::read(file).unwrap()
             );
         }
-        assert_eq!(fs::read_dir(&out).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 4);
         assert_eq!(fs::read_to_string(out.join("transfer.conf")).unwrap(), "test configuration");
+        assert_eq!(fs::read(out.join("driver/QemuLightningGraphics.cat")).unwrap(), b"catalog-bytes");
+
+        // Any decoupled .exe inside driver/ is strictly rejected.
+        fs::write(driver.join("QemuGraphicsSetup.exe"), b"forbidden").unwrap();
+        assert!(make(true).is_err());
+        fs::remove_file(driver.join("QemuGraphicsSetup.exe")).unwrap();
+
         fs::remove_file(setup).unwrap();
         assert!(make(false).is_err());
         assert!(make(true).is_err());

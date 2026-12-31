@@ -12,11 +12,9 @@ use std::{
     path::Path,
     process::Command,
 };
-const VERSION: &str = "0.4.0";
+const VERSION: &str = "0.4.0-26";
 /// HexTk opens these when it runs, so they are invisible to dpkg-shlibdeps.
 const HEXTK_LIBRARIES: &str = "libvulkan1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libegl1, libgl1, libgles2, fontconfig, fonts-noto-core";
-/// Optional unified Windows graphics driver installer bundled into QemuGuestSetup media.
-const OPTIONAL_GUEST_GRAPHICS: [&str; 2] = ["QemuGraphicsSetup.exe", "graphics.version"];
 const GUEST_TOOLS: [&str; 4] = [
     "QemuTransfers.exe",
     "QemuGuestSetup.exe",
@@ -48,6 +46,23 @@ fn tree(source: &Path, destination: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+fn normalize_modes(dir: &Path) -> io::Result<()> {
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755))?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            normalize_modes(&path)?;
+        } else if kind.is_file() {
+            let mode = fs::metadata(&path)?.permissions().mode();
+            let normalized = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
+            fs::set_permissions(&path, fs::Permissions::from_mode(normalized))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn build(layout: &Layout) -> io::Result<()> {
     let os = fs::read_to_string("/etc/os-release")?;
 
@@ -81,11 +96,13 @@ pub fn build(layout: &Layout) -> io::Result<()> {
     for directory in [
         "bin",
         "lib/lightning-venus",
+        "photo-codecs",
         "share/qemu",
         "share/qemu-lightning",
         "share/icons",
         "share/licenses",
         "share/lightning",
+        "share/lightning-vulkan",
         "tools",
     ] {
         // tools contains only the published renderer server, never compiler toolchains.
@@ -96,8 +113,8 @@ pub fn build(layout: &Layout) -> io::Result<()> {
                 runtime.join("tools/virgl_render_server"),
             )?;
         } else if directory == "share/qemu-lightning" {
-            // Only the guest tools ship; experimental graphics builds published next
-            // to them are validation inputs, not part of the package.
+            // Only the guest tools and signed flat driver ship; experimental graphics builds
+            // published next to them are validation inputs, not part of the package.
             fs::create_dir_all(runtime.join(directory))?;
             for name in GUEST_TOOLS {
                 fs::copy(
@@ -105,23 +122,38 @@ pub fn build(layout: &Layout) -> io::Result<()> {
                     runtime.join(directory).join(name),
                 )?;
             }
-            for name in OPTIONAL_GUEST_GRAPHICS {
-                let src = layout.binaries.join(directory).join(name);
-                if src.is_file() {
-                    fs::copy(&src, runtime.join(directory).join(name))?;
-                }
+            let driver = layout.binaries.join(directory).join("driver");
+            if driver.is_dir() {
+                tree(&driver, &runtime.join(directory).join("driver"))?;
             }
             let packages = layout.binaries.join(directory).join("guest-packages");
             if packages.is_dir() {
                 tree(&packages, &runtime.join(directory).join("guest-packages"))?;
             }
+        } else if matches!(
+            directory,
+            "photo-codecs" | "share/lightning" | "share/lightning-vulkan"
+        ) {
+            let src = layout.binaries.join(directory);
+            if src.is_dir() {
+                tree(&src, &runtime.join(directory))?;
+            }
         } else {
             tree(&layout.binaries.join(directory), &runtime.join(directory))?;
         }
     }
+    if !runtime.join("bin/qemu-lightning").exists() {
+        symlink("qemu-lightning-manager", runtime.join("bin/qemu-lightning"))?;
+    }
+    let udev_dir = root.join("usr/lib/udev/rules.d");
+    fs::create_dir_all(&udev_dir)?;
+    fs::write(
+        udev_dir.join("60-qemu-lightning-usb.rules"),
+        "# Grant the active local desktop session read/write access to non-hub USB devices\n# so Qemu-Lightning can pass them through to virtual machines without root.\nSUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ATTR{bDeviceClass}!=\"09\", TAG+=\"uaccess\"\n",
+    )?;
     fs::create_dir_all(root.join("usr/bin"))?;
     let launcher = root.join("usr/bin/qemu-lightning");
-    fs::write(&launcher,"#!/bin/sh\nset -eu\ndata_root=${XDG_DATA_HOME:-\"$HOME/.local/share\"}\nexec /usr/lib/qemu-lightning/bin/qemu-lightning-manager --binaries /usr/lib/qemu-lightning --data-dir \"$data_root/qemu-lightning/machines\" \"$@\"\n")?;
+    fs::write(&launcher,"#!/bin/sh\nset -eu\nif [ -d /usr/lib/qemu-lightning/photo-codecs ]; then\n    LIBHEIF_PLUGIN_PATH=\"/usr/lib/qemu-lightning/photo-codecs:${LIBHEIF_PLUGIN_PATH:-/usr/lib/x86_64-linux-gnu/libheif/plugins}\"\n    export LIBHEIF_PLUGIN_PATH\nfi\ndata_root=${XDG_DATA_HOME:-\"$HOME/.local/share\"}\nexec /usr/lib/qemu-lightning/bin/qemu-lightning-manager --binaries /usr/lib/qemu-lightning --data-dir \"$data_root/qemu-lightning/machines\" \"$@\"\n")?;
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755))?;
     let apps = root.join("usr/share/applications");
     fs::create_dir_all(&apps)?;
@@ -171,7 +203,14 @@ pub fn build(layout: &Layout) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("Missing package dependencies"))?;
     let control = root.join("DEBIAN");
     fs::create_dir_all(&control)?;
-    fs::write(control.join("control"),format!("Package: qemu-lightning\nVersion: {VERSION}\nArchitecture: amd64\nSection: otherosfs\nPriority: optional\nMaintainer: Qemu Lightning contributors <noreply@localhost>\nDepends: {dependencies}, udisks2, xorriso, swtpm, ovmf, {HEXTK_LIBRARIES}, xdg-utils\nRecommends: mesa-vulkan-drivers, libheif1\nSuggests: samba, rclone, virtiofsd, openssl\nDescription: QEMU Lightning virtual machine manager\n Native HexTk manager, QEMU with the Venus GPU transport, and Windows guest tools.\n Includes authenticated file transfers and display drag-and-drop for NAT guests,\n and an unprivileged user-mode network backend (NAT, port forwards, egress policy).\n Guest tools require a one-time installation in the Windows account.\n"))?;
+    fs::write(control.join("control"),format!("Package: qemu-lightning\nVersion: {VERSION}\nArchitecture: amd64\nSection: otherosfs\nPriority: optional\nMaintainer: Qemu Lightning contributors <noreply@localhost>\nDepends: {dependencies}, udisks2, xorriso, swtpm, ovmf, {HEXTK_LIBRARIES}, xdg-utils\nRecommends: mesa-vulkan-drivers, libheif1\nSuggests: samba, rclone, virtiofsd, openssl\nDescription: QEMU Lightning virtual machine manager\n Native HexTk manager, QEMU with the Venus GPU transport, and Windows guest tools.\n Includes authenticated file transfers and display drag-and-drop for NAT guests,\n and an unprivileged user-mode network backend (NAT, port forwards, egress policy).\n Guest tools and the graphics driver install together from QemuGuestSetup.exe.\n"))?;
+    let hook = "#!/bin/sh\nset -e\nif command -v gtk-update-icon-cache >/dev/null 2>&1; then\n    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true\nfi\nif command -v update-desktop-database >/dev/null 2>&1; then\n    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true\nfi\nif command -v udevadm >/dev/null 2>&1; then\n    udevadm control --reload-rules >/dev/null 2>&1 || true\n    udevadm trigger --subsystem-match=usb --action=change >/dev/null 2>&1 || true\nfi\n";
+    for script in ["postinst", "postrm"] {
+        let path = control.join(script);
+        fs::write(&path, hook)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    }
+    normalize_modes(&root)?;
     let filename = format!("qemu-lightning_{VERSION}_ubuntu26.04_amd64.deb");
     let deb = staging.join(&filename);
     checked(

@@ -157,8 +157,11 @@ pub fn guest(layout: &Layout) -> io::Result<()> {
         "QemuGuestSetup.exe",
     )?;
     // A setup compiler failure must leave the previous helper and installer together.
+    let signer = crate::pe_sign::CodeSigner::load_or_create(layout)?;
     for exe in ["QemuTransfers.exe", "QemuGuestSetup.exe"] {
-        publish(&layout.scratch.join(exe), &layout.binaries.join("share/qemu-lightning"), exe)?;
+        let built = layout.scratch.join(exe);
+        signer.sign_pe_file(&built)?;
+        publish(&built, &layout.binaries.join("share/qemu-lightning"), exe)?;
     }
     println!(
         "Windows helpers built. Execution in a real Windows guest must be verified separately."

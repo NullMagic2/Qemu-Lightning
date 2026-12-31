@@ -45,6 +45,7 @@
 
 #include "ShaderNIR.h"
 #include "ForcedSamples.h"
+#include "OutputMerger.h"
 #include "util/u_gen_mipmap.h"
 #include "util/u_inlines.h"
 #include "util/u_sampler.h"
@@ -444,8 +445,15 @@ DestroyShader(D3D10DDI_HDEVICE hDevice,   // IN
       pipe->bind_vs_state(pipe, NULL);
       pipe->bind_vs_state(pipe, current_handle ? current_handle : pDevice->empty_vs);
    } else if (pShader->type == MESA_SHADER_FRAGMENT) {
+      if (pDevice->bound_a8_fs_handle && pDevice->bound_a8_fs_handle == pShader->a8_handle)
+         pDevice->bound_a8_fs_handle = NULL;
       pipe->bind_fs_state(pipe, NULL);
       pipe->bind_fs_state(pipe, current_handle ? current_handle : pDevice->empty_fs);
+      if (pShader->a8_handle) {
+         pipe->delete_fs_state(pipe, pShader->a8_handle);
+         pShader->a8_handle = NULL;
+         pShader->a8_mask = 0;
+      }
    } else {
       pipe->bind_gs_state(pipe, NULL);
       if (current_handle && current->nir)
@@ -740,10 +748,10 @@ CreateVertexShader(D3D10DDI_HDEVICE hDevice,                                  //
    struct pipe_context *pipe = CastPipeContext(hDevice);
    Shader *pShader = CastShader(hShader);
 
+   memset(pShader, 0, sizeof *pShader);
    pShader->type = MESA_SHADER_VERTEX;
    pShader->output_resolved = true;
 
-   memset(&pShader->state, 0, sizeof pShader->state);
    pShader->nir = Shader_nir_create(pCode, pipe->screen, pShader->output_mapping,
                                     &pShader->bindings);
    pShader->invalid = !pShader->nir;
@@ -1228,11 +1236,11 @@ CreateGeometryShader(D3D10DDI_HDEVICE hDevice,                                //
    struct pipe_context *pipe = CastPipeContext(hDevice);
    Shader *pShader = CastShader(hShader);
 
+   memset(pShader, 0, sizeof *pShader);
    pShader->rasterized_stream = 0;
    pShader->type = MESA_SHADER_GEOMETRY;
    pShader->output_resolved = true;
 
-   memset(&pShader->state, 0, sizeof pShader->state);
    pShader->nir = Shader_nir_create(pShaderCode, pipe->screen, pShader->output_mapping,
                                     &pShader->bindings);
    pShader->invalid = !pShader->nir;
@@ -1659,10 +1667,10 @@ CreatePixelShader(D3D10DDI_HDEVICE hDevice,                                // IN
    struct pipe_context *pipe = CastPipeContext(hDevice);
    Shader *pShader = CastShader(hShader);
 
+   memset(pShader, 0, sizeof *pShader);
    pShader->type = MESA_SHADER_FRAGMENT;
    pShader->output_resolved = true;
 
-   memset(&pShader->state, 0, sizeof pShader->state);
    pShader->nir = Shader_nir_create(pShaderCode, pipe->screen, pShader->output_mapping,
                                     &pShader->bindings);
    pShader->invalid = !pShader->nir;
@@ -1696,6 +1704,7 @@ PsSetShader(D3D10DDI_HDEVICE hDevice,  // IN
    void *state = CastPipeShader(hShader);
 
    SetBoundShader(pDevice, MESA_SHADER_FRAGMENT, CastShader(hShader));
+   pDevice->bound_a8_fs_handle = NULL;
    if (!state) {
       state = pDevice->empty_fs;
    }
@@ -1884,6 +1893,12 @@ CreateShaderResourceView(
    u_sampler_view_default_template(&desc,
                                    resource,
                                    format);
+   if (pCreateSRView->Format == DXGI_FORMAT_A8_UNORM) {
+      desc.swizzle_r = PIPE_SWIZZLE_0;
+      desc.swizzle_g = PIPE_SWIZZLE_0;
+      desc.swizzle_b = PIPE_SWIZZLE_0;
+      desc.swizzle_a = PIPE_SWIZZLE_X;
+   }
 
    switch (pCreateSRView->ResourceDimension) {
    case D3D10DDIRESOURCE_BUFFER: {
@@ -1967,6 +1982,12 @@ CreateShaderResourceView1(
    u_sampler_view_default_template(&desc,
                                    resource,
                                    format);
+   if (pCreateSRView->Format == DXGI_FORMAT_A8_UNORM) {
+      desc.swizzle_r = PIPE_SWIZZLE_0;
+      desc.swizzle_g = PIPE_SWIZZLE_0;
+      desc.swizzle_b = PIPE_SWIZZLE_0;
+      desc.swizzle_a = PIPE_SWIZZLE_X;
+   }
 
    switch (pCreateSRView->ResourceDimension) {
    case D3D10DDIRESOURCE_BUFFER: {
@@ -2170,9 +2191,10 @@ ShaderReleaseTirImages(Device *device)
    if (state->bound) {
       pipe->bind_fs_state(pipe, NULL);
       Shader *source = device->bound_shaders[MESA_SHADER_FRAGMENT];
+      device->bound_a8_fs_handle = NULL;
       pipe->bind_fs_state(pipe, source ? source->handle : device->empty_fs);
       if (device->bound_blend)
-         pipe->bind_blend_state(pipe, device->bound_blend->handle);
+         BindBlendState(device);
    }
    if (state->shader)
       pipe->delete_fs_state(pipe, state->shader);
@@ -2309,5 +2331,48 @@ ShaderBindTirImages(Device *device, bool *images)
 #else
    (void)device;
 #endif
+   return S_OK;
+}
+
+HRESULT
+ShaderBindA8PixelVariant(Device *device)
+{
+   struct pipe_context *pipe = device->pipe;
+   Shader *fs = device->bound_shaders[MESA_SHADER_FRAGMENT];
+   const uint8_t mask = device->a8_rtv_mask;
+
+   if (!mask || !fs || !fs->nir) {
+      if (device->bound_a8_fs_handle) {
+         device->bound_a8_fs_handle = NULL;
+         pipe->bind_fs_state(pipe, fs && fs->handle ? fs->handle : device->empty_fs);
+      }
+      return S_OK;
+   }
+
+   if (fs->a8_mask != mask || !fs->a8_handle) {
+      if (fs->a8_handle) {
+         if (device->bound_a8_fs_handle == fs->a8_handle) {
+            device->bound_a8_fs_handle = NULL;
+            pipe->bind_fs_state(pipe, fs->handle ? fs->handle : device->empty_fs);
+         }
+         pipe->delete_fs_state(pipe, fs->a8_handle);
+         fs->a8_handle = NULL;
+         fs->a8_mask = 0;
+      }
+      struct pipe_shader_state state = {};
+      state.type = PIPE_SHADER_IR_NIR;
+      state.ir.nir = Shader_nir_clone_for_a8_targets(fs->nir, mask);
+      if (!state.ir.nir)
+         return E_OUTOFMEMORY;
+      fs->a8_handle = pipe->create_fs_state(pipe, &state);
+      if (!fs->a8_handle)
+         return E_OUTOFMEMORY;
+      fs->a8_mask = mask;
+   }
+
+   if (device->bound_a8_fs_handle != fs->a8_handle) {
+      pipe->bind_fs_state(pipe, fs->a8_handle);
+      device->bound_a8_fs_handle = fs->a8_handle;
+   }
    return S_OK;
 }

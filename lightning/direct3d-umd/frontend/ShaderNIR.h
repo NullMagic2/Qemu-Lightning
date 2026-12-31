@@ -65,6 +65,8 @@ struct pipe_blend_state;
 struct nir_shader *Shader_nir_clone_for_images(const struct nir_shader *source,
     const struct pipe_blend_state *blend, const unsigned *formats,
     const struct Shader_nir_image_state *constants);
+struct nir_shader *Shader_nir_clone_for_a8_targets(const struct nir_shader *source,
+    unsigned a8_mask);
 
 /*
  * Translate one DXBC program with the given compiler options. Returns NULL

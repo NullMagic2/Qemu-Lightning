@@ -121,6 +121,9 @@ void APIENTRY SetDepthStencilState(D3D10DDI_HDEVICE hDevice,
 struct Device;
 struct DepthStencilState;
 struct pipe_context;
+struct BlendState;
+void BindBlendState(struct Device *pDevice);
+void DeleteBlendStateObjects(struct pipe_context *pipe, struct BlendState *pState);
 void BindDepthStencilState(struct Device *pDevice);
 void BindFramebuffer(struct Device *device);
 /* Serialized DDI draw boundaries. Upload preserves blending/write-mask input;

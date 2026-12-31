@@ -173,20 +173,39 @@ impl WireService {
                 reply.header.resource = resource;
             }
             MAP_BLOB => {
-                let Some(publication) = self.aperture.publish(&self.service, context, resource)?
-                else {
-                    reply.header.status = STATUS_NO_MEMORY;
-                    return Ok(());
+                let fresh = !self.aperture.has_mapping(resource);
+                let publication = match self.aperture.publish(&self.service, context, resource) {
+                    Ok(Some(publication)) => publication,
+                    Ok(None) => {
+                        reply.header.status = STATUS_NO_MEMORY;
+                        return Ok(());
+                    }
+                    Err(error) if error.contains("Too many open files") => {
+                        reply.header.status = STATUS_NO_MEMORY;
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
                 };
-                reply.header.flags = publication.cache_mode;
-                reply.header.offset = publication.offset;
-                reply.header.bytes = publication.bytes;
-                reply.descriptor = Some(
-                    publication
-                        .descriptor
-                        .try_clone_to_owned()
-                        .map_err(|error| error.to_string())?,
-                );
+                let cache_mode = publication.cache_mode;
+                let offset = publication.offset;
+                let bytes = publication.bytes;
+                let cloned = match publication.descriptor.try_clone_to_owned() {
+                    Ok(fd) => fd,
+                    Err(error) => {
+                        if fresh {
+                            let _ = self.aperture.revoked(context, resource);
+                        }
+                        if matches!(error.raw_os_error(), Some(23 | 24)) {
+                            reply.header.status = STATUS_NO_MEMORY;
+                            return Ok(());
+                        }
+                        return Err(error.to_string());
+                    }
+                };
+                reply.header.flags = cache_mode;
+                reply.header.offset = offset;
+                reply.header.bytes = bytes;
+                reply.descriptor = Some(cloned);
             }
             UNMAP_BLOB => self.aperture.revoked(context, resource)?,
             IMPORT_BLOB => self.service.import_blob(context, resource)?,

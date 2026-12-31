@@ -34,6 +34,9 @@ fn main() {
     #[cfg(windows)]
     {
         let argument = std::env::args().nth(1);
+        if argument.as_deref() == Some("--activate-driver") {
+            std::process::exit(setup::activate_driver_cli());
+        }
         match setup::dispatch(argument.as_deref()) {
             Ok(Some(message)) => {
                 message_box(&message, win32::window::MB_OK | win32::window::MB_ICONINFORMATION);

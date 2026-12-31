@@ -722,3 +722,131 @@ pub fn send_mouse(x: i32, y: i32, data: u32, flags: u32) -> bool {
     };
     unsafe { ffi::SendInput(1, &event, mem::size_of::<ffi::InputEvent>() as i32) == 1 }
 }
+
+/// Detach an orphan `ROOT\BASICDISPLAY` firmware placeholder when one active Qemu-Lightning
+/// display output (`PCI\VEN_1234&DEV_11F1`) owns the desktop. All other topologies are preserved.
+pub fn retire_firmware_basic_display() -> Result<(), &'static str> {
+    const MAX_ADAPTERS: u32 = 32;
+    const CURRENT_SETTINGS: u32 = u32::MAX;
+    const ATTACHED: u32 = 1;
+    const PRIMARY: u32 = 4;
+    const MIRROR: u32 = 8;
+    const UPDATE_REGISTRY: u32 = 1;
+    const SET_PRIMARY: u32 = 0x10;
+    const NO_RESET: u32 = 0x1000_0000;
+    const POSITION: u32 = 0x20;
+    const PIXEL_WIDTH: u32 = 0x80000;
+    const PIXEL_HEIGHT: u32 = 0x100000;
+    const NATIVE_ID: &str = "PCI\\VEN_1234&DEV_11F1";
+    const FIRMWARE_ID: &str = "ROOT\\BASICDISPLAY";
+
+    struct ActiveAdapter {
+        name: Vec<u16>,
+        id: String,
+        flags: u32,
+        mode: ffi::DevModeW,
+    }
+
+    fn query_active() -> Result<Vec<ActiveAdapter>, &'static str> {
+        let mut out = Vec::new();
+        for index in 0..MAX_ADAPTERS {
+            let mut info: ffi::DisplayDeviceW = unsafe { mem::zeroed() };
+            info.size = mem::size_of::<ffi::DisplayDeviceW>() as u32;
+            if unsafe { ffi::EnumDisplayDevicesW(ptr::null(), index, &mut info, 0) } == 0 {
+                return Ok(out);
+            }
+            if info.flags & ATTACHED == 0 || info.flags & MIRROR != 0 {
+                continue;
+            }
+            let name_str = super::from_wide_nul(&info.name);
+            let name = wide(&name_str);
+            let mut mode: ffi::DevModeW = unsafe { mem::zeroed() };
+            mode.size = mem::size_of::<ffi::DevModeW>() as u16;
+            if unsafe { ffi::EnumDisplaySettingsExW(name.as_ptr(), CURRENT_SETTINGS, &mut mode, 0) }
+                == 0
+                || mode.extra != 0
+            {
+                return Err("unavailable display mode");
+            }
+            out.push(ActiveAdapter {
+                name,
+                id: super::from_wide_nul(&info.id).to_ascii_uppercase(),
+                flags: info.flags,
+                mode,
+            });
+        }
+        Err("adapter limit exceeded")
+    }
+
+    fn apply_change(adapter: &ActiveAdapter, mode: &ffi::DevModeW, primary: bool) -> i32 {
+        unsafe {
+            ffi::ChangeDisplaySettingsExW(
+                adapter.name.as_ptr(),
+                mode,
+                ptr::null_mut(),
+                UPDATE_REGISTRY | NO_RESET | if primary { SET_PRIMARY } else { 0 },
+                ptr::null_mut(),
+            )
+        }
+    }
+
+    fn commit_display() -> i32 {
+        unsafe {
+            ffi::ChangeDisplaySettingsExW(
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+            )
+        }
+    }
+
+    let original = query_active()?;
+    let native_count = original.iter().filter(|a| a.id.starts_with(NATIVE_ID)).count();
+    if native_count != 1
+        || original.len() <= 1
+        || original
+            .iter()
+            .any(|a| !a.id.starts_with(NATIVE_ID) && !a.id.starts_with(FIRMWARE_ID))
+    {
+        return Ok(());
+    }
+    let primary_native = original
+        .iter()
+        .find(|a| a.id.starts_with(NATIVE_ID))
+        .unwrap();
+    let mut mode = primary_native.mode;
+    mode.position.x = 0;
+    mode.position.y = 0;
+    mode.fields |= POSITION;
+    let mut status = apply_change(primary_native, &mode, true);
+    if status == 0 {
+        for old in original.iter().filter(|a| a.id.starts_with(FIRMWARE_ID)) {
+            let mut detached = old.mode;
+            detached.width = 0;
+            detached.height = 0;
+            detached.position.x = 0;
+            detached.position.y = 0;
+            detached.fields = POSITION | PIXEL_WIDTH | PIXEL_HEIGHT;
+            status = apply_change(old, &detached, false);
+            if status != 0 {
+                break;
+            }
+        }
+    }
+    if status == 0 {
+        status = commit_display();
+    }
+    if status != 0
+        || !query_active()
+            .is_ok_and(|cur| cur.len() == 1 && cur[0].id.starts_with(NATIVE_ID))
+    {
+        for a in &original {
+            let _ = apply_change(a, &a.mode, a.flags & PRIMARY != 0);
+        }
+        let _ = commit_display();
+        return Err("display change rolled back");
+    }
+    Ok(())
+}
