@@ -43,4 +43,6 @@ HRESULT APIENTRY CreateDevice(D3D10DDI_HADAPTER hAdapter,
 
 void APIENTRY DestroyDevice(D3D10DDI_HDEVICE hDevice);
 
+BOOL DeviceFlush(D3D10DDI_HDEVICE hDevice);
+
 #endif   /* DEVICE_H */

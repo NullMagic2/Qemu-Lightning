@@ -334,10 +334,10 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
    }
 
    pResource->NumSubResources = pCreateResource->MipLevels * pCreateResource->ArraySize;
-   /* Small constant buffers (<= 4 KiB) stream from CPU RAM into const_uploader;
-    * larger dynamic ring buffers stay persistently mapped on their own host-coherent
-    * GPU buffer so they never thrash const_uploader BO allocations or Venus BAR mappings. */
-   const unsigned max_stream_bytes = 4096u;
+   /* Stream all pure D3D11 constant buffers up to the 64 KiB spec limit from
+    * CPU RAM into const_uploader with shader-clamped dynamic UBO ranges; only
+    * >64 KiB D3D11.1 sub-ranged ring buffers use persistent GPU mappings. */
+   const unsigned max_stream_bytes = 65536u;
    const bool stream = pResource->buffer && pResource->NumSubResources == 1 &&
                        (pCreateResource->Usage == D3D10_DDI_USAGE_DYNAMIC ||
                         pCreateResource->Usage == D3D10_DDI_USAGE_DEFAULT) &&
@@ -1089,14 +1089,15 @@ ResourceReadAfterWriteHazard(D3D10DDI_HDEVICE hDevice,      // IN
  * ----------------------------------------------------------------------
  */
 
-void APIENTRY
-ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
-                            D3D10DDI_HRESOURCE hDstResource,         // IN
-                            UINT DstSubResource,                     // IN
-                            __in_opt const D3D10_DDI_BOX *pDstBox,   // IN
-                            __in const void *pSysMemUP,              // IN
-                            UINT RowPitch,                           // IN
-                            UINT DepthPitch)                         // IN
+void
+ResourceUpdateSubResourceUPFlags(D3D10DDI_HDEVICE hDevice,
+                                 D3D10DDI_HRESOURCE hDstResource,
+                                 UINT DstSubResource,
+                                 __in_opt const D3D10_DDI_BOX *pDstBox,
+                                 __in const void *pSysMemUP,
+                                 UINT RowPitch,
+                                 UINT DepthPitch,
+                                 UINT CopyFlags)
 {
    LOG_ENTRYPOINT();
 
@@ -1111,8 +1112,11 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
       const unsigned width = pDstResource->resource->width0;
       const unsigned left = pDstBox ? pDstBox->left : 0;
       const unsigned right = pDstBox ? pDstBox->right : width;
+      const bool discard = (CopyFlags & 0x2u) != 0; /* D3D11_COPY_DISCARD */
       if (left <= right && right <= width &&
-          ((left == 0 && right == width) || pDstResource->constants_current)) {
+          ((left == 0 && right == width) || discard || pDstResource->constants_current)) {
+         if (discard && !pDstResource->constants_current && (left > 0 || right < width))
+            memset(pDstResource->constant_data, 0, width);
          if (left < right)
             memcpy(pDstResource->constant_data + left, pSysMemUP, right - left);
          pDstResource->constants_current = true;
@@ -1177,5 +1181,18 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
          pipe_texture_unmap(pipe, transfer);
       }
    }
+}
+
+void APIENTRY
+ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,
+                            D3D10DDI_HRESOURCE hDstResource,
+                            UINT DstSubResource,
+                            __in_opt const D3D10_DDI_BOX *pDstBox,
+                            __in const void *pSysMemUP,
+                            UINT RowPitch,
+                            UINT DepthPitch)
+{
+   ResourceUpdateSubResourceUPFlags(hDevice, hDstResource, DstSubResource,
+                                    pDstBox, pSysMemUP, RowPitch, DepthPitch, 0);
 }
 

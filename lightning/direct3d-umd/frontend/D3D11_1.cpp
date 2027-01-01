@@ -21,8 +21,10 @@
 #include "D3D11_1.h"
 
 #include "Debug.h"
+#include "Device.h"
 #include "OutputMerger.h"
 #include "Rasterizer.h"
+#include "Resource.h"
 #include "ForcedSamples.h"
 #include "Shader.h"
 #include "State.h"
@@ -131,15 +133,14 @@ private:
 
 /* ---- retyped slots --------------------------------------------------- */
 
-/* NO_OVERWRITE and DISCARD are hints: a synchronized copy or update is
- * always correct. */
 void APIENTRY
 DefaultConstantBufferUpdateSubresourceUP1(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
                                           UINT Subresource, const D3D10_DDI_BOX *pBox,
                                           const VOID *pData, UINT RowPitch, UINT DepthPitch,
                                           UINT CopyFlags)
 {
-    base.default_cb_update(hDevice, hResource, Subresource, pBox, pData, RowPitch, DepthPitch);
+    ResourceUpdateSubResourceUPFlags(hDevice, hResource, Subresource, pBox, pData,
+                                     RowPitch, DepthPitch, CopyFlags);
 }
 
 void APIENTRY
@@ -147,7 +148,8 @@ ResourceUpdateSubresourceUP1(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResou
                              UINT Subresource, const D3D10_DDI_BOX *pBox, const VOID *pData,
                              UINT RowPitch, UINT DepthPitch, UINT CopyFlags)
 {
-    base.update(hDevice, hResource, Subresource, pBox, pData, RowPitch, DepthPitch);
+    ResourceUpdateSubResourceUPFlags(hDevice, hResource, Subresource, pBox, pData,
+                                     RowPitch, DepthPitch, CopyFlags);
 }
 
 void APIENTRY
@@ -155,8 +157,9 @@ ResourceCopyRegion1(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hDst, UINT DstS
                     UINT DstX, UINT DstY, UINT DstZ, D3D10DDI_HRESOURCE hSrc,
                     UINT SrcSubresource, const D3D10_DDI_BOX *pSrcBox, UINT CopyFlags)
 {
-    base.copy_region(hDevice, hDst, DstSubresource, DstX, DstY, DstZ, hSrc, SrcSubresource,
-                     pSrcBox);
+    (void)CopyFlags;
+    ResourceCopyRegion(hDevice, hDst, DstSubresource, DstX, DstY, DstZ, hSrc, SrcSubresource,
+                       pSrcBox);
 }
 
 void APIENTRY
@@ -164,17 +167,16 @@ ResourceConvertRegion1(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hDst, UINT D
                        UINT DstX, UINT DstY, UINT DstZ, D3D10DDI_HRESOURCE hSrc,
                        UINT SrcSubresource, const D3D10_DDI_BOX *pSrcBox, UINT CopyFlags)
 {
-    base.convert_region(hDevice, hDst, DstSubresource, DstX, DstY, DstZ, hSrc, SrcSubresource,
-                        pSrcBox);
+    (void)CopyFlags;
+    ResourceCopyRegion(hDevice, hDst, DstSubresource, DstX, DstY, DstZ, hSrc, SrcSubresource,
+                       pSrcBox);
 }
 
-/* The driver flushes on every call, so it always reports work submitted;
- * FLUSH_UNLESS_NO_COMMANDS only allows skipping. */
 BOOL APIENTRY
 Flush1(D3D10DDI_HDEVICE hDevice, UINT FlushFlags)
 {
-    base.flush(hDevice);
-    return TRUE;
+    BOOL flushed = DeviceFlush(hDevice);
+    return (FlushFlags & 0x1u) ? flushed : TRUE;
 }
 
 void APIENTRY
@@ -401,17 +403,17 @@ D3D11_1FillDeviceFuncs(D3D11_1DDI_DEVICEFUNCS *pDeviceFuncs)
     base.map = common->pfnResourceMap;
 
     pDeviceFuncs->pfnDefaultConstantBufferUpdateSubresourceUP = QLG_SERIALIZE(QLG_DEVICE_CALL(DefaultConstantBufferUpdateSubresourceUP1));
-    pDeviceFuncs->pfnVsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(VsSetConstantBuffers1));
-    pDeviceFuncs->pfnPsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(PsSetConstantBuffers1));
-    pDeviceFuncs->pfnGsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(GsSetConstantBuffers1));
-    pDeviceFuncs->pfnHsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(HsSetConstantBuffers1));
-    pDeviceFuncs->pfnDsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(DsSetConstantBuffers1));
-    pDeviceFuncs->pfnCsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(CsSetConstantBuffers1));
+    pDeviceFuncs->pfnVsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(VsSetConstantBuffers1));
+    pDeviceFuncs->pfnPsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(PsSetConstantBuffers1));
+    pDeviceFuncs->pfnGsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(GsSetConstantBuffers1));
+    pDeviceFuncs->pfnHsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(HsSetConstantBuffers1));
+    pDeviceFuncs->pfnDsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(DsSetConstantBuffers1));
+    pDeviceFuncs->pfnCsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(CsSetConstantBuffers1));
     pDeviceFuncs->pfnResourceCopyRegion = QLG_SERIALIZE(QLG_DEVICE_CALL(ResourceCopyRegion1));
     pDeviceFuncs->pfnResourceConvertRegion = QLG_SERIALIZE(QLG_DEVICE_CALL(ResourceConvertRegion1));
     pDeviceFuncs->pfnResourceUpdateSubresourceUP = QLG_SERIALIZE(QLG_DEVICE_CALL(ResourceUpdateSubresourceUP1));
     pDeviceFuncs->pfnFlush = QLG_SERIALIZE(QLG_DEVICE_CALL(Flush1));
-    pDeviceFuncs->pfnRelocateDeviceFuncs = QLG_SERIALIZE(QLG_DEVICE_CALL(RelocateDeviceFuncs1));
+    pDeviceFuncs->pfnRelocateDeviceFuncs = QLG_SERIALIZE(QLG_STATE_CALL(RelocateDeviceFuncs1));
     pDeviceFuncs->pfnCalcPrivateBlendStateSize = QLG_SERIALIZE(CalcPrivateBlendStateSize11_1);
     pDeviceFuncs->pfnCreateBlendState = QLG_SERIALIZE(QLG_DEVICE_CREATE(CreateBlendState11_1, DestroyBlendState));
     pDeviceFuncs->pfnCalcPrivateRasterizerStateSize = QLG_SERIALIZE(CalcPrivateRasterizerStateSize1);
@@ -426,9 +428,9 @@ D3D11_1FillDeviceFuncs(D3D11_1DDI_DEVICEFUNCS *pDeviceFuncs)
     pDeviceFuncs->pfnCreateDomainShader = QLG_SERIALIZE(QLG_DEVICE_CREATE(CreateDomainShader1, DestroyShader));
     pDeviceFuncs->pfnCalcPrivateTessellationShaderSize = QLG_SERIALIZE(CalcPrivateTessellationShaderSize1);
 
-    pDeviceFuncs->pfnDiscard = QLG_SERIALIZE(QLG_DEVICE_CALL(Discard));
-    pDeviceFuncs->pfnAssignDebugBinary = QLG_SERIALIZE(QLG_DEVICE_CALL(AssignDebugBinary));
+    pDeviceFuncs->pfnDiscard = QLG_SERIALIZE(QLG_STATE_CALL(Discard));
+    pDeviceFuncs->pfnAssignDebugBinary = QLG_SERIALIZE(QLG_STATE_CALL(AssignDebugBinary));
     pDeviceFuncs->pfnDynamicConstantBufferMapNoOverwrite = base.map;
-    pDeviceFuncs->pfnCheckDirectFlipSupport = QLG_SERIALIZE(QLG_DEVICE_CALL(CheckDirectFlipSupport));
+    pDeviceFuncs->pfnCheckDirectFlipSupport = QLG_SERIALIZE(QLG_STATE_CALL(CheckDirectFlipSupport));
     pDeviceFuncs->pfnClearView = QLG_SERIALIZE(QLG_DEVICE_CALL(ClearView));
 }

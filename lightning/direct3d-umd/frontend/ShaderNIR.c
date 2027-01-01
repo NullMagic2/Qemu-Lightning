@@ -1229,6 +1229,10 @@ load_constant(struct nir_xlate *sx, const struct Shader_operand *operand,
     }
 
     if (slot == 0) {
+        if (direct) {
+            sx->num_uniform_registers = MAX2(sx->num_uniform_registers, reg + 1);
+            sx->declared_constant_buffers[0] = true;
+        }
         load = nir_intrinsic_instr_create(sx->shader, nir_intrinsic_load_uniform);
         load->num_components = SHADER_COMPONENTS;
         nir_intrinsic_set_dest_type(load, format == FORMAT_FLOAT ? nir_type_float
@@ -1239,6 +1243,11 @@ load_constant(struct nir_xlate *sx, const struct Shader_operand *operand,
     } else {
         nir_def *offset = nir_imm_int(b, reg);
         unsigned base = reg * CONSTANT_REGISTER_BYTES;
+        if (direct) {
+            sx->ubo_bytes[slot] = MAX2(sx->ubo_bytes[slot], (reg + 1) * CONSTANT_REGISTER_BYTES);
+            sx->declared_constant_buffers[slot] = true;
+            sx->num_ubos = MAX2(sx->num_ubos, slot);
+        }
 
         if (!direct)
             offset = nir_iadd(b, offset, relative);
@@ -5712,6 +5721,16 @@ translate_program(const unsigned *code, const nir_shader_compiler_options *optio
     shader->info.clip_distance_array_size = sx->num_clip_distances;
     shader->info.cull_distance_array_size = sx->num_cull_distances;
     shader->info.shared_size = sx->shared_bytes;
+
+    bindings->cb_used_mask = 0;
+    bindings->cb_bytes[0] = sx->num_uniform_registers * CONSTANT_REGISTER_BYTES;
+    if (sx->declared_constant_buffers[0] && bindings->cb_bytes[0])
+        bindings->cb_used_mask |= 1u << 0;
+    for (unsigned slot = 1; slot < SHADER_NIR_PUBLIC_CONSTANT_SLOTS; slot++) {
+        bindings->cb_bytes[slot] = sx->ubo_bytes[slot];
+        if (sx->declared_constant_buffers[slot] && bindings->cb_bytes[slot])
+            bindings->cb_used_mask |= 1u << slot;
+    }
 
     rejected = sx->unsupported;
     ralloc_free(sx);

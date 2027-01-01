@@ -203,6 +203,7 @@ struct Device
    /* The wrapper chain is fixed for the lifetime of this context. */
    struct pipe_context *native_pipe;
    ConstantBinding constant_bindings[MESA_SHADER_STAGES][D3D10_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT];
+   uint32_t bound_cb_sizes[MESA_SHADER_STAGES][D3D10_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT];
    uint16_t dirty_constants[MESA_SHADER_STAGES];
    SampleState samples;
    unsigned dirty_stage_resources;

@@ -318,11 +318,11 @@ static void
 FillCommonDeviceFuncs(DeviceFuncs *pDeviceFuncs)
 {
    pDeviceFuncs->pfnDefaultConstantBufferUpdateSubresourceUP = QLG_SERIALIZE(QLG_DEVICE_CALL(ResourceUpdateSubResourceUP));
-   pDeviceFuncs->pfnVsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(VsSetConstantBuffers));
-   pDeviceFuncs->pfnPsSetShaderResources = QLG_SERIALIZE(QLG_DEVICE_CALL(PsSetShaderResources));
-   pDeviceFuncs->pfnPsSetShader = QLG_SERIALIZE(QLG_DEVICE_CALL(PsSetShader));
-   pDeviceFuncs->pfnPsSetSamplers = QLG_SERIALIZE(QLG_DEVICE_CALL(PsSetSamplers));
-   pDeviceFuncs->pfnVsSetShader = QLG_SERIALIZE(QLG_DEVICE_CALL(VsSetShader));
+   pDeviceFuncs->pfnVsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(VsSetConstantBuffers));
+   pDeviceFuncs->pfnPsSetShaderResources = QLG_SERIALIZE(QLG_STATE_CALL(PsSetShaderResources));
+   pDeviceFuncs->pfnPsSetShader = QLG_SERIALIZE(QLG_STATE_CALL(PsSetShader));
+   pDeviceFuncs->pfnPsSetSamplers = QLG_SERIALIZE(QLG_STATE_CALL(PsSetSamplers));
+   pDeviceFuncs->pfnVsSetShader = QLG_SERIALIZE(QLG_STATE_CALL(VsSetShader));
    pDeviceFuncs->pfnDrawIndexed = QLG_SERIALIZE(QLG_DEVICE_CALL(DrawIndexed));
    pDeviceFuncs->pfnDraw = QLG_SERIALIZE(QLG_DEVICE_CALL(Draw));
    pDeviceFuncs->pfnDynamicIABufferMapNoOverwrite = QLG_SERIALIZE(QLG_DEVICE_MAP(ResourceMap, ResourceUnmap));
@@ -330,39 +330,39 @@ FillCommonDeviceFuncs(DeviceFuncs *pDeviceFuncs)
    pDeviceFuncs->pfnDynamicConstantBufferMapDiscard = QLG_SERIALIZE(QLG_DEVICE_MAP(ResourceMap, ResourceUnmap));
    pDeviceFuncs->pfnDynamicIABufferMapDiscard = QLG_SERIALIZE(QLG_DEVICE_MAP(ResourceMap, ResourceUnmap));
    pDeviceFuncs->pfnDynamicConstantBufferUnmap = QLG_SERIALIZE(QLG_DEVICE_RELEASE(ResourceUnmap));
-   pDeviceFuncs->pfnPsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(PsSetConstantBuffers));
-   pDeviceFuncs->pfnIaSetInputLayout = QLG_SERIALIZE(QLG_DEVICE_CALL(IaSetInputLayout));
-   pDeviceFuncs->pfnIaSetVertexBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(IaSetVertexBuffers));
-   pDeviceFuncs->pfnIaSetIndexBuffer = QLG_SERIALIZE(QLG_DEVICE_CALL(IaSetIndexBuffer));
+   pDeviceFuncs->pfnPsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(PsSetConstantBuffers));
+   pDeviceFuncs->pfnIaSetInputLayout = QLG_SERIALIZE(QLG_STATE_CALL(IaSetInputLayout));
+   pDeviceFuncs->pfnIaSetVertexBuffers = QLG_SERIALIZE(QLG_STATE_CALL(IaSetVertexBuffers));
+   pDeviceFuncs->pfnIaSetIndexBuffer = QLG_SERIALIZE(QLG_STATE_CALL(IaSetIndexBuffer));
    pDeviceFuncs->pfnDrawIndexedInstanced = QLG_SERIALIZE(QLG_DEVICE_CALL(DrawIndexedInstanced));
    pDeviceFuncs->pfnDrawInstanced = QLG_SERIALIZE(QLG_DEVICE_CALL(DrawInstanced));
    pDeviceFuncs->pfnDynamicResourceMapDiscard = QLG_SERIALIZE(QLG_DEVICE_MAP(ResourceMap, ResourceUnmap));
    pDeviceFuncs->pfnDynamicResourceUnmap = QLG_SERIALIZE(QLG_DEVICE_RELEASE(ResourceUnmap));
-   pDeviceFuncs->pfnGsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(GsSetConstantBuffers));
-   pDeviceFuncs->pfnGsSetShader = QLG_SERIALIZE(QLG_DEVICE_CALL(GsSetShader));
-   pDeviceFuncs->pfnIaSetTopology = QLG_SERIALIZE(QLG_DEVICE_CALL(IaSetTopology));
+   pDeviceFuncs->pfnGsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(GsSetConstantBuffers));
+   pDeviceFuncs->pfnGsSetShader = QLG_SERIALIZE(QLG_STATE_CALL(GsSetShader));
+   pDeviceFuncs->pfnIaSetTopology = QLG_SERIALIZE(QLG_STATE_CALL(IaSetTopology));
    pDeviceFuncs->pfnStagingResourceMap = QLG_SERIALIZE(QLG_DEVICE_MAP(ResourceMap, ResourceUnmap));
    pDeviceFuncs->pfnStagingResourceUnmap = QLG_SERIALIZE(QLG_DEVICE_RELEASE(ResourceUnmap));
-   pDeviceFuncs->pfnVsSetShaderResources = QLG_SERIALIZE(QLG_DEVICE_CALL(VsSetShaderResources));
-   pDeviceFuncs->pfnVsSetSamplers = QLG_SERIALIZE(QLG_DEVICE_CALL(VsSetSamplers));
-   pDeviceFuncs->pfnGsSetShaderResources = QLG_SERIALIZE(QLG_DEVICE_CALL(GsSetShaderResources));
-   pDeviceFuncs->pfnGsSetSamplers = QLG_SERIALIZE(QLG_DEVICE_CALL(GsSetSamplers));
+   pDeviceFuncs->pfnVsSetShaderResources = QLG_SERIALIZE(QLG_STATE_CALL(VsSetShaderResources));
+   pDeviceFuncs->pfnVsSetSamplers = QLG_SERIALIZE(QLG_STATE_CALL(VsSetSamplers));
+   pDeviceFuncs->pfnGsSetShaderResources = QLG_SERIALIZE(QLG_STATE_CALL(GsSetShaderResources));
+   pDeviceFuncs->pfnGsSetSamplers = QLG_SERIALIZE(QLG_STATE_CALL(GsSetSamplers));
    pDeviceFuncs->pfnShaderResourceViewReadAfterWriteHazard = QLG_SERIALIZE(QLG_DEVICE_CALL(ShaderResourceViewReadAfterWriteHazard));
    pDeviceFuncs->pfnResourceReadAfterWriteHazard = QLG_SERIALIZE(QLG_DEVICE_CALL(ResourceReadAfterWriteHazard));
-   pDeviceFuncs->pfnSetBlendState = QLG_SERIALIZE(QLG_DEVICE_CALL(SetBlendState));
-   pDeviceFuncs->pfnSetDepthStencilState = QLG_SERIALIZE(QLG_DEVICE_CALL(SetDepthStencilState));
-   pDeviceFuncs->pfnSetRasterizerState = QLG_SERIALIZE(QLG_DEVICE_CALL(SetRasterizerState));
+   pDeviceFuncs->pfnSetBlendState = QLG_SERIALIZE(QLG_STATE_CALL(SetBlendState));
+   pDeviceFuncs->pfnSetDepthStencilState = QLG_SERIALIZE(QLG_STATE_CALL(SetDepthStencilState));
+   pDeviceFuncs->pfnSetRasterizerState = QLG_SERIALIZE(QLG_STATE_CALL(SetRasterizerState));
    pDeviceFuncs->pfnQueryEnd = QLG_SERIALIZE(QLG_DEVICE_CALL(QueryEnd));
    pDeviceFuncs->pfnQueryBegin = QLG_SERIALIZE(QLG_DEVICE_CALL(QueryBegin));
    pDeviceFuncs->pfnResourceCopyRegion = QLG_SERIALIZE(QLG_DEVICE_CALL(ResourceCopyRegion));
    pDeviceFuncs->pfnResourceUpdateSubresourceUP = QLG_SERIALIZE(QLG_DEVICE_CALL(ResourceUpdateSubResourceUP));
    pDeviceFuncs->pfnSoSetTargets = QLG_SERIALIZE(QLG_DEVICE_CALL(SoSetTargets));
    pDeviceFuncs->pfnDrawAuto = QLG_SERIALIZE(QLG_DEVICE_CALL(DrawAuto));
-   pDeviceFuncs->pfnSetViewports = QLG_SERIALIZE(QLG_DEVICE_CALL(SetViewports));
-   pDeviceFuncs->pfnSetScissorRects = QLG_SERIALIZE(QLG_DEVICE_CALL(SetScissorRects));
+   pDeviceFuncs->pfnSetViewports = QLG_SERIALIZE(QLG_STATE_CALL(SetViewports));
+   pDeviceFuncs->pfnSetScissorRects = QLG_SERIALIZE(QLG_STATE_CALL(SetScissorRects));
    pDeviceFuncs->pfnClearRenderTargetView = QLG_SERIALIZE(QLG_DEVICE_CALL(ClearRenderTargetView));
    pDeviceFuncs->pfnClearDepthStencilView = QLG_SERIALIZE(QLG_DEVICE_CALL(ClearDepthStencilView));
-   pDeviceFuncs->pfnSetPredication = QLG_SERIALIZE(QLG_DEVICE_CALL(SetPredication));
+   pDeviceFuncs->pfnSetPredication = QLG_SERIALIZE(QLG_STATE_CALL(SetPredication));
    pDeviceFuncs->pfnQueryGetData = QLG_SERIALIZE(QLG_DEVICE_CALL(QueryGetData));
    pDeviceFuncs->pfnFlush = QLG_SERIALIZE(QLG_DEVICE_CALL(Flush));
    pDeviceFuncs->pfnGenMips = QLG_SERIALIZE(QLG_DEVICE_CALL(GenMips));
@@ -734,22 +734,29 @@ RelocateDeviceFuncs1(D3D10DDI_HDEVICE hDevice,                           // IN
  * ----------------------------------------------------------------------
  */
 
-void APIENTRY
-Flush(D3D10DDI_HDEVICE hDevice)  // IN
+BOOL
+DeviceFlush(D3D10DDI_HDEVICE hDevice)
 {
-   LOG_ENTRYPOINT();
-
    Device *device = CastDevice(hDevice);
    bool flushed_shared = false;
    if (FAILED(WddmFlush(device, &flushed_shared))) {
       SetError(hDevice, D3DDDIERR_DEVICEREMOVED);
-      return;
+      return FALSE;
    }
    if (!flushed_shared &&
        (device->pending_query_flush || lightning_context_has_work(device->native_pipe))) {
       device->pipe->flush(device->pipe, NULL, PIPE_FLUSH_ASYNC);
       device->pending_query_flush = false;
+      return TRUE;
    }
+   return flushed_shared ? TRUE : FALSE;
+}
+
+void APIENTRY
+Flush(D3D10DDI_HDEVICE hDevice)  // IN
+{
+   LOG_ENTRYPOINT();
+   (void)DeviceFlush(hDevice);
 }
 
 

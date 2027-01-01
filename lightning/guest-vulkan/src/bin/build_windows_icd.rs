@@ -266,7 +266,7 @@ impl Build {
                 .args(["checkout", "--detach", commit]),
         )
     }
-    fn host_guest_vulkan_rlib(&mut self) -> io::Result<(PathBuf, PathBuf)> {
+    fn host_guest_vulkan_rlib(&mut self) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
         let contracts_rlib = self.output.join("liblightning_contracts_host.rlib");
         if !contracts_rlib.is_file() {
             self.run(
@@ -278,6 +278,28 @@ impl Build {
                     )
                     .arg("-o")
                     .arg(&contracts_rlib),
+            )?;
+        }
+        let graphics_driver_rlib = self.output.join("liblightning_graphics_driver_host.rlib");
+        if !graphics_driver_rlib.is_file() {
+            self.run(
+                Command::new("rustc")
+                    .args([
+                        "--edition=2021",
+                        "-Dwarnings",
+                        "--crate-type=rlib",
+                        "--crate-name=lightning_graphics_driver",
+                        "--cfg",
+                        "feature=\"std\"",
+                    ])
+                    .arg(
+                        self.output
+                            .join("source/lightning/graphics-driver/src/lib.rs"),
+                    )
+                    .arg("--extern")
+                    .arg(format!("lightning_contracts={}", contracts_rlib.display()))
+                    .arg("-o")
+                    .arg(&graphics_driver_rlib),
             )?;
         }
         let guest_vulkan_rlib = self.output.join("liblightning_guest_vulkan_host.rlib");
@@ -299,7 +321,7 @@ impl Build {
                     .arg(&guest_vulkan_rlib),
             )?;
         }
-        Ok((contracts_rlib, guest_vulkan_rlib))
+        Ok((contracts_rlib, graphics_driver_rlib, guest_vulkan_rlib))
     }
     fn emit_header(
         &mut self,
@@ -308,7 +330,8 @@ impl Build {
         target: &str,
         header_name: &str,
     ) -> io::Result<PathBuf> {
-        let (contracts_rlib, guest_vulkan_rlib) = self.host_guest_vulkan_rlib()?;
+        let (contracts_rlib, graphics_driver_rlib, guest_vulkan_rlib) =
+            self.host_guest_vulkan_rlib()?;
         let binary = self.output.join(emitter_name);
         if !binary.is_file() {
             let mut cmd = Command::new("rustc");
@@ -318,6 +341,11 @@ impl Build {
                 .arg(format!("dependency={}", self.output.display()))
                 .arg("--extern")
                 .arg(format!("lightning_contracts={}", contracts_rlib.display()))
+                .arg("--extern")
+                .arg(format!(
+                    "lightning_graphics_driver={}",
+                    graphics_driver_rlib.display()
+                ))
                 .arg("--extern")
                 .arg(format!(
                     "lightning_guest_vulkan={}",
@@ -349,7 +377,7 @@ impl Build {
         }
         let driver_emitter = self
             .output
-            .join("source/lightning/graphics-driver/emit_headers.rs");
+            .join("source/lightning/graphics-driver/src/bin/emit_headers.rs");
         self.emit_header(&driver_emitter, "emit-driver-headers", "policy", "policy.h")?;
         let mesa = self.output.join("source/mesa");
         self.clone_pin("mesa", MESA_COMMIT, &mesa)?;
@@ -532,7 +560,7 @@ impl Build {
                     .arg(&wsi_bridge_library),
             )?;
         }
-        let (_, guest_vulkan_rlib) = self.host_guest_vulkan_rlib()?;
+        let (_, _, guest_vulkan_rlib) = self.host_guest_vulkan_rlib()?;
         let stage = self.output.join("stage-mesa-port");
         self.run(
             Command::new("rustc")
@@ -736,7 +764,7 @@ impl Build {
         let policy = self.emit_header(
             &self
                 .output
-                .join("source/lightning/graphics-driver/emit_headers.rs"),
+                .join("source/lightning/graphics-driver/src/bin/emit_headers.rs"),
             "emit-driver-headers",
             "policy",
             "policy.h",
@@ -809,7 +837,14 @@ impl Build {
                 .join(", ")
         };
         let mut cross = format!("[binaries]\nc = [{}]\ncpp = [{}]\nar = {}\nwindres = {}\n[host_machine]\nsystem = 'windows'\ncpu_family = '{}'\ncpu = '{}'\nendian = 'little'\n[properties]\nneeds_exe_wrapper = true\n", array(&mingw.join(format!("bin/{triplet}-gcc-win32"))), array(&self.path("mingw-cpp")), meson_quote(&mingw.join(format!("{triplet}/bin/ar")).to_string_lossy()), meson_quote(&mingw.join(format!("{triplet}/bin/windres")).to_string_lossy()), if self.x86() { "x86" } else { "x86_64" }, if self.x86() { "i686" } else { "x86_64" });
-        cross.push_str("[built-in options]\nc_link_args = ['-static-libgcc']\ncpp_link_args = ['-static-libgcc', '-static-libstdc++']\n");
+        let harden = if self.x86() {
+            "'-Wl,--nxcompat,--dynamicbase,--tsaware'"
+        } else {
+            "'-Wl,--nxcompat,--dynamicbase,--high-entropy-va,--tsaware'"
+        };
+        cross.push_str(&format!(
+            "[built-in options]\nc_link_args = ['-static-libgcc', {harden}]\ncpp_link_args = ['-static-libgcc', '-static-libstdc++', {harden}]\n"
+        ));
         fs::write(path, cross)
     }
 }

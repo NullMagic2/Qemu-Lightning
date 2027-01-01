@@ -320,14 +320,14 @@ D3D11FillDeviceFuncs(D3D11DDI_DEVICEFUNCS *pDeviceFuncs)
 
     pDeviceFuncs->pfnDrawIndexedInstancedIndirect = QLG_SERIALIZE(QLG_DEVICE_CALL(DrawIndexedInstancedIndirect));
     pDeviceFuncs->pfnDrawInstancedIndirect = QLG_SERIALIZE(QLG_DEVICE_CALL(DrawInstancedIndirect));
-    pDeviceFuncs->pfnHsSetShaderResources = QLG_SERIALIZE(QLG_DEVICE_CALL(HsSetShaderResources));
-    pDeviceFuncs->pfnHsSetShader = QLG_SERIALIZE(QLG_DEVICE_CALL(HsSetShader));
-    pDeviceFuncs->pfnHsSetSamplers = QLG_SERIALIZE(QLG_DEVICE_CALL(HsSetSamplers));
-    pDeviceFuncs->pfnHsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(HsSetConstantBuffers));
-    pDeviceFuncs->pfnDsSetShaderResources = QLG_SERIALIZE(QLG_DEVICE_CALL(DsSetShaderResources));
-    pDeviceFuncs->pfnDsSetShader = QLG_SERIALIZE(QLG_DEVICE_CALL(DsSetShader));
-    pDeviceFuncs->pfnDsSetSamplers = QLG_SERIALIZE(QLG_DEVICE_CALL(DsSetSamplers));
-    pDeviceFuncs->pfnDsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(DsSetConstantBuffers));
+    pDeviceFuncs->pfnHsSetShaderResources = QLG_SERIALIZE(QLG_STATE_CALL(HsSetShaderResources));
+    pDeviceFuncs->pfnHsSetShader = QLG_SERIALIZE(QLG_STATE_CALL(HsSetShader));
+    pDeviceFuncs->pfnHsSetSamplers = QLG_SERIALIZE(QLG_STATE_CALL(HsSetSamplers));
+    pDeviceFuncs->pfnHsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(HsSetConstantBuffers));
+    pDeviceFuncs->pfnDsSetShaderResources = QLG_SERIALIZE(QLG_STATE_CALL(DsSetShaderResources));
+    pDeviceFuncs->pfnDsSetShader = QLG_SERIALIZE(QLG_STATE_CALL(DsSetShader));
+    pDeviceFuncs->pfnDsSetSamplers = QLG_SERIALIZE(QLG_STATE_CALL(DsSetSamplers));
+    pDeviceFuncs->pfnDsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(DsSetConstantBuffers));
     pDeviceFuncs->pfnCreateHullShader = QLG_SERIALIZE(QLG_DEVICE_CREATE(CreateHullShader, DestroyShader));
     pDeviceFuncs->pfnCreateDomainShader = QLG_SERIALIZE(QLG_DEVICE_CREATE(CreateDomainShader, DestroyShader));
     pDeviceFuncs->pfnCalcPrivateTessellationShaderSize = QLG_SERIALIZE(CalcPrivateTessellationShaderSize);
@@ -338,10 +338,10 @@ D3D11FillDeviceFuncs(D3D11DDI_DEVICEFUNCS *pDeviceFuncs)
     pDeviceFuncs->pfnDsSetShaderWithIfaces = QLG_SERIALIZE(QLG_DEVICE_CALL(DsSetShaderWithIfaces));
     pDeviceFuncs->pfnCsSetShaderWithIfaces = QLG_SERIALIZE(QLG_DEVICE_CALL(CsSetShaderWithIfaces));
     pDeviceFuncs->pfnCreateComputeShader = QLG_SERIALIZE(QLG_DEVICE_CREATE(CreateComputeShader, DestroyShader));
-    pDeviceFuncs->pfnCsSetShader = QLG_SERIALIZE(QLG_DEVICE_CALL(CsSetShader));
-    pDeviceFuncs->pfnCsSetShaderResources = QLG_SERIALIZE(QLG_DEVICE_CALL(CsSetShaderResources));
-    pDeviceFuncs->pfnCsSetSamplers = QLG_SERIALIZE(QLG_DEVICE_CALL(CsSetSamplers));
-    pDeviceFuncs->pfnCsSetConstantBuffers = QLG_SERIALIZE(QLG_DEVICE_CALL(CsSetConstantBuffers));
+    pDeviceFuncs->pfnCsSetShader = QLG_SERIALIZE(QLG_STATE_CALL(CsSetShader));
+    pDeviceFuncs->pfnCsSetShaderResources = QLG_SERIALIZE(QLG_STATE_CALL(CsSetShaderResources));
+    pDeviceFuncs->pfnCsSetSamplers = QLG_SERIALIZE(QLG_STATE_CALL(CsSetSamplers));
+    pDeviceFuncs->pfnCsSetConstantBuffers = QLG_SERIALIZE(QLG_STATE_CALL(CsSetConstantBuffers));
     pDeviceFuncs->pfnCalcPrivateUnorderedAccessViewSize = QLG_SERIALIZE(CalcPrivateUnorderedAccessViewSize);
     pDeviceFuncs->pfnCreateUnorderedAccessView = QLG_SERIALIZE(QLG_DEVICE_CREATE(CreateUnorderedAccessView, DestroyUnorderedAccessView));
     pDeviceFuncs->pfnDestroyUnorderedAccessView = QLG_SERIALIZE(QLG_DEVICE_RELEASE(DestroyUnorderedAccessView));

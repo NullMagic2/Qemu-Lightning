@@ -44,6 +44,7 @@ struct pipe_stream_output_info;
  * vectors, base texture, base sampler) and vector 2i + 1 holds, in x, the
  * function table selected for it (SetShaderWithIfaces). */
 #define SHADER_NIR_INTERFACE_DATA_SLOT 14
+#define SHADER_NIR_PUBLIC_CONSTANT_SLOTS 14
 #define SHADER_NIR_INTERFACE_VECTORS 2
 #define SHADER_NIR_MAX_INTERFACE_SLOTS 253
 
@@ -52,6 +53,8 @@ struct Shader_nir_texture_bindings {
     bool bindless;
     unsigned resource[SHADER_NIR_MAX_TEXTURE_BINDINGS];
     unsigned sampler[SHADER_NIR_MAX_TEXTURE_BINDINGS];
+    unsigned cb_bytes[SHADER_NIR_PUBLIC_CONSTANT_SLOTS];
+    unsigned cb_used_mask;
 };
 
 /* Immutable descriptor handles remain resident for the whole native CSO lifetime. */

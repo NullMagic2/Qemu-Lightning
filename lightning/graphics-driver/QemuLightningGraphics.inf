@@ -8,7 +8,7 @@ Signature="$WINDOWS NT$"
 Class=Display
 ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/31/2026,0.4.0.8
+DriverVer=12/31/2026,0.4.0.9
 CatalogFile=QemuLightningGraphics.cat
 PnpLockdown=1
 

@@ -23,6 +23,9 @@ BindConstantRange(Device *device, mesa_shader_stage stage, unsigned slot,
          cb.buffer = resource->resource;
          cb.buffer_offset = offset;
       }
+      device->bound_cb_sizes[stage][slot] = size;
+   } else {
+      device->bound_cb_sizes[stage][slot] = 0;
    }
    device->pipe->set_constant_buffer(device->pipe, stage, slot, &cb);
 }
@@ -82,15 +85,20 @@ RefreshConstantRanges(Device *device, Resource *resource, bool destroy = false)
 static inline void
 FlushStageConstants(Device *device, mesa_shader_stage stage)
 {
-   unsigned dirty = device->dirty_constants[stage];
-   if (!dirty || !device->bound_shaders[stage])
+   const Shader *shader = device->bound_shaders[stage];
+   if (!shader || !shader->nir)
       return;
-   device->dirty_constants[stage] = 0;
+   unsigned dirty = device->dirty_constants[stage] & shader->bindings.cb_used_mask;
+   if (!dirty)
+      return;
+   device->dirty_constants[stage] &= ~(uint16_t)dirty;
    while (dirty) {
       unsigned slot = u_bit_scan(&dirty);
       const ConstantBinding &binding = device->constant_bindings[stage][slot];
+      unsigned limit = slot < SHADER_NIR_PUBLIC_CONSTANT_SLOTS ? shader->bindings.cb_bytes[slot] : binding.size;
+      unsigned bind_size = limit ? MIN2(binding.size, limit) : binding.size;
       BindConstantRange(device, stage, slot,
-                        binding.resource, binding.offset, binding.size);
+                        binding.resource, binding.offset, bind_size);
    }
 }
 

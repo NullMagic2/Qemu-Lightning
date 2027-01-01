@@ -11,7 +11,7 @@
 #include <type_traits>
 #include "DdiSerialization.h"
 
-enum class DeviceCallMode { Work, Release, Destroy };
+enum class DeviceCallMode { Work, State, Release, Destroy };
 
 inline Device *DeviceCallOwner(D3D10DDI_HDEVICE handle)
 {
@@ -52,18 +52,23 @@ struct DeviceCall<Result (APIENTRY *)(First, Arguments...), Function, Mode>
       if constexpr (Mode == DeviceCallMode::Destroy) {
          return Function(first, arguments...);
       } else {
-         if (DeviceRemoved(device) && Mode == DeviceCallMode::Work) {
-            SetError(handle, D3DDDIERR_DEVICEREMOVED);
+         if constexpr (Mode == DeviceCallMode::Work || Mode == DeviceCallMode::State) {
+            if (DeviceRemoved(device)) {
+               SetError(handle, D3DDDIERR_DEVICEREMOVED);
 
-            if constexpr (std::is_void<Result>::value)
-               return;
-            else
-               return DeviceRemovedResult<Result>();
+               if constexpr (std::is_void<Result>::value)
+                  return;
+               else
+                  return DeviceRemovedResult<Result>();
+            }
          }
 
          if constexpr (std::is_void<Result>::value) {
             Function(first, arguments...);
-            SetError(handle, S_OK);
+            if constexpr (Mode == DeviceCallMode::Work) {
+               if (DeviceRemoved(device))
+                  SetError(handle, D3DDDIERR_DEVICEREMOVED);
+            }
          } else {
             Result result = Function(first, arguments...);
 
@@ -72,9 +77,11 @@ struct DeviceCall<Result (APIENTRY *)(First, Arguments...), Function, Mode>
                   device->device_removed = true;
             }
 
-            if (DeviceRemoved(device)) {
-               SetError(handle, D3DDDIERR_DEVICEREMOVED);
-               return DeviceRemovedResult<Result>();
+            if constexpr (Mode == DeviceCallMode::Work) {
+               if (DeviceRemoved(device)) {
+                  SetError(handle, D3DDDIERR_DEVICEREMOVED);
+                  return DeviceRemovedResult<Result>();
+               }
             }
 
             return result;
@@ -161,6 +168,8 @@ struct DeviceMapCall
    DeviceCreateCall<decltype(&function), &function, decltype(&release), &release>::Call
 #define QLG_DEVICE_CALL(function) \
    DeviceCall<decltype(&function), &function, DeviceCallMode::Work>::Call
+#define QLG_STATE_CALL(function) \
+   DeviceCall<decltype(&function), &function, DeviceCallMode::State>::Call
 #define QLG_DEVICE_RELEASE(function) \
    DeviceCall<decltype(&function), &function, DeviceCallMode::Release>::Call
 #define QLG_DEVICE_DESTROY(function) \

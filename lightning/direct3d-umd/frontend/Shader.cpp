@@ -352,6 +352,16 @@ SetBoundShader(Device *device, unsigned stage, Shader *shader)
       device->rejected_shaders |= bit;
    else
       device->rejected_shaders &= ~bit;
+   if (shader && shader->nir) {
+      unsigned used = shader->bindings.cb_used_mask;
+      while (used) {
+         unsigned slot = u_bit_scan(&used);
+         unsigned needed = MIN2(device->constant_bindings[stage][slot].size,
+                                shader->bindings.cb_bytes[slot]);
+         if (device->bound_cb_sizes[stage][slot] < needed)
+            device->dirty_constants[stage] |= (uint16_t)(1u << slot);
+      }
+   }
 }
 
 

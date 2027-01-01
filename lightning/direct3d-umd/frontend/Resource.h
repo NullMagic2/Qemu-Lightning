@@ -96,4 +96,9 @@ void APIENTRY ResourceUpdateSubResourceUP(
    UINT DstSubResource, __in_opt const D3D10_DDI_BOX *pDstBox,
    __in const void *pSysMemUP, UINT RowPitch, UINT DepthPitch);
 
+void ResourceUpdateSubResourceUPFlags(
+   D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
+   UINT DstSubResource, __in_opt const D3D10_DDI_BOX *pDstBox,
+   __in const void *pSysMemUP, UINT RowPitch, UINT DepthPitch, UINT CopyFlags);
+
 #endif   /* RESOURCE_H */
